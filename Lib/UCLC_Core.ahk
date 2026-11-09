@@ -948,46 +948,54 @@ class CATIAWindow {
 
 class KeyboardController {
     static modifiers := ["LAlt", "RAlt", "LCtrl", "RCtrl", "LShift", "RShift", "LWin", "RWin"]
+    static is_healing := false
 
     /**
      * 强制释放所有修饰键（Alt/Ctrl/Shift/Win），带 vk07 掩码阻断系统菜单与开始菜单激活
      */
     static force_release_all() {
+        EventFlightRecorder.log("SEND_ENTER", "force_release_all executed")
         SendInput "{Blind}{vk07}{LAlt Up}{RAlt Up}{LCtrl Up}{RCtrl Up}{LShift Up}{RShift Up}{LWin Up}{RWin Up}"
     }
 
     /**
-     * 统一注册全局防粘滞与透传热键（全套修饰键覆盖）
+     * 统一注册全局防粘滞与透传热键（纯差分检测 + 看门狗定时器）
      */
     static register_anti_sticky_hotkeys() {
         try {
             ; 修复 RAlt & RButton 未注册组合导致的 RAlt 粘滞
             Hotkey(">!RButton", (*) => SendInput("{RButton}"))
 
-            ; 1. 全量 8 组修饰键物理抬起监听：带通配符 * 与严格空格 Up，物理释放时立刻强制逻辑复位
-            Hotkey("~*LAlt Up", (*) => this.safe_release_key("LAlt", true))
-            Hotkey("~*RAlt Up", (*) => this.safe_release_key("RAlt", true))
-            Hotkey("~*LCtrl Up", (*) => this.safe_release_key("LCtrl"))
-            Hotkey("~*RCtrl Up", (*) => this.safe_release_key("RCtrl"))
-            Hotkey("~*LShift Up", (*) => this.safe_release_key("LShift"))
-            Hotkey("~*RShift Up", (*) => this.safe_release_key("RShift"))
-            Hotkey("~*LWin Up", (*) => this.safe_release_key("LWin", true))
-            Hotkey("~*RWin Up", (*) => this.safe_release_key("RWin", true))
+            ; 1. 物理抬起监听：延迟 10ms 进行差分校验，杜绝无脑二次虚拟 Up 冲击队列
+            for k in this.modifiers {
+                Hotkey("~*" . k . " Up", (*) => this.on_key_up(k))
+            }
 
-            ; 2. 全局状态自愈探针：在用户点击鼠标时，全盘扫描所有修饰键，物理未按但逻辑卡死在 Down 的瞬间清场
-            Hotkey("~*LButton", (*) => this.heal_sticky_state())
-            Hotkey("~*RButton", (*) => this.heal_sticky_state())
+            ; 2. 全局状态自愈探针：在用户点击鼠标时，全盘扫描所有修饰键
+            Hotkey("~*LButton", (*) => this.heal_sticky_state("LButton"))
+            Hotkey("~*RButton", (*) => this.heal_sticky_state("RButton"))
+
+            ; 3. 看门狗机制：每 3 秒检测一次异常，并强制重挂底层键盘钩子防止静默注销
+            SetTimer(() => this.watchdog_check(), 3000)
         } catch Error as e {
             Logger.info("注册防粘滞热键失败：" . e.Message)
         }
     }
 
     /**
-     * 安全释放单个修饰键，对 Alt 和 Win 注入 vk07 掩码防止误激活菜单/开始菜单
+     * 修饰键物理抬起回调：稍作让渡给系统消息泵沉淀后触发精准自愈
+     */
+    static on_key_up(key) {
+        EventFlightRecorder.log("PHYS_KEY", key . " UP detected (P=" . GetKeyState(key, "P") . ", L=" . GetKeyState(key) . ")")
+        SetTimer(() => this.heal_sticky_state("KeyUp_" . key), -10)
+    }
+
+    /**
+     * 安全释放单个修饰键（兼容保留）
      */
     static safe_release_key(key, mask_menu := false) {
-        if !GetKeyState(key, "P") {
-            mask := mask_menu ? "{vk07}" : ""
+        if (!GetKeyState(key, "P") && GetKeyState(key)) {
+            mask := (mask_menu || InStr(key, "Alt") || InStr(key, "Win")) ? "{vk07}" : ""
             SendInput "{Blind}" mask "{" key " Up}"
         }
     }
@@ -995,20 +1003,39 @@ class KeyboardController {
     /**
      * 全局状态自愈探针：全量检测物理与逻辑状态的不一致性
      */
-    static heal_sticky_state() {
-        release_str := ""
-        need_mask := false
-        for k in this.modifiers {
-            ; 物理上已经没有按，但 Windows 逻辑状态依然处于 Down
-            if (!GetKeyState(k, "P") && GetKeyState(k)) {
-                release_str .= "{" k " Up}"
-                if (InStr(k, "Alt") || InStr(k, "Win"))
-                    need_mask := true
+    static heal_sticky_state(trigger_source := "Manual") {
+        if this.is_healing
+            return
+        this.is_healing := true
+        try {
+            release_str := ""
+            need_mask := false
+            for k in this.modifiers {
+                ; 物理上已经没有按，但 Windows 逻辑状态依然处于 Down
+                if (!GetKeyState(k, "P") && GetKeyState(k)) {
+                    release_str .= "{" k " Up}"
+                    if (InStr(k, "Alt") || InStr(k, "Win"))
+                        need_mask := true
+                    EventFlightRecorder.log("ANOMALY", "STUCK: " . k . " (P=0, L=1), trigger: " . trigger_source)
+                }
             }
+            if (release_str != "") {
+                EventFlightRecorder.dump("AUTO_ANOMALY")
+                mask := need_mask ? "{vk07}" : ""
+                SendInput "{Blind}" mask release_str
+            }
+        } finally {
+            this.is_healing := false
         }
-        if (release_str != "") {
-            mask := need_mask ? "{vk07}" : ""
-            SendInput "{Blind}" mask release_str
+    }
+
+    /**
+     * 底层钩子看门狗：定期纠正假死并重新挂载键盘钩子
+     */
+    static watchdog_check() {
+        this.heal_sticky_state("Watchdog")
+        try {
+            InstallKeybdHook(true, true)
         }
     }
 
@@ -1030,6 +1057,7 @@ class KeyboardController {
             }
         }
         if (restore_str != "") {
+            EventFlightRecorder.log("SEND_ENTER", "restore_physical_state: " . restore_str)
             mask := need_mask ? "{vk07}" : ""
             SendInput "{Blind}" mask restore_str
         }
@@ -1049,6 +1077,7 @@ class KeyboardController {
             }
         }
 
+        EventFlightRecorder.log("SEND_ENTER", "RunWithModifiersIsolated START")
         this.force_release_all()
         if (preSleep > 0)
             Sleep preSleep
@@ -1060,6 +1089,7 @@ class KeyboardController {
                 Sleep postSleep
             ; 执行完毕后根据手指真实物理按压状态精准同步
             this.restore_physical_state()
+            EventFlightRecorder.log("SEND_ENTER", "RunWithModifiersIsolated END")
         }
     }
 }
@@ -1194,12 +1224,26 @@ class CATIAInstance {
     static click_dialog_preview_button(hwnd := 0) => this.click_dialog_button(["预览", "Preview"], hwnd)
     static click_dialog_apply_button(hwnd := 0) => this.click_dialog_button(["应用", "Apply"], hwnd)
 
-    handle_hdr_error() {
+    handle_hdr_error(power_input_hwnd := 0) {
+        EventFlightRecorder.log("GSD_FLOW", "handle_hdr_error: Start popup handling")
         pop_hwnd := WinGetID()
         str := WindowManager.get_window_text_fast(false)
 
         WinClose(pop_hwnd)
         WinWaitClose(pop_hwnd, , 2)
+        EventFlightRecorder.log("GSD_FLOW", "handle_hdr_error: Popup closed successfully")
+
+        ; 关键加固：确保 CATIA 主窗口解除 Disabled 状态并稳定夺回前台焦点
+        main_hwnd := WinExist("ahk_pid " . this.pid)
+        if (main_hwnd) {
+            WinActivate(main_hwnd)
+            WinWaitActive(main_hwnd, , 0.5)
+        }
+        if (power_input_hwnd && ControlGetVisible(power_input_hwnd)) {
+            ControlFocus(power_input_hwnd)
+            Sleep 10
+        }
+        EventFlightRecorder.log("GSD_FLOW", "handle_hdr_error: Main window & input control restabilized")
 
         loop parse, str, "`n", "`r" {
             if InStr(A_LoopField, "未知命令") {
@@ -1314,7 +1358,7 @@ class CommandEngine {
 
             if !instance.hdr_cache.Has(original_id) {
                 if WinWait("超级输入消息 ahk_pid " . instance.pid, , 0.5) {
-                    corrected_id := instance.handle_hdr_error()
+                    corrected_id := instance.handle_hdr_error(power_input_hwnd)
                     if corrected_id {
                         instance.hdr_cache[original_id] := corrected_id
                         Logger.info("GSD分支: Hdr 修正成功 -> " . corrected_id)
@@ -1492,6 +1536,12 @@ class WinEventHook {
     static OnWinEvent(hHook, event, hwnd, idObject, idChild, dwEventThread, dwmsEventTime) {
         if (event != 3)
             return
+
+        ; 焦点窗口切换瞬时自愈，杜绝跨窗口修饰键脱节
+        KeyboardController.heal_sticky_state("WinEventHook")
+        try {
+            EventFlightRecorder.log("WIN_FOCUS", "Foreground changed: HWND=" . hwnd . " Title=" . SubStr(WinGetTitle(hwnd), 1, 30))
+        }
 
         try {
             global CATIAWindow

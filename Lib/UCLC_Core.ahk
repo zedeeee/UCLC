@@ -935,12 +935,22 @@ class CATIAWindow {
             status_bar_hwnd := ControlGetHwnd("msctls_statusbar321", "A")
             for ctrl in WinGetControls(status_bar_hwnd) {
                 if InStr(StrLower(ctrl), "edit") {
-                    edit_hwnd := ControlGetHwnd(ctrl, status_bar_hwnd)
-                    return edit_hwnd
+                    return ControlGetHwnd(ctrl, status_bar_hwnd)
                 }
             }
         } catch {
-            return false
+            ; 若当前前台焦点位于子视口或浮动面板，回溯主窗口状态栏
+            try {
+                main_hwnd := WinExist("ahk_group GroupCATIA")
+                if (main_hwnd) {
+                    status_bar_hwnd := ControlGetHwnd("msctls_statusbar321", main_hwnd)
+                    for ctrl in WinGetControls(status_bar_hwnd) {
+                        if InStr(StrLower(ctrl), "edit") {
+                            return ControlGetHwnd(ctrl, status_bar_hwnd)
+                        }
+                    }
+                }
+            }
         }
         return false
     }
@@ -1070,14 +1080,21 @@ class KeyboardController {
      * @param postSleep 恢复前执行缓冲（单位：毫秒）
      */
     static RunWithModifiersIsolated(actionCallback, preSleep := 10, postSleep := 30) {
-        try {
-            if (AppSettings.config_obj.Has("通用") && AppSettings.config_obj["通用"].Has("AntiStickyDelay")) {
-                preSleep := Integer(AppSettings.config_obj["通用"]["AntiStickyDelay"])
-                postSleep := preSleep * 3
+        ; 连击极速通道：若是硬件长按连击（Typematic Repeat），延时直接归零，杜绝卡顿
+        is_repeat := (A_TimeSincePriorHotkey > 0 && A_TimeSincePriorHotkey < 120 && A_PriorHotkey == A_ThisHotkey)
+        if (is_repeat) {
+            preSleep := 0
+            postSleep := 0
+        } else {
+            try {
+                if (AppSettings.config_obj.Has("通用") && AppSettings.config_obj["通用"].Has("AntiStickyDelay")) {
+                    preSleep := Integer(AppSettings.config_obj["通用"]["AntiStickyDelay"])
+                    postSleep := preSleep * 3
+                }
             }
         }
 
-        EventFlightRecorder.log("SEND_ENTER", "RunWithModifiersIsolated START")
+        EventFlightRecorder.log("SEND_ENTER", "RunWithModifiersIsolated START (repeat=" . is_repeat . ")")
         this.force_release_all()
         if (preSleep > 0)
             Sleep preSleep
@@ -1224,13 +1241,50 @@ class CATIAInstance {
     static click_dialog_preview_button(hwnd := 0) => this.click_dialog_button(["预览", "Preview"], hwnd)
     static click_dialog_apply_button(hwnd := 0) => this.click_dialog_button(["应用", "Apply"], hwnd)
 
+    /**
+     * GSD 模块非阻塞异步弹窗检测与纠偏守卫
+     * @param original_id 原始命令标识
+     * @param power_input_hwnd 超级输入框控件句柄
+     * @param check_count 当前探测轮次
+     */
+    async_check_hdr(original_id, power_input_hwnd, check_count := 1) {
+        pop_title := "超级输入消息 ahk_pid " . this.pid
+        if WinExist(pop_title) {
+            EventFlightRecorder.log("GSD_FLOW", "async_check_hdr: Popup detected for " . original_id)
+            corrected_id := this.handle_hdr_error(power_input_hwnd)
+            if corrected_id {
+                this.hdr_cache[original_id] := corrected_id
+                Logger.info("GSD分支: Hdr 修正成功 -> " . corrected_id)
+                ControlSetText("c:" . corrected_id, power_input_hwnd)
+                this.safe_send_enter(power_input_hwnd)
+            }
+            return
+        }
+
+        ; 首次探测未发现弹窗，延迟 80ms 再做一次二次确认（应对瞬态高负载机器）
+        if (check_count < 2) {
+            SetTimer(ObjBindMethod(this, "async_check_hdr", original_id, power_input_hwnd, check_count + 1), -80)
+            return
+        }
+
+        ; 确认无错误弹窗，证明该命令为完全合法的正向命令，写入正向有效性缓存
+        this.hdr_cache[original_id] := original_id
+        EventFlightRecorder.log("GSD_FLOW", "async_check_hdr: Positive cached " . original_id)
+    }
+
     handle_hdr_error(power_input_hwnd := 0) {
         EventFlightRecorder.log("GSD_FLOW", "handle_hdr_error: Start popup handling")
-        pop_hwnd := WinGetID()
+        pop_title := "超级输入消息 ahk_pid " . this.pid
+        pop_hwnd := WinExist(pop_title)
+        if !pop_hwnd {
+            pop_hwnd := WinExist("A")
+        }
         str := WindowManager.get_window_text_fast(false)
 
-        WinClose(pop_hwnd)
-        WinWaitClose(pop_hwnd, , 2)
+        if (pop_hwnd) {
+            WinClose(pop_hwnd)
+            WinWaitClose(pop_hwnd, , 2)
+        }
         EventFlightRecorder.log("GSD_FLOW", "handle_hdr_error: Popup closed successfully")
 
         ; 关键加固：确保 CATIA 主窗口解除 Disabled 状态并稳定夺回前台焦点
@@ -1356,16 +1410,9 @@ class CommandEngine {
             ControlSetText("c:" . command_id, power_input_hwnd)
             instance.safe_send_enter(power_input_hwnd)
 
+            ; 纯异步非阻塞守卫：主线程 0ms 瞬间交还控制权，绝不挂起死等！
             if !instance.hdr_cache.Has(original_id) {
-                if WinWait("超级输入消息 ahk_pid " . instance.pid, , 0.5) {
-                    corrected_id := instance.handle_hdr_error(power_input_hwnd)
-                    if corrected_id {
-                        instance.hdr_cache[original_id] := corrected_id
-                        Logger.info("GSD分支: Hdr 修正成功 -> " . corrected_id)
-                        ControlSetText("c:" . corrected_id, power_input_hwnd)
-                        instance.safe_send_enter(power_input_hwnd)
-                    }
-                }
+                SetTimer(ObjBindMethod(instance, "async_check_hdr", original_id, power_input_hwnd, 1), -60)
             }
         } else {
             ControlSetText("c:" . original_id, power_input_hwnd)

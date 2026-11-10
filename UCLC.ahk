@@ -221,9 +221,15 @@ RAlt & MButton::
 
 #HotIf WinActive("ahk_group GroupCATIA")
 {
+    #MaxThreadsPerHotkey 2
     Space::
     {
         power_input_edit_control_hwnd := CATIAWindow.get_power_input_edit_hwnd()
+        if (!power_input_edit_control_hwnd) {
+            SendInput "{Space}"
+            return
+        }
+
         edit_text := ControlGetText(power_input_edit_control_hwnd)
 
         if (edit_text == "") {

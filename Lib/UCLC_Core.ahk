@@ -939,9 +939,11 @@ class CATIAWindow {
                 }
             }
         } catch {
-            ; 若当前前台焦点位于子视口或浮动面板，回溯主窗口状态栏
+            ; 若当前前台焦点位于子视口或浮动面板，通过根祖先窗口严格定位当前激活的 CATIA 实例主窗口
             try {
-                main_hwnd := WinExist("ahk_group GroupCATIA")
+                active_hwnd := WinExist("A")
+                root_hwnd := active_hwnd ? DllCall("GetAncestor", "Ptr", active_hwnd, "UInt", 2, "Ptr") : 0 ; GA_ROOT = 2
+                main_hwnd := (root_hwnd && WinExist("ahk_id " . root_hwnd . " ahk_group GroupCATIA")) ? root_hwnd : WinExist("ahk_group GroupCATIA")
                 if (main_hwnd) {
                     status_bar_hwnd := ControlGetHwnd("msctls_statusbar321", main_hwnd)
                     for ctrl in WinGetControls(status_bar_hwnd) {
@@ -1129,11 +1131,19 @@ class CATIAInstance {
     }
 
     safe_send_enter(hwnd) {
-        KeyboardController.RunWithModifiersIsolated(() => ControlSend("{Blind}{Enter}", , "ahk_id " . hwnd))
+        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd))
+            return
+        try {
+            KeyboardController.RunWithModifiersIsolated(() => ControlSend("{Blind}{Enter}", , "ahk_id " . hwnd))
+        }
     }
 
     static safe_send_enter_static(hwnd) {
-        KeyboardController.RunWithModifiersIsolated(() => ControlSend("{Blind}{Enter}", , "ahk_id " . hwnd))
+        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd))
+            return
+        try {
+            KeyboardController.RunWithModifiersIsolated(() => ControlSend("{Blind}{Enter}", , "ahk_id " . hwnd))
+        }
     }
 
     static is_catia_bindable_context() {
@@ -1402,6 +1412,13 @@ class CommandEngine {
         }
 
         original_id := command_id_and_cb_array[1]
+
+        if (!power_input_hwnd || !DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+            power_input_hwnd := CATIAWindow.get_power_input_edit_hwnd()
+        }
+        if (!power_input_hwnd || !DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+            return
+        }
 
         if (current_workbench == "CATShapeDesignWorkbenchWkb" || current_workbench == "CATLogicalShapeDesignWorkbench") {
             instance := CATIAInstance.get_instance(power_input_hwnd)

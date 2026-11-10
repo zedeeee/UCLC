@@ -968,7 +968,7 @@ class KeyboardController {
 
             ; 1. 物理抬起监听：延迟 10ms 进行差分校验，杜绝无脑二次虚拟 Up 冲击队列
             for k in this.modifiers {
-                Hotkey("~*" . k . " Up", (*) => this.on_key_up(k))
+                Hotkey("~*" . k . " Up", ObjBindMethod(this, "on_key_up", k))
             }
 
             ; 2. 全局状态自愈探针：在用户点击鼠标时，全盘扫描所有修饰键
@@ -985,7 +985,7 @@ class KeyboardController {
     /**
      * 修饰键物理抬起回调：稍作让渡给系统消息泵沉淀后触发精准自愈
      */
-    static on_key_up(key) {
+    static on_key_up(key, *) {
         EventFlightRecorder.log("PHYS_KEY", key . " UP detected (P=" . GetKeyState(key, "P") . ", L=" . GetKeyState(key) . ")")
         SetTimer(() => this.heal_sticky_state("KeyUp_" . key), -10)
     }

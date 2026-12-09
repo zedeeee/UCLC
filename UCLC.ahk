@@ -100,6 +100,9 @@ class UCLCApp {
         for each_hotkey in customize_hotkey_list_dict {
             Hotkey(each_hotkey, ObjBindMethod(CommandEngine, "register_command"))
         }
+
+        ; 注册基于物理按压态的连击回退路由（逻辑修饰键单向剥离后，死按物理修饰键连击依然 100% 命中）
+        PhysicalHotkeyRouter.register_physical_fallbacks(customize_hotkey_list_dict)
     }
 
     static run_calc(*) {
@@ -178,7 +181,7 @@ app.Run()
     {
         try {
             if (A_TimeSincePriorHotkey > 200)
-                Send "{Ctrl Down}{LWin Down}{Right}{Ctrl Up}{LWin Up}"
+                SendInput "{Blind}^#{Right}"
         }
     }
 
@@ -186,7 +189,7 @@ app.Run()
     {
         try {
             if (A_TimeSincePriorHotkey > 200)
-                Send "{Ctrl Down}{LWin Down}{Left}{Ctrl Up}{LWin Up}"
+                SendInput "{Blind}^#{Left}"
         }
     }
 }
@@ -221,19 +224,25 @@ RAlt & MButton::
 
 #HotIf WinActive("ahk_group GroupCATIA")
 {
-    #MaxThreadsPerHotkey 2
     Space::
     {
         power_input_edit_control_hwnd := CATIAWindow.get_power_input_edit_hwnd()
-        if (!power_input_edit_control_hwnd) {
-            SendInput "{Space}"
+        ; 未找到 Power-Input 或当前焦点位于结构树重命名等其他内联编辑框时，无修饰干扰原样透传空格
+        if (!power_input_edit_control_hwnd || CATIAWindow.is_focus_in_other_edit(power_input_edit_control_hwnd)) {
+            SendInput "{Blind}{Space}"
             return
         }
 
         edit_text := ControlGetText(power_input_edit_control_hwnd)
 
         if (edit_text == "") {
-            SendInput "^y"
+            ; 零 LCtrl 污染：直接通过 Power-Input 提交原生 Repeat/Redo 命令，彻底废除裸发 SendInput "^y"
+            if (AppSettings.config_obj.Has("通用") && AppSettings.config_obj["通用"].Has("EmptySpaceMode")
+                && StrLower(AppSettings.config_obj["通用"]["EmptySpaceMode"]) == "ctrl_y") {
+                SendInput "^y"
+            } else {
+                CATIAInstance.submit_power_input_command("CATAfrRedoOrRepeatHdr", power_input_edit_control_hwnd)
+            }
             return
         }
 

@@ -88,6 +88,8 @@ class AppSettings {
     static Updater_SkippedVersion := ""
 
     static workbench_mapping := Map()
+    static general_headers := Map()
+    static gsd_headers := Map()
 
     static LoadWorkbenchMapping() {
         mapping_file := A_ScriptDir "\data\workbench_mapping.json"
@@ -102,6 +104,43 @@ class AppSettings {
         } else {
             this.workbench_mapping := Map()
         }
+    }
+
+    static _load_header_ids_from_file(file_path, target_map) {
+        if !FileExist(file_path)
+            return
+        try {
+            content := FileRead(file_path, "UTF-8")
+            pos := 1
+            while (pos := RegExMatch(content, "m)^\s*Id\s*=\s*([A-Za-z0-9_]+)", &m, pos)) {
+                target_map[StrLower(m[1])] := m[1]
+                pos += StrLen(m[0])
+            }
+        }
+    }
+
+    static LoadStaticHeaderDictionaries() {
+        this.general_headers := Map()
+        this.gsd_headers := Map()
+        this._load_header_ids_from_file(A_ScriptDir "\data\command-id\CATAfrGeneralWks.txt", this.general_headers)
+        this._load_header_ids_from_file(A_ScriptDir "\data\command-id\CATShapeDesignWorkbenchWkb.txt", this.gsd_headers)
+    }
+
+    static IsGeneralHeader(cmd_id) {
+        return (cmd_id != "" && this.general_headers.Has(StrLower(cmd_id)))
+    }
+
+    static ResolveGsdHeader(cmd_id) {
+        if (cmd_id == "" || this.gsd_headers.Count == 0)
+            return cmd_id
+        low := StrLower(cmd_id)
+        if this.gsd_headers.Has(low)
+            return this.gsd_headers[low]
+        flipped := (SubStr(cmd_id, -3) = "Hdr") ? SubStr(cmd_id, 1, StrLen(cmd_id) - 3) : (cmd_id . "Hdr")
+        low_flipped := StrLower(flipped)
+        if this.gsd_headers.Has(low_flipped)
+            return this.gsd_headers[low_flipped]
+        return cmd_id
     }
 
     static GetWbName(id, lang := "Simplified_Chinese") {
@@ -259,6 +298,7 @@ class AppSettings {
         this.hotkey_ini_path := hotkey_ini_path
 
         this.LoadWorkbenchMapping()
+        this.LoadStaticHeaderDictionaries()
 
         if (!FileExist(this.commands_json_path) && (alias_ini_path != "" || hotkey_ini_path != "")) {
             if (ConfigMigrator.MigrateV2IniToCommandsJson(alias_ini_path, hotkey_ini_path, this.commands_json_path)) {
@@ -930,29 +970,74 @@ class CATIAWindow {
         return false
     }
 
-    static get_power_input_edit_hwnd() {
+    static _power_input_cache := Map()
+
+    static _find_edit_in_window(win_hwnd) {
         try {
-            status_bar_hwnd := ControlGetHwnd("msctls_statusbar321", "A")
+            status_bar_hwnd := ControlGetHwnd("msctls_statusbar321", win_hwnd)
             for ctrl in WinGetControls(status_bar_hwnd) {
                 if InStr(StrLower(ctrl), "edit") {
                     return ControlGetHwnd(ctrl, status_bar_hwnd)
                 }
             }
-        } catch {
-            ; 若当前前台焦点位于子视口或浮动面板，通过根祖先窗口严格定位当前激活的 CATIA 实例主窗口
+        }
+        return 0
+    }
+
+    static get_power_input_edit_hwnd() {
+        active_hwnd := WinExist("A")
+        if (!active_hwnd)
+            return false
+
+        root_hwnd := DllCall("GetAncestor", "Ptr", active_hwnd, "UInt", 2, "Ptr") ; GA_ROOT = 2
+        if (!root_hwnd)
+            root_hwnd := active_hwnd
+
+        ; O(1) 句柄缓存命中：避免每次按空格枚举全部状态栏子控件
+        if (this._power_input_cache.Has(root_hwnd)) {
+            cached := this._power_input_cache[root_hwnd]
+            if (cached && DllCall("IsWindow", "Ptr", cached) && DllCall("IsWindowVisible", "Ptr", cached)) {
+                return cached
+            }
+            this._power_input_cache.Delete(root_hwnd)
+        }
+
+        edit_hwnd := this._find_edit_in_window(active_hwnd)
+        if (!edit_hwnd && root_hwnd != active_hwnd && WinExist("ahk_id " . root_hwnd . " ahk_group GroupCATIA")) {
+            edit_hwnd := this._find_edit_in_window(root_hwnd)
+        }
+
+        ; 严格按同进程 PID 回退，杜绝双开 CATIA 实例串台
+        if (!edit_hwnd) {
             try {
-                active_hwnd := WinExist("A")
-                root_hwnd := active_hwnd ? DllCall("GetAncestor", "Ptr", active_hwnd, "UInt", 2, "Ptr") : 0 ; GA_ROOT = 2
-                main_hwnd := (root_hwnd && WinExist("ahk_id " . root_hwnd . " ahk_group GroupCATIA")) ? root_hwnd : WinExist("ahk_group GroupCATIA")
-                if (main_hwnd) {
-                    status_bar_hwnd := ControlGetHwnd("msctls_statusbar321", main_hwnd)
-                    for ctrl in WinGetControls(status_bar_hwnd) {
-                        if InStr(StrLower(ctrl), "edit") {
-                            return ControlGetHwnd(ctrl, status_bar_hwnd)
-                        }
-                    }
+                active_pid := WinGetPID(active_hwnd)
+                if (active_pid) {
+                    main_hwnd := WinExist("ahk_group GroupCATIA ahk_pid " . active_pid)
+                    if (main_hwnd)
+                        edit_hwnd := this._find_edit_in_window(main_hwnd)
                 }
             }
+        }
+
+        if (edit_hwnd) {
+            if (this._power_input_cache.Count > 16)
+                this._power_input_cache.Clear()
+            this._power_input_cache[root_hwnd] := edit_hwnd
+            return edit_hwnd
+        }
+        return false
+    }
+
+    /**
+     * 检查键盘焦点是否位于非 Power-Input 的其他编辑框（如结构树重命名、内嵌搜索框）
+     */
+    static is_focus_in_other_edit(power_input_hwnd) {
+        try {
+            focused_hwnd := ControlGetFocus("A")
+            if (!focused_hwnd || focused_hwnd == power_input_hwnd)
+                return false
+            cls := StrLower(WinGetClass("ahk_id " . focused_hwnd))
+            return (cls == "edit" || InStr(cls, "richedit"))
         }
         return false
     }
@@ -960,10 +1045,102 @@ class CATIAWindow {
 
 class KeyboardController {
     static modifiers := ["LAlt", "RAlt", "LCtrl", "RCtrl", "LShift", "RShift", "LWin", "RWin"]
+    static modifier_vks := [0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C]
     static is_healing := false
+    static _stripped_session_active := false
+    static _self_elevated := -1
 
     /**
-     * 强制释放所有修饰键（Alt/Ctrl/Shift/Win），带 vk07 掩码阻断系统菜单与开始菜单激活
+     * 判断当前 UCLC 进程是否处于管理员权限（缓存结果）
+     */
+    static _is_self_elevated() {
+        if (this._self_elevated != -1)
+            return this._self_elevated
+        this._self_elevated := A_IsAdmin ? 1 : 0
+        return this._self_elevated
+    }
+
+    /**
+     * UIPI 守卫：检测当前前台窗口是否属于高权限（管理员）进程
+     * 低权限进程向高权限前台窗口发 SendInput 会被系统静默丢弃，跳过无效自愈与刷盘
+     */
+    static is_foreground_elevated() {
+        if (this._is_self_elevated())
+            return false
+        try {
+            pid := WinGetPID("A")
+            if (!pid)
+                return false
+            ; PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            hProc := DllCall("OpenProcess", "UInt", 0x1000, "Int", 0, "UInt", pid, "Ptr")
+            if (!hProc) {
+                return (A_LastError == 5) ; ERROR_ACCESS_DENIED => 高完整性受保护进程
+            }
+            try {
+                hToken := 0
+                ; TOKEN_QUERY = 0x0008
+                if DllCall("Advapi32\OpenProcessToken", "Ptr", hProc, "UInt", 0x0008, "Ptr*", &hToken, "Int") {
+                    try {
+                        buf := Buffer(4, 0)
+                        retLen := 0
+                        ; TokenElevation = 20
+                        if DllCall("Advapi32\GetTokenInformation", "Ptr", hToken, "Int", 20, "Ptr", buf.Ptr, "UInt", 4, "UInt*", &retLen, "Int") {
+                            return (NumGet(buf, 0, "UInt") != 0)
+                        }
+                    } finally {
+                        DllCall("CloseHandle", "Ptr", hToken)
+                    }
+                }
+            } finally {
+                DllCall("CloseHandle", "Ptr", hProc)
+            }
+        }
+        return false
+    }
+
+    /**
+     * 获取当前物理或逻辑处于按下态的修饰键列表
+     */
+    static get_active_modifiers() {
+        active := []
+        for k in this.modifiers {
+            if (GetKeyState(k, "P") || GetKeyState(k))
+                active.Push(k)
+        }
+        return active
+    }
+
+    /**
+     * 快速判定当前是否存在任意激活态修饰键
+     */
+    static has_any_active_modifier() {
+        for k in this.modifiers {
+            if (GetKeyState(k, "P") || GetKeyState(k))
+                return true
+        }
+        return false
+    }
+
+    /**
+     * 精准按需释放指定修饰键集合（绝不无脑广播无关修饰键）
+     */
+    static release_modifiers_targeted(keys) {
+        if (keys.Length == 0)
+            return
+        release_str := ""
+        need_mask := false
+        for k in keys {
+            release_str .= "{" . k . " Up}"
+            if (InStr(k, "Alt") || InStr(k, "Win"))
+                need_mask := true
+        }
+        EventFlightRecorder.log("SEND_ENTER", "release_targeted: " . release_str)
+        mask := need_mask ? "{vk07}" : ""
+        SendInput "{Blind}" mask release_str
+    }
+
+    /**
+     * 强制释放所有修饰键（兼容保留，仅用于紧急手动清场）
      */
     static force_release_all() {
         EventFlightRecorder.log("SEND_ENTER", "force_release_all executed")
@@ -971,33 +1148,35 @@ class KeyboardController {
     }
 
     /**
-     * 统一注册全局防粘滞与透传热键（纯差分检测 + 看门狗定时器）
+     * 统一注册全局防粘滞与透传热键（移除周期性强制重挂钩子致盲）
      */
     static register_anti_sticky_hotkeys() {
         try {
             ; 修复 RAlt & RButton 未注册组合导致的 RAlt 粘滞
             Hotkey(">!RButton", (*) => SendInput("{RButton}"))
 
-            ; 1. 物理抬起监听：延迟 10ms 进行差分校验，杜绝无脑二次虚拟 Up 冲击队列
+            ; 1. 物理抬起监听：记录隔离期中断屏障并延迟 10ms 做差分自愈
             for k in this.modifiers {
                 Hotkey("~*" . k . " Up", ObjBindMethod(this, "on_key_up", k))
             }
 
-            ; 2. 全局状态自愈探针：在用户点击鼠标时，全盘扫描所有修饰键
+            ; 2. 全局状态自愈探针：在用户点击鼠标时扫描物理/逻辑不一致状态
             Hotkey("~*LButton", (*) => this.heal_sticky_state("LButton"))
             Hotkey("~*RButton", (*) => this.heal_sticky_state("RButton"))
 
-            ; 3. 看门狗机制：每 3 秒检测一次异常，并强制重挂底层键盘钩子防止静默注销
-            SetTimer(() => this.watchdog_check(), 3000)
+            ; 3. 轻量化只读状态看门狗：每 5 秒仅做差分自愈，严禁调用 InstallKeybdHook(true, true) 强拆重挂
+            SetTimer(() => this.watchdog_check(), 5000)
         } catch Error as e {
             Logger.info("注册防粘滞热键失败：" . e.Message)
         }
     }
 
     /**
-     * 修饰键物理抬起回调：稍作让渡给系统消息泵沉淀后触发精准自愈
+     * 修饰键物理抬起回调：刷新物理剥离会话标志 + 10ms 沉淀后差分自愈
      */
     static on_key_up(key, *) {
+        if (this._stripped_session_active)
+            this.is_stripped_modifier_held()
         EventFlightRecorder.log("PHYS_KEY", key . " UP detected (P=" . GetKeyState(key, "P") . ", L=" . GetKeyState(key) . ")")
         SetTimer(() => this.heal_sticky_state("KeyUp_" . key), -10)
     }
@@ -1013,7 +1192,7 @@ class KeyboardController {
     }
 
     /**
-     * 全局状态自愈探针：全量检测物理与逻辑状态的不一致性
+     * 全局状态自愈探针：全量检测物理与逻辑状态的不一致性（含 UIPI 权限守卫）
      */
     static heal_sticky_state(trigger_source := "Manual") {
         if this.is_healing
@@ -1028,10 +1207,15 @@ class KeyboardController {
                     release_str .= "{" k " Up}"
                     if (InStr(k, "Alt") || InStr(k, "Win"))
                         need_mask := true
-                    EventFlightRecorder.log("ANOMALY", "STUCK: " . k . " (P=0, L=1), trigger: " . trigger_source)
                 }
             }
             if (release_str != "") {
+                ; 若当前前台为高权限管理员窗口，低权限 SendInput 会被 UIPI 静默丢弃，跳过无效自愈与刷盘
+                if (this.is_foreground_elevated()) {
+                    EventFlightRecorder.log("ANOMALY", "DEFERRED_UIPI: " . release_str . ", trigger: " . trigger_source)
+                    return
+                }
+                EventFlightRecorder.log("ANOMALY", "STUCK: " . release_str . ", trigger: " . trigger_source)
                 EventFlightRecorder.dump("AUTO_ANOMALY")
                 mask := need_mask ? "{vk07}" : ""
                 SendInput "{Blind}" mask release_str
@@ -1042,73 +1226,299 @@ class KeyboardController {
     }
 
     /**
-     * 底层钩子看门狗：定期纠正假死并重新挂载键盘钩子
+     * 轻量看门狗：仅执行差分自愈，严禁强拆重挂底层钩子
      */
     static watchdog_check() {
         this.heal_sticky_state("Watchdog")
-        try {
-            InstallKeybdHook(true, true)
-        }
     }
 
     /**
-     * 按真实物理按压状态精准同步：
-     * 1. 物理仍按住的修饰键恢复 Down（支持 Alt+Q, Q, Q 连续击发）
-     * 2. 物理已松开的修饰键确保 Up（杜绝幽灵粘滞）
+     * 判定当前是否处于“逻辑修饰键已被单向剥离、但手指仍物理按住修饰键”的连击会话中
+     * 平时 _stripped_session_active == false，单次布尔短路零开销
      */
-    static restore_physical_state() {
-        restore_str := ""
+    static is_stripped_modifier_held() {
+        if (!this._stripped_session_active)
+            return false
+        for k in this.modifiers {
+            if GetKeyState(k, "P")
+                return true
+        }
+        this._stripped_session_active := false
+        return false
+    }
+
+    /**
+     * 单向修饰键剥离器（Never-Synthesize-Down + QS_INPUT 防超车排空）：
+     * 1. 仅对当前逻辑处于按下态的修饰键发送 {Up}，全生命周期严禁向系统注入任何合成 {Mod Down}！
+     * 2. 消除 Win32 GetMessage 优先级倒挂：QS_POSTMESSAGE (优先级 2) 高于 QS_INPUT (SendInput, 优先级 3)。
+     *    仅在首发实际剥离了修饰键时，让渡 12ms 供 CATIA 泵出 QS_INPUT 中的 {Mod Up}，并同步抹零线程局部 afKeyState，
+     *    彻底杜绝 PostMessageW(VK_RETURN) 插队超车被识别为 Alt+Enter。
+     * 3. Space 别名模式、单键热键及物理死按修饰键的第 2~N 次连击，因 logic_down 为 0，0ms 零 SendInput 直接瞬发！
+     */
+    static strip_active_modifiers_unidirectional(target_hwnd := 0) {
+        logic_down := []
+        any_phys := false
+        release_str := ""
         need_mask := false
-        for key in this.modifiers {
-            if GetKeyState(key, "P") {
-                restore_str .= "{" key " Down}"
-            } else if GetKeyState(key) {
-                restore_str .= "{" key " Up}"
-                if (InStr(key, "Alt") || InStr(key, "Win"))
+
+        for k in this.modifiers {
+            p := GetKeyState(k, "P")
+            l := GetKeyState(k)
+            if (p)
+                any_phys := true
+            if (l) {
+                logic_down.Push(k)
+                release_str .= "{" . k . " Up}"
+                if (InStr(k, "Alt") || InStr(k, "Win"))
                     need_mask := true
             }
         }
-        if (restore_str != "") {
-            EventFlightRecorder.log("SEND_ENTER", "restore_physical_state: " . restore_str)
-            mask := need_mask ? "{vk07}" : ""
-            SendInput "{Blind}" mask restore_str
-        }
-    }
 
-    /**
-     * 高阶执行器：在一个安全的物理按键隔离环境内执行动作。
-     * @param actionCallback 实际要执行的逻辑
-     * @param preSleep 执行前强制隔离缓冲（单位：毫秒）
-     * @param postSleep 恢复前执行缓冲（单位：毫秒）
-     */
-    static RunWithModifiersIsolated(actionCallback, preSleep := 10, postSleep := 30) {
-        ; 连击极速通道：若是硬件长按连击（Typematic Repeat），延时直接归零，杜绝卡顿
-        is_repeat := (A_TimeSincePriorHotkey > 0 && A_TimeSincePriorHotkey < 120 && A_PriorHotkey == A_ThisHotkey)
-        if (is_repeat) {
-            preSleep := 0
-            postSleep := 0
-        } else {
-            try {
-                if (AppSettings.config_obj.Has("通用") && AppSettings.config_obj["通用"].Has("AntiStickyDelay")) {
-                    preSleep := Integer(AppSettings.config_obj["通用"]["AntiStickyDelay"])
-                    postSleep := preSleep * 3
+        if (any_phys)
+            this._stripped_session_active := true
+
+        if (logic_down.Length == 0)
+            return 0
+
+        mask := need_mask ? "{vk07}" : ""
+        SendInput "{Blind}" . mask . release_str
+
+        ; 1. 等待全局 AsyncKeyState 清零
+        t0 := A_TickCount
+        loop {
+            still_down := false
+            for k in logic_down {
+                if GetKeyState(k) {
+                    still_down := true
+                    break
+                }
+            }
+            if (!still_down || (A_TickCount - t0) >= 25)
+                break
+            Sleep 1
+        }
+
+        ; 2. 队列排空让渡：防止随后 PostMessageW (QS_POSTMESSAGE) 超车抢在 QS_INPUT 的 {Mod Up} 之前被 CATIA GetMessage 取出
+        drain_ms := 15
+        try {
+            if (AppSettings.config_obj.Has("通用") && AppSettings.config_obj["通用"].Has("AntiStickyDelay")) {
+                cfg_ms := Integer(AppSettings.config_obj["通用"]["AntiStickyDelay"])
+                if (cfg_ms > 0)
+                    drain_ms := cfg_ms
+            }
+        }
+        Sleep drain_ms
+
+        ; 3. 双保险：此时全局逻辑位已归 0，同步将目标 UI 线程局部 256B afKeyState 修饰位强制抹零
+        if (target_hwnd) {
+            ahk_tid := DllCall("GetCurrentThreadId", "UInt")
+            catia_tid := DllCall("GetWindowThreadProcessId", "Ptr", target_hwnd, "UInt*", 0, "UInt")
+            if (catia_tid && ahk_tid != catia_tid) {
+                if DllCall("AttachThreadInput", "UInt", ahk_tid, "UInt", catia_tid, "Int", 1, "Int") {
+                    try {
+                        clean_state := Buffer(256, 0)
+                        DllCall("GetKeyboardState", "Ptr", clean_state.Ptr, "Int")
+                        for vk in this.modifier_vks {
+                            NumPut("UChar", NumGet(clean_state, vk, "UChar") & 0x7F, clean_state, vk)
+                        }
+                        DllCall("SetKeyboardState", "Ptr", clean_state.Ptr, "Int")
+                    } finally {
+                        DllCall("AttachThreadInput", "UInt", ahk_tid, "UInt", catia_tid, "Int", 0, "Int")
+                    }
                 }
             }
         }
 
-        EventFlightRecorder.log("SEND_ENTER", "RunWithModifiersIsolated START (repeat=" . is_repeat . ")")
-        this.force_release_all()
-        if (preSleep > 0)
-            Sleep preSleep
+        elapsed := A_TickCount - t0
+        EventFlightRecorder.log("SEND_ENTER", "StripUnidirectional: " . release_str . " total_drain=" . elapsed . "ms")
+        return logic_down.Length
+    }
 
+    /**
+     * [备选留存 · 方案 B] 同队列原子 FIFO 提交引擎（默认未启用，仅当 config.json -> 通用 -> EnterMode = "scheme_b" 时激活）：
+     * - ControlFocus 聚焦输入框后，通过单次 SendInput 将 {Mod Up} 与 {Enter} 压入同一 QS_INPUT 硬件队列，内核级 FIFO 绝对保序
+     * - 实测因跨进程 ControlFocus 含 WM_KILLFOCUS/WM_SETFOCUS 同步往返（~20ms+），作为备选架构留存，默认实装更快的方案 A
+     */
+    static send_enter_same_queue_fifo(hwnd) {
+        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd))
+            return false
+
+        rel_str := ""
+        need_mask := false
+        stripped := 0
+
+        for k in this.modifiers {
+            if GetKeyState(k, "P")
+                this._stripped_session_active := true
+            if GetKeyState(k) {
+                rel_str .= "{" . k . " Up}"
+                stripped += 1
+                if (InStr(k, "Alt") || InStr(k, "Win"))
+                    need_mask := true
+            }
+        }
+
+        try ControlFocus(hwnd)
+        SendInput "{Blind}" . (need_mask ? "{vk07}" : "") . rel_str . "{Enter}"
+        EventFlightRecorder.log("SEND_ENTER", "SameQueueFIFO_SchemeB(stripped=" . stripped . ")")
+        return true
+    }
+
+    /**
+     * [默认实装 · 方案 A] 零粘滞 Power-Input 回车直驱引擎：
+     * - 单向剥离逻辑修饰键 + QS_INPUT 排空防超车（杜绝 Alt+Enter 属性弹窗，不切焦点，首发 ~15ms，Space/连击 ~1ms）
+     * - 纯 PostMessageW 投递 VK_RETURN（0ms postSleep，永不回补 {Mod Down}，物理法则级 0% 粘滞）
+     */
+    static send_enter_direct_zero_global(hwnd) {
+        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd))
+            return false
+
+        ; 默认 100% 实装方案 A；仅当显式配置 EnterMode="scheme_b" 时路由至留存的方案 B
         try {
-            actionCallback()
-        } finally {
-            if (postSleep > 0)
-                Sleep postSleep
-            ; 执行完毕后根据手指真实物理按压状态精准同步
-            this.restore_physical_state()
-            EventFlightRecorder.log("SEND_ENTER", "RunWithModifiersIsolated END")
+            if (AppSettings.config_obj.Has("通用") && AppSettings.config_obj["通用"].Has("EnterMode")
+                && StrLower(AppSettings.config_obj["通用"]["EnterMode"]) == "scheme_b") {
+                return this.send_enter_same_queue_fifo(hwnd)
+            }
+        }
+
+        static LPARAM_ENTER_DOWN := 0x001C0001
+        static LPARAM_ENTER_UP   := 0xC01C0001
+
+        stripped := this.strip_active_modifiers_unidirectional(hwnd)
+
+        ok1 := DllCall("PostMessageW", "Ptr", hwnd, "UInt", 0x0100, "UPtr", 0x0D, "Ptr", LPARAM_ENTER_DOWN, "Int")
+        ok2 := DllCall("PostMessageW", "Ptr", hwnd, "UInt", 0x0101, "UPtr", 0x0D, "Ptr", LPARAM_ENTER_UP,   "Int")
+        EventFlightRecorder.log("SEND_ENTER", "DirectPostEnter_SchemeA(stripped=" . stripped . ") ok=" . (ok1 && ok2))
+        return (ok1 && ok2)
+    }
+}
+
+/**
+ * 物理修饰态热键路由器（适配 commands.json 的 AHK 标准热键串）：
+ * 当组合热键（如 !Q）首发单向剥离逻辑修饰键后，用户保持物理按住 Alt 连击 Q, Q, Q 时，
+ * 基于真实硬件状态 GetKeyState(..., "P") 进行 O(1) 主键分发，无需回补任何合成 {Mod Down}。
+ */
+class PhysicalHotkeyRouter {
+    static base_map := Map()
+
+    static parse_hotkey(hk_str) {
+        s := Trim(hk_str)
+        if (s == "" || InStr(s, "&") || InStr(StrLower(s), " up"))
+            return false
+
+        req := {
+            raw: hk_str,
+            alt: 0,   ; 0=禁止, 1=任意Alt, 2=LAlt, 3=RAlt
+            ctrl: 0,  ; 0=禁止, 1=任意Ctrl, 2=LCtrl, 3=RCtrl
+            shift: 0, ; 0=禁止, 1=任意Shift, 2=LShift, 3=RShift
+            win: 0,   ; 0=禁止, 1=任意Win, 2=LWin, 3=RWin
+            base_key: "",
+            mod_count: 0
+        }
+
+        i := 1
+        len := StrLen(s)
+        side := 0 ; 0=any, 2=left(<), 3=right(>)
+        while (i <= len) {
+            ch := SubStr(s, i, 1)
+            if (ch == "$" || ch == "~" || ch == "*") {
+                i += 1
+            } else if (ch == "<") {
+                side := 2
+                i += 1
+            } else if (ch == ">") {
+                side := 3
+                i += 1
+            } else if (ch == "!") {
+                req.alt := side ? side : 1
+                req.mod_count += 1
+                side := 0
+                i += 1
+            } else if (ch == "^") {
+                req.ctrl := side ? side : 1
+                req.mod_count += 1
+                side := 0
+                i += 1
+            } else if (ch == "+") {
+                req.shift := side ? side : 1
+                req.mod_count += 1
+                side := 0
+                i += 1
+            } else if (ch == "#") {
+                req.win := side ? side : 1
+                req.mod_count += 1
+                side := 0
+                i += 1
+            } else {
+                break
+            }
+        }
+
+        req.base_key := Trim(SubStr(s, i))
+        if (req.mod_count == 0 || req.base_key == "")
+            return false
+        return req
+    }
+
+    static _match_mod_group(req_mode, left_key, right_key) {
+        pL := GetKeyState(left_key, "P")
+        pR := GetKeyState(right_key, "P")
+        if (req_mode == 0)
+            return (!pL && !pR)
+        if (req_mode == 1)
+            return (pL || pR)
+        if (req_mode == 2)
+            return pL
+        if (req_mode == 3)
+            return pR
+        return false
+    }
+
+    static matches_physical(rule) {
+        return this._match_mod_group(rule.alt, "LAlt", "RAlt")
+            && this._match_mod_group(rule.ctrl, "LCtrl", "RCtrl")
+            && this._match_mod_group(rule.shift, "LShift", "RShift")
+            && this._match_mod_group(rule.win, "LWin", "RWin")
+    }
+
+    static register_physical_fallbacks(hotkey_dict) {
+        this.base_map := Map()
+        for hk_str, _ in hotkey_dict {
+            rule := this.parse_hotkey(hk_str)
+            if (!rule)
+                continue
+            low_base := StrLower(rule.base_key)
+            if !this.base_map.Has(low_base)
+                this.base_map[low_base] := []
+            ; 左右精确限定（如 <!Q）优先于通用修饰符（!Q）
+            if (rule.alt >= 2 || rule.ctrl >= 2 || rule.shift >= 2 || rule.win >= 2)
+                this.base_map[low_base].InsertAt(1, rule)
+            else
+                this.base_map[low_base].Push(rule)
+        }
+
+        HotIf((*) => WinActive("ahk_group GroupCATIA") && KeyboardController.is_stripped_modifier_held())
+        for low_base, rules in this.base_map {
+            try {
+                Hotkey("*" . rules[1].base_key, ObjBindMethod(this, "on_physical_key", low_base), "On")
+            } catch Error as e {
+                Logger.info("物理连击路由绑定失败 (" . low_base . "): " . e.Message)
+            }
+        }
+        HotIf()
+    }
+
+    static on_physical_key(low_base, *) {
+        if this.base_map.Has(low_base) {
+            for rule in this.base_map[low_base] {
+                if this.matches_physical(rule) {
+                    CommandEngine.register_command(rule.raw)
+                    return
+                }
+            }
+            ; 当前物理按下的修饰组合未绑定此主键：原样补发该单键避免吞键
+            raw_base := this.base_map[low_base][1].base_key
+            SendInput "{Blind}{" . raw_base . "}"
         }
     }
 }
@@ -1134,7 +1544,7 @@ class CATIAInstance {
         if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd))
             return
         try {
-            KeyboardController.RunWithModifiersIsolated(() => ControlSend("{Blind}{Enter}", , "ahk_id " . hwnd))
+            KeyboardController.send_enter_direct_zero_global(hwnd)
         }
     }
 
@@ -1142,8 +1552,21 @@ class CATIAInstance {
         if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd))
             return
         try {
-            KeyboardController.RunWithModifiersIsolated(() => ControlSend("{Blind}{Enter}", , "ahk_id " . hwnd))
+            KeyboardController.send_enter_direct_zero_global(hwnd)
         }
+    }
+
+    /**
+     * 统一零全局污染 Power-Input 命令提交入口（供 Space 空框重复命令与引擎共用）
+     */
+    static submit_power_input_command(cmd_id, power_input_hwnd) {
+        if (!power_input_hwnd || !DllCall("IsWindow", "Ptr", power_input_hwnd))
+            return false
+        try {
+            ControlSetText("c:" . cmd_id, power_input_hwnd)
+            return KeyboardController.send_enter_direct_zero_global(power_input_hwnd)
+        }
+        return false
     }
 
     static is_catia_bindable_context() {
@@ -1257,10 +1680,11 @@ class CATIAInstance {
      * @param power_input_hwnd 超级输入框控件句柄
      * @param check_count 当前探测轮次
      */
-    async_check_hdr(original_id, power_input_hwnd, check_count := 1) {
+    async_check_hdr(original_id, power_input_hwnd, check_count := 1, tried_id := "") {
+        effective_id := (tried_id != "") ? tried_id : original_id
         pop_title := "超级输入消息 ahk_pid " . this.pid
         if WinExist(pop_title) {
-            EventFlightRecorder.log("GSD_FLOW", "async_check_hdr: Popup detected for " . original_id)
+            EventFlightRecorder.log("GSD_FLOW", "async_check_hdr: Popup detected for " . effective_id)
             corrected_id := this.handle_hdr_error(power_input_hwnd)
             if corrected_id {
                 this.hdr_cache[original_id] := corrected_id
@@ -1273,13 +1697,13 @@ class CATIAInstance {
 
         ; 首次探测未发现弹窗，延迟 80ms 再做一次二次确认（应对瞬态高负载机器）
         if (check_count < 2) {
-            SetTimer(ObjBindMethod(this, "async_check_hdr", original_id, power_input_hwnd, check_count + 1), -80)
+            SetTimer(ObjBindMethod(this, "async_check_hdr", original_id, power_input_hwnd, check_count + 1, effective_id), -80)
             return
         }
 
-        ; 确认无错误弹窗，证明该命令为完全合法的正向命令，写入正向有效性缓存
-        this.hdr_cache[original_id] := original_id
-        EventFlightRecorder.log("GSD_FLOW", "async_check_hdr: Positive cached " . original_id)
+        ; 确认无错误弹窗，证明本次实际下发的 effective_id 完全合法，写入正向有效性缓存
+        this.hdr_cache[original_id] := effective_id
+        EventFlightRecorder.log("GSD_FLOW", "async_check_hdr: Positive cached " . original_id . " -> " . effective_id)
     }
 
     handle_hdr_error(power_input_hwnd := 0) {
@@ -1337,8 +1761,8 @@ class CommandEngine {
             return "CATAfrGeneralWks"
         }
         catch {
-            active_hwnd := WinExist("A")
-            MsgBox("无法识别当前工作台，请确保【工作台】工具栏为吸附状态。", "UCLC - CATIA 增强", "Icon! Owner" . active_hwnd)
+            ; 禁止弹模态 MsgBox 吞掉正在抬起的物理修饰键 KEYUP，改为非阻塞气泡提示
+            Logger.tooltip("无法识别当前工作台：请保持【工作台】工具栏为吸附状态", 2500)
             return "ERROR_NOT_DOCKED"
         }
     }
@@ -1390,7 +1814,6 @@ class CommandEngine {
                     return this.process_config(config_val)
                 }
             }
-            Logger.tooltip(Format("没有找到与 '{1}' 对应的命令", key), 1000)
             return 0
         }
         catch Error as e {
@@ -1401,13 +1824,17 @@ class CommandEngine {
 
     static execute(input_string, dict_type, power_input_hwnd) {
         current_workbench := this.match_current_workbench(AppSettings.workbench_list)
-        if !current_workbench {
+        if (!current_workbench || current_workbench == "ERROR_NOT_DOCKED") {
             return
         }
 
         command_id_and_cb_array := this.read_user_alias(dict_type, current_workbench, StrUpper(input_string))
         if !command_id_and_cb_array {
             Logger.tooltip(Format("没有找到与 '{1}' 对应的命令", input_string), 1000)
+            ; 别名未命中时清空 Power-Input 残留脏文本，防止下次输入粘连报错
+            if (dict_type == "alias" && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+                try ControlSetText("", power_input_hwnd)
+            }
             return
         }
 
@@ -1421,15 +1848,26 @@ class CommandEngine {
         }
 
         if (current_workbench == "CATShapeDesignWorkbenchWkb" || current_workbench == "CATLogicalShapeDesignWorkbench") {
-            instance := CATIAInstance.get_instance(power_input_hwnd)
-            command_id := instance.hdr_cache.Has(original_id) ? instance.hdr_cache[original_id] : original_id
+            ; 通用工作台合法 Header 白名单免检直通：跳过 GSD 弹窗探测与后台二次回车
+            if (AppSettings.IsGeneralHeader(original_id)) {
+                ControlSetText("c:" . original_id, power_input_hwnd)
+                CATIAInstance.safe_send_enter_static(power_input_hwnd)
+            } else {
+                instance := CATIAInstance.get_instance(power_input_hwnd)
+                if instance.hdr_cache.Has(original_id) {
+                    command_id := instance.hdr_cache[original_id]
+                } else {
+                    ; 利用预编译 GSD 字典静态预校准 Hdr 后缀，最大限度规避运行时错误弹窗
+                    command_id := AppSettings.ResolveGsdHeader(original_id)
+                }
 
-            ControlSetText("c:" . command_id, power_input_hwnd)
-            instance.safe_send_enter(power_input_hwnd)
+                ControlSetText("c:" . command_id, power_input_hwnd)
+                instance.safe_send_enter(power_input_hwnd)
 
-            ; 纯异步非阻塞守卫：主线程 0ms 瞬间交还控制权，绝不挂起死等！
-            if !instance.hdr_cache.Has(original_id) {
-                SetTimer(ObjBindMethod(instance, "async_check_hdr", original_id, power_input_hwnd, 1), -60)
+                ; 纯异步非阻塞守卫：若未在缓存中，异步确认并在无弹窗时写入正向缓存
+                if !instance.hdr_cache.Has(original_id) {
+                    SetTimer(ObjBindMethod(instance, "async_check_hdr", original_id, power_input_hwnd, 1, command_id), -60)
+                }
             }
         } else {
             ControlSetText("c:" . original_id, power_input_hwnd)

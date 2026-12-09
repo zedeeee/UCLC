@@ -7,6 +7,9 @@
 class EventFlightRecorder {
     static buffer := []
     static max_size := 500
+    static last_auto_dump_tick := 0
+    static auto_dump_cooldown_ms := 10000
+    static max_log_bytes := 2097152 ; 2MB 轮转阈值
 
     /**
      * 记录一条毫秒级时序事件
@@ -23,13 +26,32 @@ class EventFlightRecorder {
 
     /**
      * 导出当前内存中的全量 Trace 到文件
-     * @param reason 导出原因 (AUTO_ANOMALY | MANUAL_KEY)
+     * @param reason 导出原因 (AUTO_ANOMALY | MANUAL_HOTKEY)
      */
     static dump(reason := "MANUAL") {
+        is_auto := (reason == "AUTO_ANOMALY")
+        if (is_auto) {
+            now := A_TickCount
+            if (this.last_auto_dump_tick > 0 && (now - this.last_auto_dump_tick) < this.auto_dump_cooldown_ms)
+                return
+            this.last_auto_dump_tick := now
+        }
+
         dir := A_ScriptDir "\scratch"
         if !DirExist(dir)
             DirCreate(dir)
         file := dir "\stuck_trace.log"
+
+        ; 超过 2MB 自动轮转，杜绝历史日志无限膨胀引发主线程磁盘 I/O 卡顿
+        try {
+            if (FileExist(file) && FileGetSize(file) >= this.max_log_bytes) {
+                old_file := dir "\stuck_trace.old.log"
+                if FileExist(old_file)
+                    FileDelete(old_file)
+                FileMove(file, old_file, 1)
+            }
+        }
+
         out := "============================================================`n"
         out .= "=== STUCK TRACE DUMP: " . reason . " ===`n"
         out .= "Dump Timestamp: " . A_Now . "`n"
@@ -47,7 +69,8 @@ class EventFlightRecorder {
         out .= "======================= END DUMP =======================`n`n"
         try {
             FileAppend(out, file, "UTF-8")
-            Logger.tooltip("时序黑匣子已导出至 scratch\stuck_trace.log", 2000)
+            if (!is_auto || (IsSet(AppSettings) && AppSettings.DEBUG_I))
+                Logger.tooltip("时序黑匣子已导出至 scratch\stuck_trace.log", 2000)
         }
     }
 }

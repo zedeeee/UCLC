@@ -5,3 +5,6 @@
 /.agent/
 *.bak
 /config.json
+__pycache__/
+*.py[cod]
+/scratch/

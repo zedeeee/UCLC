@@ -101,17 +101,18 @@ class AboutGUI extends Gui {
         this.Add("Text", "x20 y88 w380 h55", descText)
 
         ; 运行环境与许可信息 GroupBox
-        this.Add("GroupBox", "x20 y148 w380 h65", "运行环境与许可")
+        this.Add("GroupBox", "x20 y148 w380 h86", "运行环境与许可")
         this.SetFont("s8 c666666", "Microsoft YaHei UI")
         this.Add("Text", "x32 y168 w350 h18", "AHK 内核: AutoHotkey " . A_AhkVersion . " (" . (A_PtrSize * 8) . "位)")
         this.Add("Text", "x32 y188 w350 h18", "开源协议: MIT License  |  © 2026 zedeeee")
+        this.Add("Link", "x32 y208 w356 h18", 'Powered by <a href="https://github.com/zedeeee/Bifrost">Bifrost</a> (Apache-2.0)')
 
         ; 底部操作按钮
         this.SetFont("s9 norm", "Microsoft YaHei UI")
-        btnRepo := this.Add("Button", "x170 y228 w110 h28", "🌐 项目主页")
+        btnRepo := this.Add("Button", "x170 y246 w110 h28", "🌐 项目主页")
         btnRepo.OnEvent("Click", (*) => Run("https://github.com/zedeeee/UCLC"))
 
-        btnClose := this.Add("Button", "x290 y228 w110 h28 Default", "确定")
+        btnClose := this.Add("Button", "x290 y246 w110 h28 Default", "确定")
         btnClose.OnEvent("Click", (*) => this.Destroy())
     }
 }
@@ -456,7 +457,28 @@ class SettingsModel {
         }
     }
 
-    save_integration_settings(autoImeEnabled, everythingEnabled, everythingPath, everythingHotkey, volumeEnabled, calcEnabled, calcHotkey, catiaMButtonEnabled) {
+    save_bifrost_params(moduleName, factorySymbol) {
+        try {
+            mod_clean := Trim(String(moduleName))
+            sym_clean := Trim(String(factorySymbol))
+            if !AppSettings.config_obj.Has("CATIAEngine") || Type(AppSettings.config_obj["CATIAEngine"]) != "Map" {
+                AppSettings.config_obj["CATIAEngine"] := Map()
+            }
+            AppSettings.config_obj["CATIAEngine"]["BifrostModule"] := mod_clean
+            AppSettings.config_obj["CATIAEngine"]["BifrostSymbol"] := sym_clean
+            AppSettings.CATIA_Bifrost_Module := mod_clean
+            AppSettings.CATIA_Bifrost_Symbol := sym_clean
+            CATIAConnector.configure(mod_clean, sym_clean)
+            AppSettings.FlushConfig()
+            return true
+        } catch Error as e {
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存 Bifrost 参数失败: " e.Message, "错误", owner_opt)
+            return false
+        }
+    }
+
+    save_integration_settings(autoImeEnabled, everythingEnabled, everythingPath, everythingHotkey, volumeEnabled, calcEnabled, calcHotkey, catiaMButtonEnabled, catiaEngineMode := "legacy", catiaComWb := 1) {
         try {
             if !AppSettings.config_obj.Has("AutoIME") {
                 AppSettings.config_obj["AutoIME"] := Map()
@@ -490,10 +512,23 @@ class SettingsModel {
             }
             AppSettings.config_obj["CatiaMButton"]["Enabled"] := String(catiaMButtonEnabled)
 
+            norm_mode := AppSettings.NormalizeEngineMode(catiaEngineMode)
+            use_com_flag := (norm_mode == "com_standard" || norm_mode == "com_bifrost") ? 1 : 0
+            if !AppSettings.config_obj.Has("CATIAEngine") || Type(AppSettings.config_obj["CATIAEngine"]) != "Map" {
+                AppSettings.config_obj["CATIAEngine"] := Map()
+            }
+            AppSettings.config_obj["CATIAEngine"]["Mode"] := norm_mode
+            AppSettings.config_obj["CATIAEngine"]["UseCOM"] := String(use_com_flag)
+            AppSettings.config_obj["CATIAEngine"]["UseCOMWorkbench"] := String(catiaComWb)
+            AppSettings.CATIA_Engine_Mode := norm_mode
+            AppSettings.CATIA_Use_COM := use_com_flag
+            AppSettings.CATIA_COM_Workbench := Integer(catiaComWb)
+
             AppSettings.FlushConfig()
             return true
         } catch Error as e {
-            MsgBox("保存集成设置失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存集成设置失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -721,7 +756,7 @@ class SettingsView extends Gui {
         ; ====================
         ; 左侧：集成分类列表
         ; ====================
-        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键"])
+        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口"])
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
 
         ; ====================
@@ -734,7 +769,7 @@ class SettingsView extends Gui {
         ; ====================
         ; 右侧下：分类动态设置面板
         ; ====================
-        this.int_panes := [[], [], [], []]
+        this.int_panes := [[], [], [], [], []]
 
         ; [1] CATIA 面板
         c1_chk := this.Chk_CatiaMButton := this.Add("Checkbox", "x225 y85", "中键功能增强")
@@ -773,6 +808,24 @@ class SettingsView extends Gui {
         SendMessage(0x1501, 1, StrPtr("点击录入热键"), c4_edit.Hwnd)
         c4_desc2 := this.Add("Text", "x225 y215 w290 c666666", "说明：录入组合快捷键（如 Win + C）。按下即可快速呼出或隐藏系统计算器，方便切换使用。")
         this.int_panes[4].Push(c4_chk1, c4_desc1, c4_div, c4_chk2, c4_edit, c4_desc2)
+
+        ; [5] CATIA 通信接口面板（3 个 Radio 必须连续创建以满足 Win32 WS_GROUP 互斥规则）
+        c5_radLegacy := this.Rad_CatiaLegacy := this.Add("Radio", "x225 y78 Group", "1. AHK / Power-Input 窗口通道")
+        c5_radStdCom := this.Rad_CatiaStdCOM := this.Add("Radio", "x225 y128", "2. COM 接口（标准单实例）")
+        c5_radBifrost := this.Rad_CatiaBifrost := this.Add("Radio", "x225 y188", "3. Bifrost（多实例）")
+
+        c5_desc1 := this.Add("Text", "x243 y98 w272 h26 c666666", "兼容模式：通过 Power-Input 与 空格键 执行命令。")
+        c5_desc2 := this.Add("Text", "x243 y148 w272 h36 c666666", "直连系统 ROT 标准 COM 接口；受系统机制限制仅可控制首个注册的 CATIA 实例，其余自动降级 Power-Input。")
+        c5_desc3 := this.Add("Text", "x243 y208 w272 h42 c666666", "由 Bifrost STA 桥接引擎驱动，穿透 ROT 单实例限制：多开按 PID 精准隔离连接，直调原生接口、零闪框不依赖 GUI；")
+        c5_div1 := this.Add("Text", "x225 y254 w290 h1 0x10")
+        c5_chkWb := this.Chk_CatiaComWb := this.Add("Checkbox", "x225 y263", "优先通过 COM 自动识别工作台（无需工具栏吸附）")
+        c5_div2 := this.Add("Text", "x225 y289 w290 h1 0x10")
+        c5_status := this.Txt_CatiaComStatus := this.Add("Text", "x225 y297 w290 h28 c666666", "接口状态：待检测")
+        c5_btnCfg := this.Btn_ConfigBifrost := this.Add("Button", "x325 y330 w92 h26", "配置参数...")
+        c5_btnCfg.ToolTip := "手动配置 Bifrost 连接所需的目标模块名与工厂符号名"
+        c5_btnTest := this.Btn_TestCatiaCom := this.Add("Button", "x425 y330 w92 h26", "测试连接")
+        c5_btnTest.ToolTip := "检测当前运行中的 CATIA 实例并验证所选通信接口状态"
+        this.int_panes[5].Push(c5_radLegacy, c5_radStdCom, c5_radBifrost, c5_desc1, c5_desc2, c5_desc3, c5_div1, c5_chkWb, c5_div2, c5_status, c5_btnCfg, c5_btnTest)
 
         this.SwitchIntegrationPane(1)
         this.btn_saveIntegration := this.Add("Button", "x385 y385 w145 h30 Default", "保存集成设置")
@@ -929,7 +982,7 @@ class SettingsView extends Gui {
     }
 
     SwitchIntegrationPane(idx) {
-        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键"]
+        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键", "■ CATIA 通信接口设置"]
         if (idx >= 1 && idx <= titles.Length)
             this.lbl_intTitle.Text := titles[idx]
         for i, pane in this.int_panes {
@@ -1040,6 +1093,11 @@ class SettingsController {
         this.view.lb_integration.OnEvent("Change", ObjBindMethod(this, "OnIntegrationSelect"))
         this.view.Chk_AutoIME.OnEvent("Click", ObjBindMethod(this, "OnToggleAutoIME"))
         this.view.Btn_ManageIME.OnEvent("Click", ObjBindMethod(this, "OnOpenImeRulesModal"))
+        this.view.Rad_CatiaLegacy.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
+        this.view.Rad_CatiaStdCOM.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
+        this.view.Rad_CatiaBifrost.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
+        this.view.Btn_ConfigBifrost.OnEvent("Click", ObjBindMethod(this, "OnOpenBifrostConfigModal"))
+        this.view.Btn_TestCatiaCom.OnEvent("Click", ObjBindMethod(this, "OnTestCatiaCom"))
 
         this.view.Btn_OpenCmdLib.OnEvent("Click", ObjBindMethod(this, "OnOpenCmdLibraryModal"))
 
@@ -1082,6 +1140,13 @@ class SettingsController {
         if AppSettings.config_obj.Has("CatiaMButton") {
             this.view.Chk_CatiaMButton.Value := Integer(AppSettings.config_obj["CatiaMButton"]["Enabled"])
         }
+
+        mode := AppSettings.CATIA_Engine_Mode
+        this.view.Rad_CatiaLegacy.Value := (mode == "legacy") ? 1 : 0
+        this.view.Rad_CatiaStdCOM.Value := (mode == "com_standard") ? 1 : 0
+        this.view.Rad_CatiaBifrost.Value := (mode == "com_bifrost") ? 1 : 0
+        this.view.Chk_CatiaComWb.Value := AppSettings.CATIA_COM_Workbench ? 1 : 0
+        this.OnToggleCatiaEngine()
 
         this.OnToggleAutoIME()
 
@@ -2380,8 +2445,160 @@ class SettingsController {
 
     OnIntegrationSelect(*) {
         idx := this.view.lb_integration.Value
-        if (idx >= 1 && idx <= 4)
+        if (idx >= 1 && idx <= this.view.int_panes.Length)
             this.view.SwitchIntegrationPane(idx)
+    }
+
+    ShowModalMsgBox(text, title, options := "", owner_hwnd := 0) {
+        target_owner := owner_hwnd ? owner_hwnd : (this.is_valid() ? this.view.Hwnd : 0)
+        opt_str := Trim(String(options))
+        if (target_owner && !InStr(opt_str, "Owner"))
+            opt_str := Trim(opt_str . " Owner" . target_owner)
+        return MsgBox(text, title, opt_str)
+    }
+
+    GetSelectedCatiaMode() {
+        if (this.view.Rad_CatiaBifrost.Value)
+            return "com_bifrost"
+        if (this.view.Rad_CatiaStdCOM.Value)
+            return "com_standard"
+        return "legacy"
+    }
+
+    OnToggleCatiaEngine(*) {
+        mode := this.GetSelectedCatiaMode()
+        is_com := (mode == "com_standard" || mode == "com_bifrost")
+        is_bifrost := (mode == "com_bifrost")
+
+        this.view.Chk_CatiaComWb.Opt(is_com ? "-Disabled" : "+Disabled")
+        this.view.Btn_ConfigBifrost.Opt(is_bifrost ? "-Disabled" : "+Disabled")
+
+        detail := CATIAConnector.get_status_detail(mode)
+        this.view.Txt_CatiaComStatus.Text := detail.text
+
+        can_test := (mode == "com_standard") || (is_bifrost && A_PtrSize == 8 && CATIAConnector.get_bifrost_version() != "")
+        this.view.Btn_TestCatiaCom.Opt(can_test ? "-Disabled" : "+Disabled")
+    }
+
+    OnOpenBifrostConfigModal(*) {
+        dlg := Gui("+Owner" . this.view.Hwnd . " -MinimizeBox -MaximizeBox", "Bifrost 桥接参数配置")
+        this.view.Opt("+Disabled")
+        dlg.SetFont("s9", "Microsoft YaHei UI")
+
+        ver := CATIAConnector.get_bifrost_version()
+        ver_line := ver != "" ? "Bifrost DLL 版本：v" . ver : "未检测到 Bifrost64.dll"
+        dlg.Add("Text", "x20 y16 w380 c0055AA", ver_line)
+        dlg.Add("Text", "x20 y40 w380 c666666", "请输入目标进程内的 COM 工厂定位参数（仅保存至本地用户配置）：")
+
+        dlg.Add("Text", "x20 y68 w380", "目标模块名 (Target Module):")
+        edit_mod := dlg.Add("Edit", "x20 y88 w380 h24", AppSettings.CATIA_Bifrost_Module)
+
+        dlg.Add("Text", "x20 y122 w380", "工厂符号名 (Factory Symbol):")
+        edit_sym := dlg.Add("Edit", "x20 y142 w380 h24", AppSettings.CATIA_Bifrost_Symbol)
+
+        btn_save := dlg.Add("Button", "x220 y182 w85 h28 Default", "保存")
+        btn_cancel := dlg.Add("Button", "x315 y182 w85 h28", "取消")
+
+        closed := false
+        close_modal(*) {
+            if (closed)
+                return
+            closed := true
+            this.view.Opt("-Disabled")
+            dlg.Destroy()
+            WinActivate(this.view.Hwnd)
+        }
+
+        on_save(*) {
+            mod_val := Trim(edit_mod.Value)
+            sym_val := Trim(edit_sym.Value)
+            if (mod_val == "" || sym_val == "") {
+                this.ShowModalMsgBox("请完整填写目标模块名与工厂符号名。", "Bifrost 参数配置", 48, dlg.Hwnd)
+                if (mod_val == "")
+                    edit_mod.Focus()
+                else
+                    edit_sym.Focus()
+                return
+            }
+            if this.model.save_bifrost_params(mod_val, sym_val) {
+                close_modal()
+                this.OnToggleCatiaEngine()
+                this.view.SB.SetText("Bifrost 目标参数已保存并即时生效。")
+            }
+        }
+
+        btn_save.OnEvent("Click", on_save)
+        btn_cancel.OnEvent("Click", close_modal)
+        dlg.OnEvent("Close", close_modal)
+        dlg.OnEvent("Escape", close_modal)
+
+        dlg.Show("w420 h226")
+        edit_mod.Focus()
+    }
+
+    OnTestCatiaCom(*) {
+        mode := this.GetSelectedCatiaMode()
+        if (mode == "legacy") {
+            this.ShowModalMsgBox("当前选择的是 AHK / Power-Input 窗口通道，无需 COM 握手。", "CATIA 通信接口测试", 64)
+            return
+        }
+
+        if (mode == "com_standard") {
+            res := CATIAConnector.inspect_standard_instances()
+            if (res.instances.Length == 0) {
+                this.ShowModalMsgBox("未检测到运行中的 CATIA 实例。", "CATIA 通信接口测试（标准 COM）", 48)
+                return
+            }
+            lines := "模式：COM 接口（标准单实例）`n检测到 " . res.instances.Length . " 个 CATIA 实例：`n"
+            for item in res.instances {
+                if (item.channel == "COM") {
+                    lines .= Format("`n• PID {}：[COM] 已连通 | 工作台={} | 文档={}", item.pid, item.wb != "" ? item.wb : "-", item.doc)
+                } else {
+                    lines .= Format("`n• PID {}：[Power-Input 降级] 非 ROT 注册实例，自动回退传统通道", item.pid)
+                }
+            }
+            if (res.err != "") {
+                lines .= "`n`nROT 状态：" . res.err
+                lines .= "`n提示：当前已全部自动降级为 Power-Input；当新 CATIA 实例注册进 ROT 后将自动接管 COM。"
+            } else if (res.instances.Length > 1) {
+                lines .= "`n`n说明：仅首个注册实例走 COM，其余实例自动降级 Power-Input；原注册实例关闭后将自动失效并重探测新注册实例。如需全实例隔离请切换至 Bifrost。"
+            }
+            this.ShowModalMsgBox(lines, "CATIA 通信接口测试（标准 COM）", 64)
+            return
+        }
+
+        ; 模式 3：Bifrost（多实例）
+        ver := CATIAConnector.get_bifrost_version()
+        ver_header := "模式：Bifrost（多实例）`nBifrost DLL 版本：" . (ver != "" ? "v" . ver : "未知") . "`n"
+        if (!CATIAConnector.has_bifrost_config()) {
+            this.ShowModalMsgBox(ver_header . "`n尚未配置 Bifrost 目标参数，请先点击【配置参数...】完成填写。", "CATIA 通信接口测试（Bifrost）", 48)
+            return
+        }
+        if !CATIAConnector.is_available("com_bifrost") {
+            this.ShowModalMsgBox(ver_header . "`nBifrost 组件未就绪：" . CATIAConnector.get_last_error("com_bifrost"), "CATIA 通信接口测试（Bifrost）", 48)
+            return
+        }
+
+        instances := CATIAConnector.enumerate_catia_instances()
+        if (instances.Length == 0) {
+            this.ShowModalMsgBox(ver_header . "`n未检测到运行中的 CATIA 实例。", "CATIA 通信接口测试（Bifrost）", 48)
+            return
+        }
+
+        lines := ver_header . "检测到 " . instances.Length . " 个 CATIA 实例：`n"
+        for inst in instances {
+            app := CATIAConnector.get_app_by_hwnd(inst.hwnd, 0, "com_bifrost")
+            if (!app) {
+                lines .= Format("`n• PID {}：连接失败（{}）", inst.pid, CATIAConnector.get_last_error("com_bifrost"))
+                continue
+            }
+            wb := ""
+            doc := "<无活动文档>"
+            try wb := app.GetWorkbenchId()
+            try doc := app.ActiveDocument.Name
+            lines .= Format("`n• PID {}：[Bifrost] 已连通 | 工作台={} | 文档={}", inst.pid, wb != "" ? wb : "-", doc)
+        }
+        this.ShowModalMsgBox(lines, "CATIA 通信接口测试（Bifrost）", 64)
     }
 
     OnToggleAutoIME(*) {
@@ -2588,6 +2805,7 @@ class SettingsController {
     }
 
     SaveIntegrationSettings(*) {
+        selected_mode := this.GetSelectedCatiaMode()
         success := this.model.save_integration_settings(
             this.view.Chk_AutoIME.Value,
             this.view.Chk_Everything.Value,
@@ -2596,12 +2814,17 @@ class SettingsController {
             this.view.Chk_Volume.Value,
             this.view.Chk_Calc.Value,
             this.view.Edit_CalcHotkey.Value,
-            this.view.Chk_CatiaMButton.Value
+            this.view.Chk_CatiaMButton.Value,
+            selected_mode,
+            this.view.Chk_CatiaComWb.Value
         )
         if success {
-            this.view.SB.SetText("集成设置保存成功！请重新载入脚本或重启软件使其生效。")
+            mode_label := (selected_mode == "com_bifrost")
+                ? "Bifrost（多实例）"
+                : (selected_mode == "com_standard" ? "COM 接口（标准单实例）" : "AHK / Power-Input 窗口通道")
+            this.view.SB.SetText("集成设置已保存（当前通信接口：" . mode_label . " 已即时生效；其他热键类改动请重载生效）。")
             if (this.view.Chk_Everything.Value && this.view.Edit_EverythingHotkey.Value == "") {
-                MsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
+                this.ShowModalMsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
             }
         }
     }

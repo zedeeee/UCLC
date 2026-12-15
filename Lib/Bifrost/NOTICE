@@ -1,8 +1,12 @@
 Bifrost
-Copyright (c) 2026 zedeeee
+Copyright 2026 zedeeee
 
-This product includes Bifrost (`Bifrost64.dll`, `bifrost.h`, and language
-bindings) developed by zedeeee.
-Redistribution of `Bifrost64.dll` requires keeping the filename `Bifrost64.dll`
-unmodified and preserving this attribution notice in accordance with `LICENSE`
-and `LICENSE-SDK`.
+This product includes software developed by zedeeee
+(https://github.com/zedeeee/Bifrost).
+
+Licensed under the Apache License, Version 2.0 (the "License").
+Official binary distribution enforces the exact module filename `Bifrost64.dll`
+at load time. When redistributing Bifrost (in source or binary form, including
+`Bifrost64.dll`, headers, or language bindings), you must retain this NOTICE file
+and provide visible attribution to "Bifrost by zedeeee" in accordance with
+Section 4(d) of the Apache License, Version 2.0.

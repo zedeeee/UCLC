@@ -101,17 +101,18 @@ class AboutGUI extends Gui {
         this.Add("Text", "x20 y88 w380 h55", descText)
 
         ; 运行环境与许可信息 GroupBox
-        this.Add("GroupBox", "x20 y148 w380 h65", "运行环境与许可")
+        this.Add("GroupBox", "x20 y148 w380 h86", "运行环境与许可")
         this.SetFont("s8 c666666", "Microsoft YaHei UI")
         this.Add("Text", "x32 y168 w350 h18", "AHK 内核: AutoHotkey " . A_AhkVersion . " (" . (A_PtrSize * 8) . "位)")
         this.Add("Text", "x32 y188 w350 h18", "开源协议: MIT License  |  © 2026 zedeeee")
+        this.Add("Link", "x32 y208 w356 h18", 'Powered by <a href="https://github.com/zedeeee/Bifrost">Bifrost</a> by zedeeee (Apache-2.0)')
 
         ; 底部操作按钮
         this.SetFont("s9 norm", "Microsoft YaHei UI")
-        btnRepo := this.Add("Button", "x170 y228 w110 h28", "🌐 项目主页")
+        btnRepo := this.Add("Button", "x170 y246 w110 h28", "🌐 项目主页")
         btnRepo.OnEvent("Click", (*) => Run("https://github.com/zedeeee/UCLC"))
 
-        btnClose := this.Add("Button", "x290 y228 w110 h28 Default", "确定")
+        btnClose := this.Add("Button", "x290 y246 w110 h28 Default", "确定")
         btnClose.OnEvent("Click", (*) => this.Destroy())
     }
 }
@@ -451,12 +452,34 @@ class SettingsModel {
             AppSettings.FlushCommands()
             return true
         } catch Error as e {
-            MsgBox("写入 JSON 文件失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("写入 JSON 文件失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
 
-    save_integration_settings(autoImeEnabled, everythingEnabled, everythingPath, everythingHotkey, volumeEnabled, calcEnabled, calcHotkey, catiaMButtonEnabled) {
+    save_bifrost_params(moduleName, factorySymbol) {
+        try {
+            mod_clean := Trim(String(moduleName))
+            sym_clean := Trim(String(factorySymbol))
+            if !AppSettings.config_obj.Has("CATIAEngine") || Type(AppSettings.config_obj["CATIAEngine"]) != "Map" {
+                AppSettings.config_obj["CATIAEngine"] := Map()
+            }
+            AppSettings.config_obj["CATIAEngine"]["BifrostModule"] := mod_clean
+            AppSettings.config_obj["CATIAEngine"]["BifrostSymbol"] := sym_clean
+            AppSettings.CATIA_Bifrost_Module := mod_clean
+            AppSettings.CATIA_Bifrost_Symbol := sym_clean
+            CATIAConnector.configure(mod_clean, sym_clean)
+            AppSettings.FlushConfig()
+            return true
+        } catch Error as e {
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存 Bifrost 参数失败: " e.Message, "错误", owner_opt)
+            return false
+        }
+    }
+
+    save_integration_settings(autoImeEnabled, everythingEnabled, everythingPath, everythingHotkey, volumeEnabled, calcEnabled, calcHotkey, catiaMButtonEnabled, catiaEngineMode := "legacy", catiaComWb := 1) {
         try {
             if !AppSettings.config_obj.Has("AutoIME") {
                 AppSettings.config_obj["AutoIME"] := Map()
@@ -490,10 +513,30 @@ class SettingsModel {
             }
             AppSettings.config_obj["CatiaMButton"]["Enabled"] := String(catiaMButtonEnabled)
 
+            norm_mode := AppSettings.NormalizeEngineMode(catiaEngineMode)
+            use_com_flag := (norm_mode == "com_standard" || norm_mode == "com_bifrost") ? 1 : 0
+            ; Bifrost 强制启用；AHK 模式不适用，保留原偏好值；标准 COM 采用勾选值
+            if (norm_mode == "com_bifrost")
+                wb_flag := 1
+            else if (norm_mode == "legacy")
+                wb_flag := AppSettings.CATIA_COM_Workbench ? 1 : 0
+            else
+                wb_flag := Integer(catiaComWb)
+            if !AppSettings.config_obj.Has("CATIAEngine") || Type(AppSettings.config_obj["CATIAEngine"]) != "Map" {
+                AppSettings.config_obj["CATIAEngine"] := Map()
+            }
+            AppSettings.config_obj["CATIAEngine"]["Mode"] := norm_mode
+            AppSettings.config_obj["CATIAEngine"]["UseCOM"] := String(use_com_flag)
+            AppSettings.config_obj["CATIAEngine"]["UseCOMWorkbench"] := String(wb_flag)
+            AppSettings.CATIA_Engine_Mode := norm_mode
+            AppSettings.CATIA_Use_COM := use_com_flag
+            AppSettings.CATIA_COM_Workbench := wb_flag
+
             AppSettings.FlushConfig()
             return true
         } catch Error as e {
-            MsgBox("保存集成设置失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存集成设置失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -522,7 +565,8 @@ class SettingsModel {
             AppSettings.FlushConfig()
             return true
         } catch Error as e {
-            MsgBox("保存常规设置失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存常规设置失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -538,7 +582,8 @@ class SettingsModel {
             AppSettings.FlushConfig()
             return true
         } catch Error as e {
-            MsgBox("保存高级设置失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存高级设置失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -589,7 +634,7 @@ class SettingsModel {
         local_by_title := Map()
         for cmd in local_array {
             is_composite := ((Type(cmd) == "Map" ? cmd.Has("args") : HasProp(cmd, "args")) && (Type(cmd) == "Map" ? cmd["args"] : cmd.args).Length > 0)
-                         || ((Type(cmd) == "Map" ? cmd.Has("callback") : HasProp(cmd, "callback")) && (Type(cmd) == "Map" ? cmd["callback"] : cmd.callback) != "")
+                || ((Type(cmd) == "Map" ? cmd.Has("callback") : HasProp(cmd, "callback")) && (Type(cmd) == "Map" ? cmd["callback"] : cmd.callback) != "")
 
             cmd_id := (Type(cmd) == "Map") ? (cmd.Has("command") ? cmd["command"] : "") : (HasProp(cmd, "command") ? cmd.command : "")
             desc := (Type(cmd) == "Map") ? (cmd.Has("desc") ? cmd["desc"] : "") : (HasProp(cmd, "desc") ? cmd.desc : "")
@@ -721,8 +766,10 @@ class SettingsView extends Gui {
         ; ====================
         ; 左侧：集成分类列表
         ; ====================
-        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键"])
+        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口"])
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
+        ; 增大列表项行高（LB_SETITEMHEIGHT），避免中文与英文混排时行距过紧
+        SendMessage(0x01A0, 0, 20, this.lb_integration.Hwnd)
 
         ; ====================
         ; 右侧上：分类标题与分割线
@@ -734,7 +781,7 @@ class SettingsView extends Gui {
         ; ====================
         ; 右侧下：分类动态设置面板
         ; ====================
-        this.int_panes := [[], [], [], []]
+        this.int_panes := [[], [], [], [], []]
 
         ; [1] CATIA 面板
         c1_chk := this.Chk_CatiaMButton := this.Add("Checkbox", "x225 y85", "中键功能增强")
@@ -773,6 +820,25 @@ class SettingsView extends Gui {
         SendMessage(0x1501, 1, StrPtr("点击录入热键"), c4_edit.Hwnd)
         c4_desc2 := this.Add("Text", "x225 y215 w290 c666666", "说明：录入组合快捷键（如 Win + C）。按下即可快速呼出或隐藏系统计算器，方便切换使用。")
         this.int_panes[4].Push(c4_chk1, c4_desc1, c4_div, c4_chk2, c4_edit, c4_desc2)
+
+        ; [5] CATIA 通信接口面板（3 个 Radio 必须连续创建以满足 Win32 WS_GROUP 互斥规则）
+        c5_radLegacy := this.Rad_CatiaLegacy := this.Add("Radio", "x225 y78 Group", "- AHK / Power-Input 窗口通道")
+        c5_radStdCom := this.Rad_CatiaStdCOM := this.Add("Radio", "x225 y128", "- COM 接口（标准单实例）")
+        c5_radBifrost := this.Rad_CatiaBifrost := this.Add("Radio", "x225 y188", "- Bifrost（多实例）")
+
+        c5_desc1 := this.Add("Text", "x243 y98 w272 h26 c666666", "兼容模式：通过 Power-Input 与 空格键 执行命令。")
+        c5_desc2 := this.Add("Text", "x243 y148 w272 h36 c666666", "直连系统 ROT 标准 COM 接口；受系统机制限制仅可控制首个注册的 CATIA 实例，其余自动降级 Power-Input。")
+        c5_desc3 := this.Add("Text", "x243 y208 w272 h42 c666666", "由 Bifrost STA 桥接引擎驱动，穿透 ROT 单实例限制：多开按 PID 精准隔离连接，直调原生接口、零闪框不依赖 GUI；")
+        c5_div1 := this.Add("Text", "x225 y254 w290 h1 0x10")
+        c5_chkWb := this.Chk_CatiaComWb := this.Add("Checkbox", "x225 y263", "优先通过 COM 自动识别工作台（无需工具栏吸附）")
+        c5_chkWb.ToolTip := "COM 模式下优先调用 app.GetWorkbenchId() 识别当前工作台，无需工作台工具栏保持吸附；Bifrost 模式强制启用。"
+        c5_div2 := this.Add("Text", "x225 y289 w290 h1 0x10")
+        c5_status := this.Txt_CatiaComStatus := this.Add("Text", "x225 y297 w290 h28 c666666", "接口状态：待检测")
+        c5_btnCfg := this.Btn_ConfigBifrost := this.Add("Button", "x325 y330 w92 h26", "配置参数...")
+        c5_btnCfg.ToolTip := "手动配置 Bifrost 连接所需的目标模块名与工厂符号名"
+        c5_btnTest := this.Btn_TestCatiaCom := this.Add("Button", "x425 y330 w92 h26", "测试连接")
+        c5_btnTest.ToolTip := "检测当前运行中的 CATIA 实例并验证所选通信接口状态"
+        this.int_panes[5].Push(c5_radLegacy, c5_radStdCom, c5_radBifrost, c5_desc1, c5_desc2, c5_desc3, c5_div1, c5_chkWb, c5_div2, c5_status, c5_btnCfg, c5_btnTest)
 
         this.SwitchIntegrationPane(1)
         this.btn_saveIntegration := this.Add("Button", "x385 y385 w145 h30 Default", "保存集成设置")
@@ -929,7 +995,7 @@ class SettingsView extends Gui {
     }
 
     SwitchIntegrationPane(idx) {
-        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键"]
+        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键", "■ CATIA 通信接口设置"]
         if (idx >= 1 && idx <= titles.Length)
             this.lbl_intTitle.Text := titles[idx]
         for i, pane in this.int_panes {
@@ -1040,6 +1106,11 @@ class SettingsController {
         this.view.lb_integration.OnEvent("Change", ObjBindMethod(this, "OnIntegrationSelect"))
         this.view.Chk_AutoIME.OnEvent("Click", ObjBindMethod(this, "OnToggleAutoIME"))
         this.view.Btn_ManageIME.OnEvent("Click", ObjBindMethod(this, "OnOpenImeRulesModal"))
+        this.view.Rad_CatiaLegacy.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
+        this.view.Rad_CatiaStdCOM.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
+        this.view.Rad_CatiaBifrost.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
+        this.view.Btn_ConfigBifrost.OnEvent("Click", ObjBindMethod(this, "OnOpenBifrostConfigModal"))
+        this.view.Btn_TestCatiaCom.OnEvent("Click", ObjBindMethod(this, "OnTestCatiaCom"))
 
         this.view.Btn_OpenCmdLib.OnEvent("Click", ObjBindMethod(this, "OnOpenCmdLibraryModal"))
 
@@ -1082,6 +1153,13 @@ class SettingsController {
         if AppSettings.config_obj.Has("CatiaMButton") {
             this.view.Chk_CatiaMButton.Value := Integer(AppSettings.config_obj["CatiaMButton"]["Enabled"])
         }
+
+        mode := AppSettings.CATIA_Engine_Mode
+        this.view.Rad_CatiaLegacy.Value := (mode == "legacy") ? 1 : 0
+        this.view.Rad_CatiaStdCOM.Value := (mode == "com_standard") ? 1 : 0
+        this.view.Rad_CatiaBifrost.Value := (mode == "com_bifrost") ? 1 : 0
+        this.view.Chk_CatiaComWb.Value := AppSettings.CATIA_COM_Workbench ? 1 : 0
+        this.OnToggleCatiaEngine()
 
         this.OnToggleAutoIME()
 
@@ -1126,8 +1204,7 @@ class SettingsController {
             this.SaveInputsToCurrentCmd()
             if (this.model.check_dirty(AppSettings.commands_obj)) {
                 summary := this.model.get_unsaved_changes_summary(AppSettings.commands_obj)
-                this.view.Opt("+OwnDialogs")
-                result := MsgBox("当前配置有未保存的修改：`n`n" summary "`n`n是否在退出前保存？", "未保存的修改", "YesNoCancel Icon?")
+                result := this.ShowModalMsgBox("当前配置有未保存的修改：`n`n" summary "`n`n是否在退出前保存？", "未保存的修改", "YesNoCancel Icon?")
                 if (result == "Cancel") {
                     return true
                 } else if (result == "Yes") {
@@ -1387,8 +1464,7 @@ class SettingsController {
                     . "• 命令 ID：" . cmd_id . "`n"
                     . "• 现有命令：" . t_title
 
-                this.view.Opt("+OwnDialogs")
-                MsgBox(msg, "命令已存在", "Iconi")
+                this.ShowModalMsgBox(msg, "命令已存在", "Iconi")
                 return false
             }
         }
@@ -1470,8 +1546,7 @@ class SettingsController {
                 msg .= "`n• 清空的重复热键：" . hk_str
             }
             msg .= "`n`n如有需要，请前往目标工作台重新配置。"
-            this.view.Opt("+OwnDialogs")
-            MsgBox(msg, "配置项自动重置提示", "Iconi")
+            this.ShowModalMsgBox(msg, "配置项自动重置提示", "Iconi")
         }
 
         return true
@@ -1574,8 +1649,7 @@ class SettingsController {
         del_idx := info.index
         title := (cmd.Has("desc") && cmd["desc"] != "") ? cmd["desc"] : (cmd.Has("command") ? cmd["command"] : "该命令")
 
-        this.view.Opt("+OwnDialogs")
-        res := MsgBox("确定删除命令「" . title . "」？", "确认删除命令", "OKCancel Icon?")
+        res := this.ShowModalMsgBox("确定删除命令「" . title . "」？", "确认删除命令", "OKCancel Icon?")
         if (res != "OK") {
             return
         }
@@ -2380,8 +2454,177 @@ class SettingsController {
 
     OnIntegrationSelect(*) {
         idx := this.view.lb_integration.Value
-        if (idx >= 1 && idx <= 4)
+        if (idx >= 1 && idx <= this.view.int_panes.Length)
             this.view.SwitchIntegrationPane(idx)
+    }
+
+    ShowModalMsgBox(text, title, options := "", owner_hwnd := 0) {
+        target_owner := owner_hwnd ? owner_hwnd : (this.is_valid() ? this.view.Hwnd : 0)
+        opt_str := Trim(String(options))
+        if (target_owner && !InStr(opt_str, "Owner"))
+            opt_str := Trim(opt_str . " Owner" . target_owner)
+        return MsgBox(text, title, opt_str)
+    }
+
+    GetSelectedCatiaMode() {
+        if (this.view.Rad_CatiaBifrost.Value)
+            return "com_bifrost"
+        if (this.view.Rad_CatiaStdCOM.Value)
+            return "com_standard"
+        return "legacy"
+    }
+
+    OnToggleCatiaEngine(*) {
+        mode := this.GetSelectedCatiaMode()
+        is_com := (mode == "com_standard" || mode == "com_bifrost")
+        is_bifrost := (mode == "com_bifrost")
+
+        ; Bifrost 强制启用、AHK 模式不适用，均置灰并固定勾选态；仅标准 COM 可编辑
+        ; 进入不可编辑模式前先记住用户偏好，切回标准 COM 时恢复
+        if (mode != "com_standard" && !this.HasProp("comWbPref"))
+            this.comWbPref := this.view.Chk_CatiaComWb.Value
+        if (mode == "com_standard") {
+            if this.HasProp("comWbPref") {
+                this.view.Chk_CatiaComWb.Value := this.comWbPref
+                this.DeleteProp("comWbPref")
+            }
+            this.view.Chk_CatiaComWb.Opt("-Disabled")
+        } else {
+            this.view.Chk_CatiaComWb.Value := is_bifrost ? 1 : 0
+            this.view.Chk_CatiaComWb.Opt("+Disabled")
+        }
+        this.view.Btn_ConfigBifrost.Opt(is_bifrost ? "-Disabled" : "+Disabled")
+
+        detail := CATIAConnector.get_status_detail(mode)
+        this.view.Txt_CatiaComStatus.Text := detail.text
+
+        can_test := (mode == "com_standard") || (is_bifrost && A_PtrSize == 8 && CATIAConnector.get_bifrost_version() != "")
+        this.view.Btn_TestCatiaCom.Opt(can_test ? "-Disabled" : "+Disabled")
+    }
+
+    OnOpenBifrostConfigModal(*) {
+        dlg := Gui("+Owner" . this.view.Hwnd . " -MinimizeBox -MaximizeBox", "Bifrost 桥接参数配置")
+        this.view.Opt("+Disabled")
+        dlg.SetFont("s9", "Microsoft YaHei UI")
+
+        ver := CATIAConnector.get_bifrost_version()
+        ver_line := ver != "" ? "Bifrost 版本：v" . ver : "未检测到 Bifrost64.dll"
+        dlg.Add("Text", "x20 y16 w380 c0055AA", ver_line)
+        dlg.Add("Text", "x20 y40 w380 c666666", "请输入目标进程内的 COM 工厂定位参数：")
+
+        dlg.Add("Text", "x20 y68 w380", "目标模块名 (Target Module):")
+        edit_mod := dlg.Add("Edit", "x20 y88 w380 h24", AppSettings.CATIA_Bifrost_Module)
+
+        dlg.Add("Text", "x20 y122 w380", "工厂符号名 (Factory Symbol):")
+        edit_sym := dlg.Add("Edit", "x20 y142 w380 h24", AppSettings.CATIA_Bifrost_Symbol)
+
+        btn_save := dlg.Add("Button", "x220 y182 w85 h28 Default", "保存")
+        btn_cancel := dlg.Add("Button", "x315 y182 w85 h28", "取消")
+
+        closed := false
+        close_modal(*) {
+            if (closed)
+                return
+            closed := true
+            this.view.Opt("-Disabled")
+            dlg.Destroy()
+            WinActivate(this.view.Hwnd)
+        }
+
+        on_save(*) {
+            mod_val := Trim(edit_mod.Value)
+            sym_val := Trim(edit_sym.Value)
+            if ((mod_val == "") != (sym_val == "")) {
+                this.ShowModalMsgBox("请完整填写目标模块名与工厂符号名。", "Bifrost 参数配置", 48, dlg.Hwnd)
+                if (mod_val == "")
+                    edit_mod.Focus()
+                else
+                    edit_sym.Focus()
+                return
+            }
+            is_clearing := (mod_val == "" && sym_val == "")
+            if this.model.save_bifrost_params(mod_val, sym_val) {
+                close_modal()
+                this.OnToggleCatiaEngine()
+                if (is_clearing)
+                    this.view.SB.SetText("Bifrost 目标参数已清空，配置文件已覆盖为空。")
+                else
+                    this.view.SB.SetText("Bifrost 目标参数已保存并即时生效。")
+            }
+        }
+
+        btn_save.OnEvent("Click", on_save)
+        btn_cancel.OnEvent("Click", close_modal)
+        dlg.OnEvent("Close", close_modal)
+        dlg.OnEvent("Escape", close_modal)
+
+        dlg.Show("w420 h226")
+        edit_mod.Focus()
+    }
+
+    OnTestCatiaCom(*) {
+        mode := this.GetSelectedCatiaMode()
+        if (mode == "legacy") {
+            this.ShowModalMsgBox("当前选择的是 AHK / Power-Input 窗口通道，无需 COM 握手。", "CATIA 通信接口测试", 64)
+            return
+        }
+
+        if (mode == "com_standard") {
+            res := CATIAConnector.inspect_standard_instances()
+            if (res.instances.Length == 0) {
+                this.ShowModalMsgBox("未检测到运行中的 CATIA 实例。", "CATIA 通信接口测试（标准 COM）", 48)
+                return
+            }
+            lines := "模式：COM 接口（标准单实例）`n检测到 " . res.instances.Length . " 个 CATIA 实例：`n"
+            for item in res.instances {
+                if (item.channel == "COM") {
+                    lines .= Format("`n• PID {}：[COM] 已连通 | 工作台={} | 文档={}", item.pid, item.wb != "" ? item.wb : "-", item.doc)
+                } else {
+                    lines .= Format("`n• PID {}：[Power-Input 降级] 非 ROT 注册实例，自动回退传统通道", item.pid)
+                }
+            }
+            if (res.err != "") {
+                lines .= "`n`nROT 状态：" . res.err
+                lines .= "`n提示：当前已全部自动降级为 Power-Input；当新 CATIA 实例注册进 ROT 后将自动接管 COM。"
+            } else if (res.instances.Length > 1) {
+                lines .= "`n`n说明：仅首个注册实例走 COM，其余实例自动降级 Power-Input；原注册实例关闭后将自动失效并重探测新注册实例。如需全实例隔离请切换至 Bifrost。"
+            }
+            this.ShowModalMsgBox(lines, "CATIA 通信接口测试（标准 COM）", 64)
+            return
+        }
+
+        ; 模式 3：Bifrost（多实例）
+        ver := CATIAConnector.get_bifrost_version()
+        ver_header := "模式：Bifrost（多实例）`nBifrost DLL 版本：" . (ver != "" ? "v" . ver : "未知") . "`n"
+        if (!CATIAConnector.has_bifrost_config()) {
+            this.ShowModalMsgBox(ver_header . "`n尚未配置 Bifrost 目标参数，请先点击【配置参数...】完成填写。", "CATIA 通信接口测试（Bifrost）", 48)
+            return
+        }
+        if !CATIAConnector.is_available("com_bifrost") {
+            this.ShowModalMsgBox(ver_header . "`nBifrost 组件未就绪：" . CATIAConnector.get_last_error("com_bifrost"), "CATIA 通信接口测试（Bifrost）", 48)
+            return
+        }
+
+        instances := CATIAConnector.enumerate_catia_instances()
+        if (instances.Length == 0) {
+            this.ShowModalMsgBox(ver_header . "`n未检测到运行中的 CATIA 实例。", "CATIA 通信接口测试（Bifrost）", 48)
+            return
+        }
+
+        lines := ver_header . "检测到 " . instances.Length . " 个 CATIA 实例：`n"
+        for inst in instances {
+            app := CATIAConnector.get_app_by_hwnd(inst.hwnd, 0, "com_bifrost")
+            if (!app) {
+                lines .= Format("`n• PID {}：连接失败（{}）", inst.pid, CATIAConnector.get_last_error("com_bifrost"))
+                continue
+            }
+            wb := ""
+            doc := "<无活动文档>"
+            try wb := app.GetWorkbenchId()
+            try doc := app.ActiveDocument.Name
+            lines .= Format("`n• PID {}：[Bifrost] 已连通 | 工作台={} | 文档={}", inst.pid, wb != "" ? wb : "-", doc)
+        }
+        this.ShowModalMsgBox(lines, "CATIA 通信接口测试（Bifrost）", 64)
     }
 
     OnToggleAutoIME(*) {
@@ -2389,11 +2632,11 @@ class SettingsController {
         this.view.Btn_ManageIME.Opt(enabled ? "-Disabled" : "+Disabled")
     }
 
-    OnShowImeGuide(*) {
+    OnShowImeGuide(owner_hwnd := 0, *) {
         msg := "【前提条件】`n`n"
             . "需在 Windows 语言设置中添加并启用英文输入法（如：英语(美国) - 美式键盘）。`n`n"
             . "提示：单语言中文输入法无法自动切换中英文。"
-        MsgBox(msg, "UCLC - 输入法自动切换", "Iconi")
+        this.ShowModalMsgBox(msg, "UCLC - 输入法自动切换", "Iconi", IsInteger(owner_hwnd) ? owner_hwnd : 0)
     }
 
     OnOpenImeRulesModal(*) {
@@ -2448,7 +2691,7 @@ class SettingsController {
         do_edit(*) {
             row := lv_rules.GetNext(0)
             if (row == 0) {
-                MsgBox("请先在表格中选择要修改的规则！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请先在表格中选择要修改的规则！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 return
             }
             label := lv_rules.GetText(row, 1)
@@ -2459,11 +2702,11 @@ class SettingsController {
         do_del(*) {
             row := lv_rules.GetNext(0)
             if (row == 0) {
-                MsgBox("请先在表格中选择要删除的规则！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请先在表格中选择要删除的规则！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 return
             }
             label := lv_rules.GetText(row, 1)
-            if (MsgBox("确定移除 " label " 的输入法切换规则？", "UCLC - 输入法自动切换", "YesNo Icon?") == "Yes") {
+            if (this.ShowModalMsgBox("确定移除 " label " 的输入法切换规则？", "UCLC - 输入法自动切换", "YesNo Icon?", dlg.Hwnd) == "Yes") {
                 lv_rules.Delete(row)
             }
         }
@@ -2472,7 +2715,7 @@ class SettingsController {
         btn_edit.OnEvent("Click", do_edit)
         btn_del.OnEvent("Click", do_del)
         lv_rules.OnEvent("DoubleClick", do_edit)
-        link_guide.OnEvent("Click", ObjBindMethod(this, "OnShowImeGuide"))
+        link_guide.OnEvent("Click", (*) => this.OnShowImeGuide(dlg.Hwnd))
         btn_save_rules.OnEvent("Click", do_save_rules)
         dlg.OnEvent("Close", close_rules_dlg)
         dlg.OnEvent("Escape", close_rules_dlg)
@@ -2535,7 +2778,7 @@ class SettingsController {
                     exe_name := WinGetProcessName(target_hwnd)
                     if (exe_name != "") {
                         if (StrLower(exe_name) == "explorer.exe") {
-                            MsgBox("不能选择桌面或系统资源管理器！", "UCLC - 输入法自动切换", "Iconi")
+                            this.ShowModalMsgBox("不能选择桌面或系统资源管理器！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                         } else {
                             edit_exe.Value := exe_name
                             if (edit_label.Value == "") {
@@ -2554,12 +2797,12 @@ class SettingsController {
             label := Trim(edit_label.Value)
             exe := Trim(edit_exe.Value)
             if (label == "") {
-                MsgBox("请输入软件名称！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请输入软件名称！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 edit_label.Focus()
                 return
             }
             if (exe == "") {
-                MsgBox("请点击【获取目标窗口】以获取进程名称！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请点击【获取目标窗口】以获取进程名称！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 return
             }
 
@@ -2588,6 +2831,7 @@ class SettingsController {
     }
 
     SaveIntegrationSettings(*) {
+        selected_mode := this.GetSelectedCatiaMode()
         success := this.model.save_integration_settings(
             this.view.Chk_AutoIME.Value,
             this.view.Chk_Everything.Value,
@@ -2596,12 +2840,17 @@ class SettingsController {
             this.view.Chk_Volume.Value,
             this.view.Chk_Calc.Value,
             this.view.Edit_CalcHotkey.Value,
-            this.view.Chk_CatiaMButton.Value
+            this.view.Chk_CatiaMButton.Value,
+            selected_mode,
+            this.view.Chk_CatiaComWb.Value
         )
         if success {
-            this.view.SB.SetText("集成设置保存成功！请重新载入脚本或重启软件使其生效。")
+            mode_label := (selected_mode == "com_bifrost")
+                ? "Bifrost（多实例）"
+                : (selected_mode == "com_standard" ? "COM 接口（标准单实例）" : "AHK / Power-Input 窗口通道")
+            this.view.SB.SetText("集成设置已保存（当前通信接口：" . mode_label . " 已即时生效；其他热键类改动请重载生效）。")
             if (this.view.Chk_Everything.Value && this.view.Edit_EverythingHotkey.Value == "") {
-                MsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
+                this.ShowModalMsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
             }
         }
     }
@@ -2697,15 +2946,15 @@ class SettingsController {
         source_dir := DirSelect("*" . AppSettings.ConfigDir, 3, "请选择要导入的 UCLC 备份文件夹 (应包含 config.json / commands.json)")
         if !source_dir
             return
-        if (MsgBox("导入备份配置将覆盖当前的系统设置与命令库，是否继续？", "导入确认", "YesNo Icon?") != "Yes")
+        if (this.ShowModalMsgBox("导入备份配置将覆盖当前的系统设置与命令库，是否继续？", "导入确认", "YesNo Icon?") != "Yes")
             return
         try {
             if AppSettings.ImportConfig(source_dir) {
-                MsgBox("配置与命令数据导入成功！界面即将重新载入新设置。", "成功", "Iconi")
+                this.ShowModalMsgBox("配置与命令数据导入成功！界面即将重新载入新设置。", "成功", "Iconi")
                 this.LoadGeneralSettings()
             }
         } catch Error as e {
-            MsgBox("导入失败: " e.Message, "错误", 16)
+            this.ShowModalMsgBox("导入失败: " e.Message, "错误", 16)
         }
     }
 
@@ -2715,10 +2964,10 @@ class SettingsController {
             return
         try {
             if AppSettings.ExportConfig(target_dir) {
-                MsgBox("配置成功备份至：`n" target_dir "`n`n包含 config.json 与 commands.json。", "导出成功", "Iconi")
+                this.ShowModalMsgBox("配置成功备份至：`n" target_dir "`n`n包含 config.json 与 commands.json。", "导出成功", "Iconi")
             }
         } catch Error as e {
-            MsgBox("导出失败: " e.Message, "错误", 16)
+            this.ShowModalMsgBox("导出失败: " e.Message, "错误", 16)
         }
     }
 
@@ -3108,8 +3357,7 @@ class SettingsController {
             this.model.parse_import_file(selectedFile)
             this.refresh_import_diff("通过导入文件确定")
         } catch Error as e {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox(e.Message, "解析错误", "Iconx")
+            this.ShowModalMsgBox(e.Message, "解析错误", "Iconx", owner_win.Hwnd)
         }
     }
 
@@ -3117,8 +3365,7 @@ class SettingsController {
         owner_win := this.GetActiveModalOwner()
         cmd_id_dir := A_ScriptDir "\data\command-id"
         if !DirExist(cmd_id_dir) {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox("未找到工作台命令库目录：" cmd_id_dir, "错误", "Iconx")
+            this.ShowModalMsgBox("未找到工作台命令库目录：" cmd_id_dir, "错误", "Iconx", owner_win.Hwnd)
             return
         }
 
@@ -3169,7 +3416,7 @@ class SettingsController {
         do_confirm(*) {
             row := lv.GetNext(0)
             if (row == 0) {
-                MsgBox("请先选择一个工作台！", "提示", "Iconi")
+                this.ShowModalMsgBox("请先选择一个工作台！", "提示", "Iconi", dlg.Hwnd)
                 return
             }
             sel_id := lv.GetText(row, 2)
@@ -3234,8 +3481,7 @@ class SettingsController {
             }
         }
         if (src_wbs.Length == 0) {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox("没有其他工作台可供选择！", "提示", "Iconi")
+            this.ShowModalMsgBox("没有其他工作台可供选择！", "提示", "Iconi", owner_win.Hwnd)
             close_other_dlg()
             return
         }
@@ -3290,7 +3536,7 @@ class SettingsController {
             }
 
             if (selected_indices.Length == 0) {
-                MsgBox("请先选择要添加的命令！", "提示", "Iconi")
+                this.ShowModalMsgBox("请先选择要添加的命令！", "提示", "Iconi", dlg.Hwnd)
                 return
             }
 
@@ -3352,12 +3598,10 @@ class SettingsController {
                 msg := "成功添加 " added_count " 个命令到 [" target_wb "]"
                 if (skipped_count > 0)
                     msg .= "`n已自动忽略 " skipped_count " 个重复命令"
-                try owner_win.Opt("+OwnDialogs")
-                MsgBox(msg, "成功", "Iconi T2")
+                this.ShowModalMsgBox(msg, "成功", "Iconi T2", dlg.Hwnd)
                 close_other_dlg()
             } else {
-                try owner_win.Opt("+OwnDialogs")
-                MsgBox("未添加任何命令（所选命令在目标工作台均已存在）。", "提示", "Iconi")
+                this.ShowModalMsgBox("未添加任何命令（所选命令在目标工作台均已存在）。", "提示", "Iconi", dlg.Hwnd)
             }
         }
 
@@ -3370,7 +3614,8 @@ class SettingsController {
     on_apply_import_all(*) {
         target_wb := (this.view.ddl_import_wb.Value > 1) ? this.import_wb_ids[this.view.ddl_import_wb.Value] : this.view.ddl_import_wb.Text
         if (target_wb == "通过导入文件确定" || target_wb == "") {
-            MsgBox("请先选择目标工作台或导入文件", "提示", "Iconi")
+            owner_win := this.GetActiveModalOwner()
+            this.ShowModalMsgBox("请先选择目标工作台或导入文件", "提示", "Iconi", owner_win.Hwnd)
             return
         }
 
@@ -3418,8 +3663,7 @@ class SettingsController {
 
         owner_win := this.GetActiveModalOwner()
         if (c_new == 0 && c_upd == 0 && c_ovr == 0 && c_del == 0) {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox("没有实质性的修改需要应用。", "提示", "Iconi")
+            this.ShowModalMsgBox("没有实质性的修改需要应用。", "提示", "Iconi", owner_win.Hwnd)
             return
         }
 
@@ -3538,8 +3782,7 @@ class SettingsController {
         AppSettings.commands_obj[target_wb] := new_array
         this.load_command_tree(this.view.edit_search.Value)
         this.CheckGlobalDirty()
-        try owner_win.Opt("+OwnDialogs")
-        MsgBox("修改已应用！请点击主界面【保存】按钮写入配置文件。", "成功", "Iconi T3")
+        this.ShowModalMsgBox("修改已应用！请点击主界面【保存】按钮写入配置文件。", "成功", "Iconi T3", owner_win.Hwnd)
         this.on_reset_import_view()
     }
 }

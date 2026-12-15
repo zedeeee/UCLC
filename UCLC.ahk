@@ -5,6 +5,7 @@ SetTitleMatchMode 2
 ; === UCLC 核心基础库 ===
 #Include Lib\UCLC_Trace.ahk
 #Include Lib\UCLC_System.ahk
+#Include Lib\CATIA_Connector.ahk
 #Include Lib\UCLC_Core.ahk
 #Include Lib\UCLC_UI.ahk
 #Include Lib\UCLC_Updater.ahk
@@ -236,12 +237,20 @@ RAlt & MButton::
         edit_text := ControlGetText(power_input_edit_control_hwnd)
 
         if (edit_text == "") {
-            ; 零 LCtrl 污染：直接通过 Power-Input 提交原生 Repeat/Redo 命令，彻底废除裸发 SendInput "^y"
+            ; 零 LCtrl 污染：COM 模式优先直发 StartCommand，否则通过 Power-Input 提交原生 Repeat/Redo 命令
             if (AppSettings.config_obj.Has("通用") && AppSettings.config_obj["通用"].Has("EmptySpaceMode")
                 && StrLower(AppSettings.config_obj["通用"]["EmptySpaceMode"]) == "ctrl_y") {
                 SendInput "^y"
             } else {
-                CATIAInstance.submit_power_input_command("CATAfrRedoOrRepeatHdr", power_input_edit_control_hwnd)
+                com_sent := 0
+                if (AppSettings.IsComMode()) {
+                    com_target := CommandEngine.resolve_com_target_hwnd(power_input_edit_control_hwnd)
+                    if (com_target)
+                        com_sent := CATIAConnector.start_command(com_target, "CATAfrRedoOrRepeatHdr", true)
+                }
+                if (com_sent == 0) {
+                    CATIAInstance.submit_power_input_command("CATAfrRedoOrRepeatHdr", power_input_edit_control_hwnd)
+                }
             }
             return
         }

@@ -3,6 +3,8 @@
 /log/
 /.claude/
 /.agent/
+/.trae/
+/.workbuddy-ai/
 *.bak
 /config.json
 __pycache__/

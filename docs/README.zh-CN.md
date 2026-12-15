@@ -1,0 +1,172 @@
+<p align="center">
+  <img src="../pic/UCLC.jpg" alt="UCLC 横幅" width="100%" />
+</p>
+
+<h1 align="center">UCLC · 像 AutoCAD 一样使用 CATIA</h1>
+
+<p align="center">
+  <em>把 AutoCAD 式的命令输入带进 CATIA V5 —— 输入、空格、完成。</em>
+</p>
+
+<p align="center">
+  <a href="https://github.com/zedeeee/UCLC/releases"><img src="https://img.shields.io/github/v/release/zedeeee/UCLC?style=flat-square&logo=github&label=version&color=2f81f7" alt="最新版本" /></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/github/license/zedeeee/UCLC?style=flat-square&color=3fb950" alt="许可证" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2011-0078D6?style=flat-square&logo=windows&logoColor=white" alt="平台" />
+  <img src="https://img.shields.io/badge/AutoHotkey-v2.0-334455?style=flat-square&logo=autohotkey&logoColor=white" alt="AutoHotkey v2" />
+  <img src="https://img.shields.io/badge/CATIA-V5-005386?style=flat-square" alt="CATIA V5" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/zedeeee/UCLC/stargazers"><img src="https://img.shields.io/github/stars/zedeeee/UCLC?style=flat-square&logo=github&color=e3b341" alt="GitHub Stars" /></a>
+  <a href="https://github.com/zedeeee/UCLC/forks"><img src="https://img.shields.io/github/forks/zedeeee/UCLC?style=flat-square&logo=github&color=2f81f7" alt="GitHub Forks" /></a>
+  <a href="https://github.com/zedeeee/UCLC/issues"><img src="https://img.shields.io/github/issues/zedeeee/UCLC?style=flat-square&logo=github&color=db6d28" alt="Open Issues" /></a>
+  <img src="https://img.shields.io/github/last-commit/zedeeee/UCLC?style=flat-square&logo=git&color=2f81f7" alt="最近提交" />
+</p>
+
+<p align="center">
+  <a href="../README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+---
+
+## 目录
+
+- [简介](#简介)
+- [核心功能特性](#核心功能特性)
+  - [图形化设置中心](#-图形化设置中心)
+  - [CATIA 中键快捷操作](#-catia-中键快捷操作)
+  - [智能特征向量匹配引擎](#-智能特征向量匹配引擎)
+  - [三模式 CATIA 通信引擎](#-三模式-catia-通信引擎)
+  - [实用工具与稳定性](#-实用工具与稳定性)
+- [快速开始](#快速开始)
+- [兼容性](#兼容性)
+- [项目结构](#项目结构)
+- [联系与反馈](#联系与反馈)
+- [致谢](#致谢)
+- [许可证](#许可证)
+
+---
+
+## 简介
+
+**UCLC (Use CATIA Like AutoCAD)** 是采用 [AutoHotkey v2](https://www.autohotkey.com/) 编写的 CATIA 效率增强工具。旨在将 CATIA 的命令操作习惯替换为类似 AutoCAD 的 `组合字符命令` + `空格` 执行方式，大幅提升绘图与建模效率。
+
+从 **v3.0.0** 开始，UCLC 迎来了全新的进化，全面推行**图形化配置中心**、**CATIA 中键快捷操作** 以及 **内置在线更新服务**，让软件的配置与使用体验更加直观方便。
+
+---
+
+## 核心功能特性
+
+### 🎨 图形化设置中心 (Settings Center)
+
+无需手动修改复杂代码，只需在托盘菜单点击“设置”或使用快捷键，即可唤出全新的图形界面：
+
+![图形化设置中心](../pic/settings_gui.jpg)
+
+1. **别名与快捷键可视化管理**：图形化添加、修改或删除命令别名与快捷键，自适应同一类功能在不同工作台的映射。
+2. **工作台预设命令库导入与对比**：
+   - 内置预设工作台命令库，可快速选择导入。
+   - 支持从 CATIA 导出的 Workshop Exposition `.txt` 文件，自动对比差异（新增、更新、删除等）并一键应用更新。
+3. **工作台内部 ID 智能自适应**：全面改用 CATIA 内部工作台 ID 匹配，彻底解决不同语言版本（如中文、英文版）CATIA 工作台识别与命令绑定错乱问题。
+4. **AutoIME 输入法规则配置**：灵活设置在 CATIA 或其他应用中的输入法自动切换规则，避免中文输入法卡顿乱码。
+5. **Everything 极速搜索集成**：一键唤醒文件检索，支持图形化选择与配置 Everything 执行路径。
+6. **常规与系统辅助选项**：支持一键开启 **开机自动启动**、**创建桌面快捷方式**，以及配置快捷按键（全局音量调节、快速唤出计算器等）。
+
+---
+
+### 🖱️ CATIA 中键快捷操作（v3.0.0 全新新增）
+
+针对 CATIA 绘图与建模场景，重新设计了鼠标中键快捷响应机制：
+
+![CATIA 中键快捷操作](../pic/mbutton_feature.jpg)
+
+- **弹窗快速确认与预览**：在 CATIA 弹出命令窗口（如倒角/圆角、垫块、旋转体等）时，通过 **Alt + 中键** 快速触发“确定”，**Shift + 中键** 快速触发“预览”，无需频繁移动鼠标点击对话框按钮。
+- **开关自如**：可在图形化设置中心随心开启或关闭中键快捷操作功能。
+
+---
+
+### 🧠 智能特征向量匹配引擎 (v3.1.0 架构演进)
+
+针对 CATIA V5 各版本复杂多变的窗口机制，软件底层迎来了彻底重构：
+
+- **动态窗口精准识别**：采用全新的智能文本模糊匹配算法。彻底告别过去死板的硬编码依赖，无论软件抛出多么奇葩的非标准对话框，也不管界面怎么变，引擎都能瞬间认出它，适应性极强，确保快捷键拦截百发百中。
+- **越用越聪明特征识别库**：在设置中提供了“手动抓窗”功能。要是碰到系统不认识的新弹窗，鼠标点两下“教”给软件就行。只要教过一次，以后软件就全记住了，绝不掉链子！
+
+---
+
+### 🔌 三模式 CATIA 通信引擎（支持 Bifrost 多实例隔离）
+
+在设置中心「集成 -> CATIA 通信接口」中支持三种通信通道实时热切换，兼顾极致性能、多开隔离与兜底兼容：
+
+1. **AHK / Power-Input 窗口通道**：兼容模式，通过 Power-Input 与空格键执行命令，零额外依赖。
+2. **COM 接口（标准单实例）**：直连系统 ROT 标准 COM 接口，自动绑定首个注册的 CATIA 实例；多开时其余实例自动无感降级为 Power-Input 通道，原注册实例关闭后自动失效清理并重新探测接管新实例。
+3. **Bifrost（多实例）**：由 [Bifrost](https://github.com/zedeeee/Bifrost) STA 桥接引擎驱动，穿透系统 ROT 单实例限制——多开 CATIA 时按 PID 精准隔离连接，直调原生接口、零闪框、不依赖 GUI；同时支持优先通过 COM 自动识别当前工作台（无需保持工作台工具栏吸附）。
+
+---
+
+### 🛠️ 实用工具与稳定性
+
+- **内置 WindowSpy 侦测工具**：托盘工具菜单内置 WindowSpy 便捷入口，方便快速侦测窗口属性与控件信息。
+- **CATIA 操作稳定性提升**：底层事件机制与状态捕获全面升级，进一步提高了常用快捷操作的响应速度与交互稳定性。
+
+---
+
+## 快速开始
+
+### 1. 环境准备
+
+- **操作系统**：Windows 11
+- **解释器**：[AutoHotkey v2](https://www.autohotkey.com/download/)
+
+### 2. CATIA 基础配置 (POWER-INPUT 输入框)
+
+为了配合 UCLC 的超级输入响应，请在 CATIA 中进行如下配置：
+
+- `工具` -> `选项` -> `常规` -> `常规` -> `用户界面样式` 设置为 **P2**
+- `工具` -> `选项` -> `常规` -> `搜索` -> `超级输入的默认前缀` 下拉列表选择 **无**
+
+### 3. 配置自定义方式
+
+- **图形化设置（推荐）**：启动 UCLC 后，右键任务栏托盘图标选择 `设置...` 即可完成全部配置。
+- **旧版配置迁移与兼容**：首次启动前，将旧版 `config.ini` 及 `./user-config/` 目录下的 `.ini` 文本配置文件直接复制到 3.0 版本对应目录下即可自动无缝迁移。3.0 版本仍保持对旧版配置文件的兼容支持，但**计划于 2027 年正式废弃**，建议优先使用图形化设置中心进行配置管理。
+
+---
+
+## 兼容性
+
+- **测试验证环境**：CATIA V5-6R2017 (Windows 11)
+- **兼容性**：全面兼容 CATIA V5
+
+---
+
+## 项目结构
+
+```text
+UCLC.ahk              # 主入口（AutoHotkey v2）
+Lib/                  # 核心模块（核心逻辑、UI、CATIA 连接器、更新器等）
+data/                 # 内置命令库与工作台映射
+user-config/          # 用户别名与快捷键配置（git 子模块）
+scripts/              # 构建与维护辅助脚本
+docs/                 # 其他文档（含中文 README）
+pic/                  # 文档所用截图
+```
+
+---
+
+## 联系与反馈
+
+如在使用过程中遇到任何问题或有改进建议，欢迎提交 [GitHub Issues](https://github.com/zedeeee/UCLC/issues)。提交问题时附上 CATIA 版本与复现步骤会更有帮助，也欢迎 Pull Request。
+
+---
+
+## 致谢
+
+- [mudssky](https://github.com/mudssky/myAHKScripts)（AutoIME 参考）
+- 【&杰√（结构树自动排序逻辑）
+- [Bifrost](https://github.com/zedeeee/Bifrost)（多实例 STA COM 跨套间桥接，Apache-2.0）
+
+---
+
+## 许可证
+
+本项目基于 [MIT License](../LICENSE) 开源。

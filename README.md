@@ -1,92 +1,172 @@
-![BCS_style](pic/UCLC.jpg)
-# UCLC (Use CATIA Like AutoCAD)
-# 像 AutoCAD 一样使用 CATIA  
----
+<p align="center">
+  <img src="pic/UCLC.jpg" alt="UCLC banner" width="100%" />
+</p>
 
-## 简介
+<h1 align="center">UCLC · Use CATIA Like AutoCAD</h1>
 
-**UCLC** 是采用 [AutoHotkey v2](https://www.autohotkey.com/) 编写的 CATIA 效率增强工具。旨在将 CATIA 的命令操作习惯替换为类似 AutoCAD 的 `组合字符命令` + `空格` 执行方式，大幅提升绘图与建模效率。
+<p align="center">
+  <em>Bring AutoCAD-style command input to CATIA V5 — type, press Space, done.</em>
+</p>
 
-从 **v3.0.0** 开始，UCLC 迎来了全新的进化，全面推行**图形化配置中心**、**CATIA 中键快捷操作** 以及 **内置在线更新服务**，让软件的配置与使用体验更加直观方便。
+<p align="center">
+  <a href="https://github.com/zedeeee/UCLC/releases"><img src="https://img.shields.io/github/v/release/zedeeee/UCLC?style=flat-square&logo=github&label=version&color=2f81f7" alt="Latest release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/zedeeee/UCLC?style=flat-square&color=3fb950" alt="License" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2011-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Platform" />
+  <img src="https://img.shields.io/badge/AutoHotkey-v2.0-334455?style=flat-square&logo=autohotkey&logoColor=white" alt="AutoHotkey v2" />
+  <img src="https://img.shields.io/badge/CATIA-V5-005386?style=flat-square" alt="CATIA V5" />
+</p>
 
----
+<p align="center">
+  <a href="https://github.com/zedeeee/UCLC/stargazers"><img src="https://img.shields.io/github/stars/zedeeee/UCLC?style=flat-square&logo=github&color=e3b341" alt="GitHub stars" /></a>
+  <a href="https://github.com/zedeeee/UCLC/forks"><img src="https://img.shields.io/github/forks/zedeeee/UCLC?style=flat-square&logo=github&color=2f81f7" alt="GitHub forks" /></a>
+  <a href="https://github.com/zedeeee/UCLC/issues"><img src="https://img.shields.io/github/issues/zedeeee/UCLC?style=flat-square&logo=github&color=db6d28" alt="Open issues" /></a>
+  <img src="https://img.shields.io/github/last-commit/zedeeee/UCLC?style=flat-square&logo=git&color=2f81f7" alt="Last commit" />
+</p>
 
-## 💡 核心功能特性
-
-### 🎨 全新图形化设置中心 (Settings Center)
-无需手动修改复杂代码，只需在托盘菜单点击“设置”或使用快捷键，即可唤出全新的图形界面：
-
-![图形化设置中心](pic/settings_gui.jpg)
-
-1. **别名与快捷键可视化管理**：图形化添加、修改或删除命令别名与快捷键，自适应同一类功能在不同工作台的映射。
-2. **工作台预设命令库导入与对比**：
-   - 内置预设工作台命令库，可快速选择导入。
-   - 支持从 CATIA 导出的 Workshop Exposition `.txt` 文件，自动对比差异（新增、更新、删除等）并一键应用更新。
-3. **工作台内部 ID 智能自适应**：全面改用 CATIA 内部工作台 ID 匹配，彻底解决不同语言版本（如中文、英文版）CATIA 工作台识别与命令绑定错乱问题。
-4. **AutoIME 输入法规则配置**：灵活设置在 CATIA 或其他应用中的输入法自动切换规则，避免中文输入法卡顿乱码。
-5. **Everything 极速搜索集成**：一键唤醒文件检索，支持图形化选择与配置 Everything 执行路径。
-6. **常规与系统辅助选项**：支持一键开启 **开机自动启动**、**创建桌面快捷方式**，以及配置快捷按键（全局音量调节、快速唤出计算器等）。
-
----
-
-### 🖱️ CATIA 中键快捷操作（v3.0.0 全新新增）
-
-针对 CATIA 绘图与建模场景，重新设计了鼠标中键快捷响应机制：
-
-![CATIA中键快捷操作](pic/mbutton_feature.jpg)
-
-- **弹窗快速确认与预览**：在 CATIA 弹出命令窗口（如倒角/圆角、垫块、旋转体等）时，通过 **Alt + 中键** 快速触发“确定”，**Shift + 中键** 快速触发“预览”，无需频繁移动鼠标点击对话框按钮。
-- **开关自如**：可在图形化设置中心随心开启或关闭中键快捷操作功能。
+<p align="center">
+  <strong>English</strong> · <a href="docs/README.zh-CN.md">简体中文</a>
+</p>
 
 ---
 
-### 🧠 智能特征向量匹配引擎 (v3.1.0 架构演进)
+## Table of Contents
 
-针对 CATIA V5 各版本复杂多变的窗口机制，软件底层迎来了彻底重构：
-
-- **动态窗口精准识别**：采用全新的智能文本模糊匹配算法。彻底告别过去死板的硬编码依赖，无论软件抛出多么奇葩的非标准对话框，也不管界面怎么变，引擎都能瞬间认出它，适应性极强，确保快捷键拦截百发百中。
-- **越用越聪明特征识别库**：在设置中提供了“手动抓窗”功能。要是碰到系统不认识的新弹窗，鼠标点两下“教”给软件就行。只要教过一次，以后软件就全记住了，绝不掉链子！
-
----
-
-### 🛠️ 实用工具与系统性能优化
-
-- **内置 WindowSpy 侦测工具**：托盘工具菜单内置 WindowSpy 便捷入口，方便快速侦测窗口属性与控件信息。
-- **CATIA 操作稳定性提升**：底层事件机制与状态捕获全面升级，进一步提高了常用快捷操作的响应速度与交互稳定性。
-
----
-
-## 🛠️ 使用与配置说明
-
-### 1. 环境准备
-- **操作系统**：Windows 11
-- **解释器**：[AutoHotkey v2](https://www.autohotkey.com/download/)
-
-### 2. CATIA 基础配置 (POWER-INPUT 输入框)
-为了配合 UCLC 的超级输入响应，请在 CATIA 中进行如下配置：
-- `工具` -> `选项` -> `常规` -> `常规` -> `用户界面样式` 设置为 **P2**
-- `工具` -> `选项` -> `常规` -> `搜索` -> `超级输入的默认前缀` 下拉列表选择 **无**
-
-### 3. 配置自定义方式
-- **图形化设置（推荐）**：启动 UCLC 后，右键任务栏托盘图标选择 `设置...` 即可完成全部配置。
-- **旧版配置迁移与兼容**：首次启动前，将旧版 `config.ini` 及 `./user-config/` 目录下的 `.ini` 文本配置文件直接复制到 3.0 版本对应目录下即可自动无缝迁移。3.0 版本仍保持对旧版配置文件的兼容支持，但**计划于 2027 年正式废弃**，建议优先使用图形化设置中心进行配置管理。
+- [Introduction](#introduction)
+- [Core Features](#core-features)
+  - [Graphical Settings Center](#-graphical-settings-center)
+  - [Middle-Click Shortcuts in CATIA](#-middle-click-shortcuts-in-catia)
+  - [Smart Feature-Vector Matching Engine](#-smart-feature-vector-matching-engine)
+  - [Three-Mode CATIA Communication Engine](#-three-mode-catia-communication-engine)
+  - [Utilities & Stability](#-utilities--stability)
+- [Quick Start](#quick-start)
+- [Compatibility](#compatibility)
+- [Project Structure](#project-structure)
+- [Feedback & Contributing](#feedback--contributing)
+- [Acknowledgements](#acknowledgements)
+- [License](#license)
 
 ---
 
-## 💻 兼容性与测试环境
+## Introduction
 
-- **测试验证环境**：CATIA V5-6R2017 (Windows 11)
-- **兼容性**：全面兼容 CATIA V5
+**UCLC (Use CATIA Like AutoCAD)** is a productivity tool for CATIA V5 written in [AutoHotkey v2](https://www.autohotkey.com/). It replaces CATIA's native command workflow with an AutoCAD-like **command alias + `Space` to execute** interaction, making sketching and modeling significantly faster.
 
----
-
-## 💬 联系与反馈
-
-如在使用过程中遇到任何问题或有改进建议，欢迎提交 [GitHub Issues](https://github.com/zedeeee/UCLC/issues)。
+Since **v3.0.0**, UCLC has evolved with a brand-new **graphical Settings Center**, **middle-click shortcuts inside CATIA**, and a **built-in online updater** — making configuration and daily use far more intuitive.
 
 ---
 
-## 🙏 致谢
+## Core Features
 
-- [mudssky](https://github.com/mudssky/myAHKScripts)（AutoIME 参考）
-- 【&杰√（结构树自动排序逻辑）
+### 🎨 Graphical Settings Center
+
+No more hand-editing configuration files. Open **Settings** from the tray menu (or via hotkey) to launch the new graphical interface:
+
+![Graphical Settings Center](pic/settings_gui.jpg)
+
+1. **Visual alias & hotkey management**: add, edit, and delete command aliases and shortcuts in a GUI, with automatic mapping across different workbenches.
+2. **Workbench preset library import & diff**:
+   - Built-in preset command libraries for quick import.
+   - Supports CATIA Workshop Exposition `.txt` exports, automatically diffs additions, updates, and removals, and applies changes in one click.
+3. **Workbench internal-ID auto-adaptation**: switches to CATIA's internal workbench IDs, eliminating command-binding mismatches across localized CATIA versions (Chinese, English, etc.).
+4. **AutoIME rule configuration**: flexible input-method switching rules for CATIA and other applications, avoiding Chinese IME lag and garbled input.
+5. **Everything search integration**: one-click file search with a GUI picker for the Everything executable path.
+6. **General & system helpers**: launch at startup, create desktop shortcuts, and configure global hotkeys (volume control, calculator pop-up, etc.).
+
+---
+
+### 🖱️ Middle-Click Shortcuts in CATIA
+
+A redesigned middle-click response mechanism tailored for sketching and modeling:
+
+![CATIA middle-click shortcuts](pic/mbutton_feature.jpg)
+
+- **Instant confirm & preview**: when CATIA opens a command dialog (Chamfer/Fillet, Pad, Shaft, etc.), press **Alt + Middle Click** to confirm and **Shift + Middle Click** to preview — no more chasing dialog buttons with the mouse.
+- **Toggle on demand**: enable or disable middle-click shortcuts at any time in the Settings Center.
+
+---
+
+### 🧠 Smart Feature-Vector Matching Engine
+
+Introduced in **v3.1.0**, the underlying window-recognition layer was rebuilt for CATIA V5's ever-changing dialogs:
+
+- **Dynamic window recognition**: a new fuzzy text-matching algorithm removes brittle hard-coded dependencies. Even non-standard, oddly named dialogs are recognized instantly, keeping hotkey interception reliable.
+- **Self-learning feature library**: a manual "window capture" tool lets you teach UCLC any unfamiliar popup with a couple of clicks. Teach it once and it remembers.
+
+---
+
+### 🔌 Three-Mode CATIA Communication Engine
+
+In **Settings → Integration → CATIA Communication Interface**, switch between three communication channels at runtime, balancing performance, multi-instance isolation, and compatibility:
+
+1. **AHK / Power-Input window channel**: compatibility mode that drives commands through Power-Input and the Space key — zero extra dependencies.
+2. **COM interface (standard single instance)**: connects directly to the system ROT COM interface and binds to the first registered CATIA instance. Additional instances transparently fall back to Power-Input; when the registered instance closes, the binding is cleaned up and a new instance is detected automatically.
+3. **Bifrost (multi-instance)**: powered by the [Bifrost](https://github.com/zedeeee/Bifrost) STA bridge engine, bypassing the ROT single-instance limit. Multiple CATIA instances are isolated by PID and called natively — no window flashing, no GUI dependency — and the active workbench can be detected automatically via COM (no need to keep the workbench toolbar docked).
+
+---
+
+### 🛠️ Utilities & Stability
+
+- **Built-in WindowSpy**: quick access from the tray Tools menu to inspect window properties and control information.
+- **Improved CATIA stability**: upgraded low-level event handling and state capture for faster, more reliable responses during common shortcut operations.
+
+---
+
+## Quick Start
+
+### 1. Requirements
+
+- **OS**: Windows 11
+- **Runtime**: [AutoHotkey v2](https://www.autohotkey.com/download/)
+
+### 2. CATIA Configuration (Power-Input)
+
+For UCLC's command input to work, configure CATIA as follows:
+
+- `Tools` → `Options` → `General` → `General` → **User Interface Style**: set to **P2**
+- `Tools` → `Options` → `General` → `Search` → **Default prefix for Power-Input**: select **None**
+
+### 3. Configuration
+
+- **Graphical settings (recommended)**: launch UCLC, then right-click the tray icon and choose `Settings...`.
+- **Legacy migration**: copy your old `config.ini` and `.ini` files from `./user-config/` into the corresponding v3.0 directories before first launch — they are migrated automatically. Legacy config files remain supported in 3.0 but are **planned for deprecation in 2027**; the Settings Center is the recommended way forward.
+
+---
+
+## Compatibility
+
+- **Tested environment**: CATIA V5-6R2017 (Windows 11)
+- **Compatibility**: broadly compatible with CATIA V5
+
+---
+
+## Project Structure
+
+```text
+UCLC.ahk              # Main entry point (AutoHotkey v2)
+Lib/                  # Core modules (core logic, UI, CATIA connector, updater, ...)
+data/                 # Built-in command libraries & workbench mappings
+user-config/          # User aliases & hotkeys (git submodule)
+scripts/              # Build / maintenance helper scripts
+docs/                 # Additional documentation (incl. Chinese README)
+pic/                  # Screenshots used in documentation
+```
+
+---
+
+## Feedback & Contributing
+
+Found a bug or have an idea? Open an [issue](https://github.com/zedeeee/UCLC/issues) — bug reports with your CATIA version and steps to reproduce are especially helpful. Pull requests are welcome.
+
+---
+
+## Acknowledgements
+
+- [mudssky](https://github.com/mudssky/myAHKScripts) — AutoIME reference
+- 【&杰√ — structure-tree auto-sorting logic
+- [Bifrost](https://github.com/zedeeee/Bifrost) — multi-instance STA COM cross-apartment bridge (Apache-2.0)
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).

@@ -452,7 +452,8 @@ class SettingsModel {
             AppSettings.FlushCommands()
             return true
         } catch Error as e {
-            MsgBox("写入 JSON 文件失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("写入 JSON 文件失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -557,7 +558,8 @@ class SettingsModel {
             AppSettings.FlushConfig()
             return true
         } catch Error as e {
-            MsgBox("保存常规设置失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存常规设置失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -573,7 +575,8 @@ class SettingsModel {
             AppSettings.FlushConfig()
             return true
         } catch Error as e {
-            MsgBox("保存高级设置失败: " e.Message, "错误", 16)
+            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
+            MsgBox("保存高级设置失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -1191,8 +1194,7 @@ class SettingsController {
             this.SaveInputsToCurrentCmd()
             if (this.model.check_dirty(AppSettings.commands_obj)) {
                 summary := this.model.get_unsaved_changes_summary(AppSettings.commands_obj)
-                this.view.Opt("+OwnDialogs")
-                result := MsgBox("当前配置有未保存的修改：`n`n" summary "`n`n是否在退出前保存？", "未保存的修改", "YesNoCancel Icon?")
+                result := this.ShowModalMsgBox("当前配置有未保存的修改：`n`n" summary "`n`n是否在退出前保存？", "未保存的修改", "YesNoCancel Icon?")
                 if (result == "Cancel") {
                     return true
                 } else if (result == "Yes") {
@@ -1452,8 +1454,7 @@ class SettingsController {
                     . "• 命令 ID：" . cmd_id . "`n"
                     . "• 现有命令：" . t_title
 
-                this.view.Opt("+OwnDialogs")
-                MsgBox(msg, "命令已存在", "Iconi")
+                this.ShowModalMsgBox(msg, "命令已存在", "Iconi")
                 return false
             }
         }
@@ -1535,8 +1536,7 @@ class SettingsController {
                 msg .= "`n• 清空的重复热键：" . hk_str
             }
             msg .= "`n`n如有需要，请前往目标工作台重新配置。"
-            this.view.Opt("+OwnDialogs")
-            MsgBox(msg, "配置项自动重置提示", "Iconi")
+            this.ShowModalMsgBox(msg, "配置项自动重置提示", "Iconi")
         }
 
         return true
@@ -1639,8 +1639,7 @@ class SettingsController {
         del_idx := info.index
         title := (cmd.Has("desc") && cmd["desc"] != "") ? cmd["desc"] : (cmd.Has("command") ? cmd["command"] : "该命令")
 
-        this.view.Opt("+OwnDialogs")
-        res := MsgBox("确定删除命令「" . title . "」？", "确认删除命令", "OKCancel Icon?")
+        res := this.ShowModalMsgBox("确定删除命令「" . title . "」？", "确认删除命令", "OKCancel Icon?")
         if (res != "OK") {
             return
         }
@@ -2606,11 +2605,11 @@ class SettingsController {
         this.view.Btn_ManageIME.Opt(enabled ? "-Disabled" : "+Disabled")
     }
 
-    OnShowImeGuide(*) {
+    OnShowImeGuide(owner_hwnd := 0, *) {
         msg := "【前提条件】`n`n"
             . "需在 Windows 语言设置中添加并启用英文输入法（如：英语(美国) - 美式键盘）。`n`n"
             . "提示：单语言中文输入法无法自动切换中英文。"
-        MsgBox(msg, "UCLC - 输入法自动切换", "Iconi")
+        this.ShowModalMsgBox(msg, "UCLC - 输入法自动切换", "Iconi", IsInteger(owner_hwnd) ? owner_hwnd : 0)
     }
 
     OnOpenImeRulesModal(*) {
@@ -2665,7 +2664,7 @@ class SettingsController {
         do_edit(*) {
             row := lv_rules.GetNext(0)
             if (row == 0) {
-                MsgBox("请先在表格中选择要修改的规则！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请先在表格中选择要修改的规则！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 return
             }
             label := lv_rules.GetText(row, 1)
@@ -2676,11 +2675,11 @@ class SettingsController {
         do_del(*) {
             row := lv_rules.GetNext(0)
             if (row == 0) {
-                MsgBox("请先在表格中选择要删除的规则！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请先在表格中选择要删除的规则！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 return
             }
             label := lv_rules.GetText(row, 1)
-            if (MsgBox("确定移除 " label " 的输入法切换规则？", "UCLC - 输入法自动切换", "YesNo Icon?") == "Yes") {
+            if (this.ShowModalMsgBox("确定移除 " label " 的输入法切换规则？", "UCLC - 输入法自动切换", "YesNo Icon?", dlg.Hwnd) == "Yes") {
                 lv_rules.Delete(row)
             }
         }
@@ -2689,7 +2688,7 @@ class SettingsController {
         btn_edit.OnEvent("Click", do_edit)
         btn_del.OnEvent("Click", do_del)
         lv_rules.OnEvent("DoubleClick", do_edit)
-        link_guide.OnEvent("Click", ObjBindMethod(this, "OnShowImeGuide"))
+        link_guide.OnEvent("Click", (*) => this.OnShowImeGuide(dlg.Hwnd))
         btn_save_rules.OnEvent("Click", do_save_rules)
         dlg.OnEvent("Close", close_rules_dlg)
         dlg.OnEvent("Escape", close_rules_dlg)
@@ -2752,7 +2751,7 @@ class SettingsController {
                     exe_name := WinGetProcessName(target_hwnd)
                     if (exe_name != "") {
                         if (StrLower(exe_name) == "explorer.exe") {
-                            MsgBox("不能选择桌面或系统资源管理器！", "UCLC - 输入法自动切换", "Iconi")
+                            this.ShowModalMsgBox("不能选择桌面或系统资源管理器！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                         } else {
                             edit_exe.Value := exe_name
                             if (edit_label.Value == "") {
@@ -2771,12 +2770,12 @@ class SettingsController {
             label := Trim(edit_label.Value)
             exe := Trim(edit_exe.Value)
             if (label == "") {
-                MsgBox("请输入软件名称！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请输入软件名称！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 edit_label.Focus()
                 return
             }
             if (exe == "") {
-                MsgBox("请点击【获取目标窗口】以获取进程名称！", "UCLC - 输入法自动切换", "Iconi")
+                this.ShowModalMsgBox("请点击【获取目标窗口】以获取进程名称！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 return
             }
 
@@ -2920,15 +2919,15 @@ class SettingsController {
         source_dir := DirSelect("*" . AppSettings.ConfigDir, 3, "请选择要导入的 UCLC 备份文件夹 (应包含 config.json / commands.json)")
         if !source_dir
             return
-        if (MsgBox("导入备份配置将覆盖当前的系统设置与命令库，是否继续？", "导入确认", "YesNo Icon?") != "Yes")
+        if (this.ShowModalMsgBox("导入备份配置将覆盖当前的系统设置与命令库，是否继续？", "导入确认", "YesNo Icon?") != "Yes")
             return
         try {
             if AppSettings.ImportConfig(source_dir) {
-                MsgBox("配置与命令数据导入成功！界面即将重新载入新设置。", "成功", "Iconi")
+                this.ShowModalMsgBox("配置与命令数据导入成功！界面即将重新载入新设置。", "成功", "Iconi")
                 this.LoadGeneralSettings()
             }
         } catch Error as e {
-            MsgBox("导入失败: " e.Message, "错误", 16)
+            this.ShowModalMsgBox("导入失败: " e.Message, "错误", 16)
         }
     }
 
@@ -2938,10 +2937,10 @@ class SettingsController {
             return
         try {
             if AppSettings.ExportConfig(target_dir) {
-                MsgBox("配置成功备份至：`n" target_dir "`n`n包含 config.json 与 commands.json。", "导出成功", "Iconi")
+                this.ShowModalMsgBox("配置成功备份至：`n" target_dir "`n`n包含 config.json 与 commands.json。", "导出成功", "Iconi")
             }
         } catch Error as e {
-            MsgBox("导出失败: " e.Message, "错误", 16)
+            this.ShowModalMsgBox("导出失败: " e.Message, "错误", 16)
         }
     }
 
@@ -3331,8 +3330,7 @@ class SettingsController {
             this.model.parse_import_file(selectedFile)
             this.refresh_import_diff("通过导入文件确定")
         } catch Error as e {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox(e.Message, "解析错误", "Iconx")
+            this.ShowModalMsgBox(e.Message, "解析错误", "Iconx", owner_win.Hwnd)
         }
     }
 
@@ -3340,8 +3338,7 @@ class SettingsController {
         owner_win := this.GetActiveModalOwner()
         cmd_id_dir := A_ScriptDir "\data\command-id"
         if !DirExist(cmd_id_dir) {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox("未找到工作台命令库目录：" cmd_id_dir, "错误", "Iconx")
+            this.ShowModalMsgBox("未找到工作台命令库目录：" cmd_id_dir, "错误", "Iconx", owner_win.Hwnd)
             return
         }
 
@@ -3392,7 +3389,7 @@ class SettingsController {
         do_confirm(*) {
             row := lv.GetNext(0)
             if (row == 0) {
-                MsgBox("请先选择一个工作台！", "提示", "Iconi")
+                this.ShowModalMsgBox("请先选择一个工作台！", "提示", "Iconi", dlg.Hwnd)
                 return
             }
             sel_id := lv.GetText(row, 2)
@@ -3457,8 +3454,7 @@ class SettingsController {
             }
         }
         if (src_wbs.Length == 0) {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox("没有其他工作台可供选择！", "提示", "Iconi")
+            this.ShowModalMsgBox("没有其他工作台可供选择！", "提示", "Iconi", owner_win.Hwnd)
             close_other_dlg()
             return
         }
@@ -3513,7 +3509,7 @@ class SettingsController {
             }
 
             if (selected_indices.Length == 0) {
-                MsgBox("请先选择要添加的命令！", "提示", "Iconi")
+                this.ShowModalMsgBox("请先选择要添加的命令！", "提示", "Iconi", dlg.Hwnd)
                 return
             }
 
@@ -3575,12 +3571,10 @@ class SettingsController {
                 msg := "成功添加 " added_count " 个命令到 [" target_wb "]"
                 if (skipped_count > 0)
                     msg .= "`n已自动忽略 " skipped_count " 个重复命令"
-                try owner_win.Opt("+OwnDialogs")
-                MsgBox(msg, "成功", "Iconi T2")
+                this.ShowModalMsgBox(msg, "成功", "Iconi T2", dlg.Hwnd)
                 close_other_dlg()
             } else {
-                try owner_win.Opt("+OwnDialogs")
-                MsgBox("未添加任何命令（所选命令在目标工作台均已存在）。", "提示", "Iconi")
+                this.ShowModalMsgBox("未添加任何命令（所选命令在目标工作台均已存在）。", "提示", "Iconi", dlg.Hwnd)
             }
         }
 
@@ -3593,7 +3587,8 @@ class SettingsController {
     on_apply_import_all(*) {
         target_wb := (this.view.ddl_import_wb.Value > 1) ? this.import_wb_ids[this.view.ddl_import_wb.Value] : this.view.ddl_import_wb.Text
         if (target_wb == "通过导入文件确定" || target_wb == "") {
-            MsgBox("请先选择目标工作台或导入文件", "提示", "Iconi")
+            owner_win := this.GetActiveModalOwner()
+            this.ShowModalMsgBox("请先选择目标工作台或导入文件", "提示", "Iconi", owner_win.Hwnd)
             return
         }
 
@@ -3641,8 +3636,7 @@ class SettingsController {
 
         owner_win := this.GetActiveModalOwner()
         if (c_new == 0 && c_upd == 0 && c_ovr == 0 && c_del == 0) {
-            try owner_win.Opt("+OwnDialogs")
-            MsgBox("没有实质性的修改需要应用。", "提示", "Iconi")
+            this.ShowModalMsgBox("没有实质性的修改需要应用。", "提示", "Iconi", owner_win.Hwnd)
             return
         }
 
@@ -3761,8 +3755,7 @@ class SettingsController {
         AppSettings.commands_obj[target_wb] := new_array
         this.load_command_tree(this.view.edit_search.Value)
         this.CheckGlobalDirty()
-        try owner_win.Opt("+OwnDialogs")
-        MsgBox("修改已应用！请点击主界面【保存】按钮写入配置文件。", "成功", "Iconi T3")
+        this.ShowModalMsgBox("修改已应用！请点击主界面【保存】按钮写入配置文件。", "成功", "Iconi T3", owner_win.Hwnd)
         this.on_reset_import_view()
     }
 }

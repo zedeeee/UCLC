@@ -105,7 +105,7 @@ class AboutGUI extends Gui {
         this.SetFont("s8 c666666", "Microsoft YaHei UI")
         this.Add("Text", "x32 y168 w350 h18", "AHK 内核: AutoHotkey " . A_AhkVersion . " (" . (A_PtrSize * 8) . "位)")
         this.Add("Text", "x32 y188 w350 h18", "开源协议: MIT License  |  © 2026 zedeeee")
-        this.Add("Link", "x32 y208 w356 h18", 'Powered by <a href="https://github.com/zedeeee/Bifrost">Bifrost</a> (Apache-2.0)')
+        this.Add("Link", "x32 y208 w356 h18", 'Powered by <a href="https://github.com/zedeeee/Bifrost">Bifrost</a> by zedeeee (Apache-2.0)')
 
         ; 底部操作按钮
         this.SetFont("s9 norm", "Microsoft YaHei UI")
@@ -768,6 +768,8 @@ class SettingsView extends Gui {
         ; ====================
         this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口"])
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
+        ; 增大列表项行高（LB_SETITEMHEIGHT），避免中文与英文混排时行距过紧
+        SendMessage(0x01A0, 0, 20, this.lb_integration.Hwnd)
 
         ; ====================
         ; 右侧上：分类标题与分割线
@@ -820,15 +822,16 @@ class SettingsView extends Gui {
         this.int_panes[4].Push(c4_chk1, c4_desc1, c4_div, c4_chk2, c4_edit, c4_desc2)
 
         ; [5] CATIA 通信接口面板（3 个 Radio 必须连续创建以满足 Win32 WS_GROUP 互斥规则）
-        c5_radLegacy := this.Rad_CatiaLegacy := this.Add("Radio", "x225 y78 Group", "1. AHK / Power-Input 窗口通道")
-        c5_radStdCom := this.Rad_CatiaStdCOM := this.Add("Radio", "x225 y128", "2. COM 接口（标准单实例）")
-        c5_radBifrost := this.Rad_CatiaBifrost := this.Add("Radio", "x225 y188", "3. Bifrost（多实例）")
+        c5_radLegacy := this.Rad_CatiaLegacy := this.Add("Radio", "x225 y78 Group", "- AHK / Power-Input 窗口通道")
+        c5_radStdCom := this.Rad_CatiaStdCOM := this.Add("Radio", "x225 y128", "- COM 接口（标准单实例）")
+        c5_radBifrost := this.Rad_CatiaBifrost := this.Add("Radio", "x225 y188", "- Bifrost（多实例）")
 
         c5_desc1 := this.Add("Text", "x243 y98 w272 h26 c666666", "兼容模式：通过 Power-Input 与 空格键 执行命令。")
         c5_desc2 := this.Add("Text", "x243 y148 w272 h36 c666666", "直连系统 ROT 标准 COM 接口；受系统机制限制仅可控制首个注册的 CATIA 实例，其余自动降级 Power-Input。")
         c5_desc3 := this.Add("Text", "x243 y208 w272 h42 c666666", "由 Bifrost STA 桥接引擎驱动，穿透 ROT 单实例限制：多开按 PID 精准隔离连接，直调原生接口、零闪框不依赖 GUI；")
         c5_div1 := this.Add("Text", "x225 y254 w290 h1 0x10")
         c5_chkWb := this.Chk_CatiaComWb := this.Add("Checkbox", "x225 y263", "优先通过 COM 自动识别工作台（无需工具栏吸附）")
+        c5_chkWb.ToolTip := "COM 模式下优先调用 app.GetWorkbenchId() 识别当前工作台，无需工作台工具栏保持吸附；Bifrost 模式强制启用。"
         c5_div2 := this.Add("Text", "x225 y289 w290 h1 0x10")
         c5_status := this.Txt_CatiaComStatus := this.Add("Text", "x225 y297 w290 h28 c666666", "接口状态：待检测")
         c5_btnCfg := this.Btn_ConfigBifrost := this.Add("Button", "x325 y330 w92 h26", "配置参数...")

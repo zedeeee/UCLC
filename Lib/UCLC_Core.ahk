@@ -99,8 +99,11 @@ class AppSettings {
         return Integer(legacy_use_com) ? "com_bifrost" : "legacy"
     }
 
+    ; 开箱默认：跟随系统启动、桌面快捷方式均关闭；软件更新默认开启并走稳定版分支
+    static Startup_Enabled := 0
+    static DesktopShortcut_Enabled := 0
     static Updater_Enabled := 1
-    static Updater_Channel := "Preview"
+    static Updater_Channel := "Release"
     static Updater_LastCheckTime := ""
     static Updater_SkippedVersion := ""
 
@@ -255,7 +258,9 @@ class AppSettings {
                 "AutoIME", Map(
                     "AUTOCAD", "ACAD.exe",
                     "CATIA", "CNEXT.exe"
-                )
+                ),
+                "General", Map("Startup", "0", "DesktopShortcut", "0"),
+                "Updater", Map("Enabled", "1", "Channel", "Release")
             )
             FileAppend(JSON.stringify(this.config_obj), default_config_path, "UTF-8")
         }
@@ -462,7 +467,15 @@ class AppSettings {
         this.Updater_Enabled := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Enabled") ?
             Integer(this.config_obj["Updater"]["Enabled"]) : 1
         this.Updater_Channel := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Channel") ?
-            this.config_obj["Updater"]["Channel"] : "Preview"
+            this.config_obj["Updater"]["Channel"] : "Release"
+
+        ; 启动选项：全新配置默认关闭；并以系统实时状态兜底（外部删除快捷方式/关闭自启后自动视为未开启）
+        gen_cfg := this.config_obj.Has("General") && Type(this.config_obj["General"]) == "Map"
+            ? this.config_obj["General"] : Map()
+        startup_cfg_on := gen_cfg.Has("Startup") ? Integer(gen_cfg["Startup"]) : 1
+        desktop_cfg_on := gen_cfg.Has("DesktopShortcut") ? Integer(gen_cfg["DesktopShortcut"]) : 1
+        this.Startup_Enabled := (startup_cfg_on && StartupManager.IsEnabled()) ? 1 : 0
+        this.DesktopShortcut_Enabled := (desktop_cfg_on && FileExist(A_Desktop "\UCLC.lnk")) ? 1 : 0
         this.Updater_LastCheckTime := StateManager.Get("LastCheckTime", "")
         if (this.Updater_LastCheckTime == "" && this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("LastCheckTime")) {
             this.Updater_LastCheckTime := this.config_obj["Updater"]["LastCheckTime"]

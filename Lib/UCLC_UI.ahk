@@ -549,6 +549,15 @@ class SettingsModel {
             } else if FileExist(A_Desktop "\UCLC.lnk") {
                 try FileDelete(A_Desktop "\UCLC.lnk")
             }
+
+            ; 持久化启动选项，保证全新配置默认关闭且不会被旧快捷方式反向勾选
+            if !AppSettings.config_obj.Has("General") || Type(AppSettings.config_obj["General"]) != "Map" {
+                AppSettings.config_obj["General"] := Map()
+            }
+            AppSettings.config_obj["General"]["Startup"] := String(startupEnabled ? 1 : 0)
+            AppSettings.config_obj["General"]["DesktopShortcut"] := String(desktopShortcutEnabled ? 1 : 0)
+            AppSettings.Startup_Enabled := Integer(startupEnabled ? 1 : 0)
+            AppSettings.DesktopShortcut_Enabled := Integer(desktopShortcutEnabled ? 1 : 0)
             targetDir := Trim(configDir) == "" ? AppSettings.DefaultConfigDir : Trim(configDir)
             if (targetDir != AppSettings.ConfigDir) {
                 AppSettings.SaveConfigDir(targetDir)
@@ -848,7 +857,7 @@ class SettingsView extends Gui {
         this.Add("GroupBox", "x20 y40 w510 h70", "启动选项")
         this.Chk_Startup := this.Add("Checkbox", "x40 y68", "跟随系统启动")
         this.Chk_DesktopShortcut := this.Add("Checkbox", "x220 y68", "桌面快捷方式")
-        this.Chk_DesktopShortcut.Value := FileExist(A_Desktop "\UCLC.lnk") ? 1 : 0
+        this.Chk_DesktopShortcut.Value := AppSettings.DesktopShortcut_Enabled
 
         this.Add("GroupBox", "x20 y125 w510 h115", "个人配置")
         this.Add("Text", "x40 y153 w65", "存储路径:")
@@ -1135,7 +1144,13 @@ class SettingsController {
         this.view.Chk_Updater.Value := AppSettings.Updater_Enabled
         this.view.Ddl_UpdaterChannel.Choose(AppSettings.Updater_Channel == "Preview" ? 2 : 1)
 
-        this.view.Chk_Startup.Value := StartupManager.IsEnabled()
+        ; 打开设置页时以系统实时状态校对，避免外部删除快捷方式/关闭自启后仍显示旧勾选
+        if (!StartupManager.IsEnabled())
+            AppSettings.Startup_Enabled := 0
+        if (!FileExist(A_Desktop "\UCLC.lnk"))
+            AppSettings.DesktopShortcut_Enabled := 0
+        this.view.Chk_Startup.Value := AppSettings.Startup_Enabled
+        this.view.Chk_DesktopShortcut.Value := AppSettings.DesktopShortcut_Enabled
         this.view.Edit_ConfigDir.Value := AppSettings.ConfigDir
 
         if AppSettings.config_obj.Has("Volume")

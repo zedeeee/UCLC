@@ -82,6 +82,23 @@ class AppSettings {
     static Calc_Enabled := 0
     static Calc_Hotkey := ""
 
+    static CATIA_Engine_Mode := "legacy" ; "legacy" | "com_standard" | "com_bifrost"
+    static CATIA_Use_COM := 0
+    static CATIA_COM_Workbench := 1
+    static CATIA_Bifrost_Module := ""
+    static CATIA_Bifrost_Symbol := ""
+
+    static IsComMode() {
+        return this.CATIA_Engine_Mode == "com_standard" || this.CATIA_Engine_Mode == "com_bifrost"
+    }
+
+    static NormalizeEngineMode(mode_val, legacy_use_com := 0) {
+        m := StrLower(Trim(String(mode_val)))
+        if (m == "legacy" || m == "com_standard" || m == "com_bifrost")
+            return m
+        return Integer(legacy_use_com) ? "com_bifrost" : "legacy"
+    }
+
     static Updater_Enabled := 1
     static Updater_Channel := "Preview"
     static Updater_LastCheckTime := ""
@@ -90,6 +107,33 @@ class AppSettings {
     static workbench_mapping := Map()
     static general_headers := Map()
     static gsd_headers := Map()
+    static com_wb_id_map := Map(
+        "PrtCfg",                  "CATPcfPartWkb",
+        "Assembly",                "CATAifAssemblyWkb",
+        "CATShapeDesignWorkbench", "CATShapeDesignWorkbenchWkb",
+        "CATSketcherWorkbench",    "CATSKUCS0WKSWks",
+        "Drw",                     "CATDrwDrwWkb",
+        "CATSheetMetalDesign",     "CATSmdSheetMetalDesignWkb",
+        "CATGenerativeSheetMetal", "CATSmdSheetMetalDesignWkb",
+        "FreeStyle",               "CATFstFreeStyleWkb",
+        "DMU",                     "CATDmuDMUNavigatorWkb"
+    )
+
+    static ResolveComWorkbenchId(com_id, workbench_map) {
+        if (com_id == "")
+            return ""
+        if (workbench_map.Has(com_id))
+            return com_id
+        for k, mapped in this.com_wb_id_map {
+            if (StrCompare(k, com_id, false) == 0) {
+                if (workbench_map.Has(mapped))
+                    return mapped
+                ; 即便用户未为该工作台配置快捷键，只要合法也返回映射 ID（命中后可回退通用工作台）
+                return mapped
+            }
+        }
+        return ""
+    }
 
     static LoadWorkbenchMapping() {
         mapping_file := A_ScriptDir "\data\workbench_mapping.json"
@@ -399,6 +443,21 @@ class AppSettings {
             Integer(this.config_obj["Calculator"]["Enabled"]) : 0
         this.Calc_Hotkey := this.config_obj.Has("Calculator") && this.config_obj["Calculator"].Has("Hotkey") ?
             this.config_obj["Calculator"]["Hotkey"] : ""
+
+        engine_cfg := this.config_obj.Has("CATIAEngine") && Type(this.config_obj["CATIAEngine"]) == "Map"
+            ? this.config_obj["CATIAEngine"] : Map()
+        legacy_use_com := engine_cfg.Has("UseCOM") ? Integer(engine_cfg["UseCOM"]) : 0
+        raw_mode := engine_cfg.Has("Mode") ? engine_cfg["Mode"] : ""
+        this.CATIA_Engine_Mode := this.NormalizeEngineMode(raw_mode, legacy_use_com)
+        this.CATIA_Use_COM := this.IsComMode() ? 1 : 0
+        this.CATIA_COM_Workbench := engine_cfg.Has("UseCOMWorkbench") ?
+            Integer(engine_cfg["UseCOMWorkbench"]) : 1
+        this.CATIA_Bifrost_Module := engine_cfg.Has("BifrostModule") ?
+            Trim(String(engine_cfg["BifrostModule"])) : ""
+        this.CATIA_Bifrost_Symbol := engine_cfg.Has("BifrostSymbol") ?
+            Trim(String(engine_cfg["BifrostSymbol"])) : ""
+        if IsSet(CATIAConnector)
+            CATIAConnector.configure(this.CATIA_Bifrost_Module, this.CATIA_Bifrost_Symbol)
 
         this.Updater_Enabled := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Enabled") ?
             Integer(this.config_obj["Updater"]["Enabled"]) : 1
@@ -1540,6 +1599,10 @@ class CATIAInstance {
         return this.instances[pid]
     }
 
+    get_com_app(timeout_ms := 1500) {
+        return CATIAConnector.get_app_by_pid(this.pid, timeout_ms)
+    }
+
     safe_send_enter(hwnd) {
         if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd))
             return
@@ -1689,8 +1752,14 @@ class CATIAInstance {
             if corrected_id {
                 this.hdr_cache[original_id] := corrected_id
                 Logger.info("GSD分支: Hdr 修正成功 -> " . corrected_id)
-                ControlSetText("c:" . corrected_id, power_input_hwnd)
-                this.safe_send_enter(power_input_hwnd)
+                retry_com := 0
+                if (AppSettings.IsComMode() && this.pid) {
+                    retry_com := CATIAConnector.start_command(this.pid, corrected_id, false)
+                }
+                if (retry_com == 0 && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+                    ControlSetText("c:" . corrected_id, power_input_hwnd)
+                    this.safe_send_enter(power_input_hwnd)
+                }
             }
             return
         }
@@ -1748,7 +1817,41 @@ class CATIAInstance {
 }
 
 class CommandEngine {
-    static match_current_workbench(workbench_map) {
+    static resolve_com_target_hwnd(power_input_hwnd := 0) {
+        active_hwnd := WinExist("A")
+        root_hwnd := active_hwnd ? DllCall("GetAncestor", "Ptr", active_hwnd, "UInt", 2, "Ptr") : 0
+        if (root_hwnd && WinExist("ahk_id " . root_hwnd . " ahk_group GroupCATIA"))
+            return root_hwnd
+        if (power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd))
+            return power_input_hwnd
+        return WinExist("ahk_group GroupCATIA")
+    }
+
+    static match_current_workbench(workbench_map, target_hwnd := 0) {
+        ; COM 模式优先通过 app.GetWorkbenchId() 识别工作台（无需工作台工具栏保持吸附）
+        if (AppSettings.IsComMode() && AppSettings.CATIA_COM_Workbench) {
+            try {
+                com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
+                if (com_hwnd) {
+                    app := CATIAConnector.get_app_by_hwnd(com_hwnd)
+                    if (app) {
+                        raw_wb := app.GetWorkbenchId()
+                        if (raw_wb != "") {
+                            mapped_wb := AppSettings.ResolveComWorkbenchId(raw_wb, workbench_map)
+                            if (mapped_wb != "") {
+                                return workbench_map.Has(mapped_wb) ? mapped_wb : "CATAfrGeneralWks"
+                            }
+                            EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 未命中映射表，回退 WebBrowser: " . raw_wb)
+                        }
+                    }
+                }
+            } catch Error as e {
+                if (AppSettings.CATIA_Engine_Mode == "com_standard")
+                    CATIAConnector._invalidate_standard_cache("GetWorkbenchId 异常")
+                EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 异常，回退 WebBrowser: " . e.Message)
+            }
+        }
+
         try {
             workbench_control_hwnd := ControlGetHwnd("WebBrowser", "A")
             for button in WinGetControls(workbench_control_hwnd) {
@@ -1823,7 +1926,8 @@ class CommandEngine {
     }
 
     static execute(input_string, dict_type, power_input_hwnd) {
-        current_workbench := this.match_current_workbench(AppSettings.workbench_list)
+        com_target_hwnd := AppSettings.IsComMode() ? this.resolve_com_target_hwnd(power_input_hwnd) : 0
+        current_workbench := this.match_current_workbench(AppSettings.workbench_list, com_target_hwnd)
         if (!current_workbench || current_workbench == "ERROR_NOT_DOCKED") {
             return
         }
@@ -1840,38 +1944,62 @@ class CommandEngine {
 
         original_id := command_id_and_cb_array[1]
 
-        if (!power_input_hwnd || !DllCall("IsWindow", "Ptr", power_input_hwnd)) {
-            power_input_hwnd := CATIAWindow.get_power_input_edit_hwnd()
-        }
-        if (!power_input_hwnd || !DllCall("IsWindow", "Ptr", power_input_hwnd)) {
-            return
-        }
-
-        if (current_workbench == "CATShapeDesignWorkbenchWkb" || current_workbench == "CATLogicalShapeDesignWorkbench") {
-            ; 通用工作台合法 Header 白名单免检直通：跳过 GSD 弹窗探测与后台二次回车
-            if (AppSettings.IsGeneralHeader(original_id)) {
-                ControlSetText("c:" . original_id, power_input_hwnd)
-                CATIAInstance.safe_send_enter_static(power_input_hwnd)
-            } else {
-                instance := CATIAInstance.get_instance(power_input_hwnd)
-                if instance.hdr_cache.Has(original_id) {
-                    command_id := instance.hdr_cache[original_id]
-                } else {
-                    ; 利用预编译 GSD 字典静态预校准 Hdr 后缀，最大限度规避运行时错误弹窗
-                    command_id := AppSettings.ResolveGsdHeader(original_id)
-                }
-
-                ControlSetText("c:" . command_id, power_input_hwnd)
-                instance.safe_send_enter(power_input_hwnd)
-
-                ; 纯异步非阻塞守卫：若未在缓存中，异步确认并在无弹窗时写入正向缓存
-                if !instance.hdr_cache.Has(original_id) {
-                    SetTimer(ObjBindMethod(instance, "async_check_hdr", original_id, power_input_hwnd, 1, command_id), -60)
-                }
+        ; 解析目标命令 ID（保留 GSD 工作台预校准与缓存语义）
+        is_gsd := (current_workbench == "CATShapeDesignWorkbenchWkb" || current_workbench == "CATLogicalShapeDesignWorkbench")
+        is_general_hdr := is_gsd && AppSettings.IsGeneralHeader(original_id)
+        gsd_instance := ""
+        target_cmd_id := original_id
+        if (is_gsd && !is_general_hdr) {
+            inst_hwnd := (power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd))
+                ? power_input_hwnd
+                : (com_target_hwnd ? com_target_hwnd : WinExist("A"))
+            if (inst_hwnd) {
+                gsd_instance := CATIAInstance.get_instance(inst_hwnd)
             }
-        } else {
-            ControlSetText("c:" . original_id, power_input_hwnd)
-            CATIAInstance.safe_send_enter_static(power_input_hwnd)
+            if (gsd_instance && gsd_instance.hdr_cache.Has(original_id)) {
+                target_cmd_id := gsd_instance.hdr_cache[original_id]
+            } else {
+                target_cmd_id := AppSettings.ResolveGsdHeader(original_id)
+            }
+        }
+
+        com_status := 0
+        if (AppSettings.IsComMode()) {
+            if (!com_target_hwnd)
+                com_target_hwnd := this.resolve_com_target_hwnd(power_input_hwnd)
+            com_status := com_target_hwnd ? CATIAConnector.start_command(com_target_hwnd, target_cmd_id, true) : 0
+
+            ; COM 模式下别名命令不向 Power-Input 发回车，必须主动清框防止残留文本粘连
+            if (dict_type == "alias" && com_status != 0 && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+                try ControlSetText("", power_input_hwnd)
+            }
+        }
+
+        ; 旧接口模式，或 COM 模式未发射 (com_status == 0：非 ASCII 中文命令 / 冷却 / DLL 缺失) 时走 Power-Input 通道
+        ; com_status == -1 表示已发射但抛出异常，严禁二次重发导致重入踩踏
+        if (com_status == 0) {
+            if (!power_input_hwnd || !DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+                power_input_hwnd := CATIAWindow.get_power_input_edit_hwnd()
+            }
+            if (!power_input_hwnd || !DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+                return
+            }
+
+            if (is_gsd && !is_general_hdr) {
+                if (!gsd_instance)
+                    gsd_instance := CATIAInstance.get_instance(power_input_hwnd)
+                ControlSetText("c:" . target_cmd_id, power_input_hwnd)
+                gsd_instance.safe_send_enter(power_input_hwnd)
+
+                if !gsd_instance.hdr_cache.Has(original_id) {
+                    SetTimer(ObjBindMethod(gsd_instance, "async_check_hdr", original_id, power_input_hwnd, 1, target_cmd_id), -60)
+                }
+            } else {
+                ControlSetText("c:" . target_cmd_id, power_input_hwnd)
+                CATIAInstance.safe_send_enter_static(power_input_hwnd)
+            }
+        } else if (com_status == 1 && is_gsd && !is_general_hdr && gsd_instance && !gsd_instance.hdr_cache.Has(original_id)) {
+            SetTimer(ObjBindMethod(gsd_instance, "async_check_hdr", original_id, power_input_hwnd, 1, target_cmd_id), -60)
         }
 
         if command_id_and_cb_array.Length >= 2 {
@@ -1889,7 +2017,7 @@ class CommandEngine {
     }
 
     static register_command(ThisHotkey) {
-        edit_hwnd := CATIAWindow.get_power_input_edit_hwnd()
+        edit_hwnd := AppSettings.IsComMode() ? 0 : CATIAWindow.get_power_input_edit_hwnd()
         this.execute(ThisHotkey, "hotkey", edit_hwnd)
     }
 }

@@ -1,0 +1,8 @@
+Bifrost
+Copyright (c) 2026 zedeeee
+
+This product includes Bifrost (`Bifrost64.dll`, `bifrost.h`, and language
+bindings) developed by zedeeee.
+Redistribution of `Bifrost64.dll` requires keeping the filename `Bifrost64.dll`
+unmodified and preserving this attribution notice in accordance with `LICENSE`
+and `LICENSE-SDK`.

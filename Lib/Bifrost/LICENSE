@@ -1,0 +1,41 @@
+BIFROST PROPRIETARY LICENSE (CORE SOURCE & BINARY DISTRIBUTION)
+Copyright (c) 2026 zedeeee. All Rights Reserved.
+
+This license governs the Bifrost core source code (`src/`) and the compiled
+binary `Bifrost64.dll` (collectively, the "Binary"). The public C header
+(`include/bifrost.h`) and language bindings (`bindings/`) are licensed
+separately under the Apache License, Version 2.0 (see `LICENSE-SDK` and
+`NOTICE`).
+
+1. CORE SOURCE CODE (CLOSED SOURCE)
+   All rights in the core C/C++ implementation (`src/`) are strictly reserved
+   by the copyright holder (`zedeeee`). No license is granted to copy, modify,
+   publish, sublicense, or redistribute the core source code without prior
+   written authorization from the copyright holder.
+
+2. BINARY USAGE & REDISTRIBUTION GRANT (`Bifrost64.dll`)
+   Subject to strict compliance with Section 3, you are granted a non-exclusive,
+   worldwide, royalty-free license to use and redistribute the unmodified
+   compiled binary `Bifrost64.dll` in personal, open-source, or commercial
+   applications.
+
+3. MANDATORY CONDITIONS & RESTRICTIONS
+   You MUST NOT, and MUST NOT permit any third party to:
+   (a) Rename `Bifrost64.dll` or load/invoke it under any alternate filename;
+   (b) Remove, alter, obscure, or falsify the "Bifrost" name, PE version
+       metadata, copyright notices, or `NOTICE` attribution;
+   (c) Bypass, patch, or tamper with the runtime filename check or the
+       `BIFROST_SPEC_SIGNATURE` verification;
+   (d) Decompile, disassemble, reverse engineer, or otherwise attempt to derive
+       source code from `Bifrost64.dll`, except to the extent expressly
+       permitted by mandatory applicable law;
+   (e) Distribute `Bifrost64.dll` without including this `LICENSE` and the
+       accompanying `NOTICE` file, and visibly attributing "Bifrost by zedeeee"
+       in your product documentation or about/credits notice.
+
+4. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY
+   ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.

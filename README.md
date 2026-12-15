@@ -90,3 +90,4 @@
 
 - [mudssky](https://github.com/mudssky/myAHKScripts)（AutoIME 参考）
 - 【&杰√（结构树自动排序逻辑）
+- [Bifrost](https://github.com/zedeeee/Bifrost)（多实例 STA COM 跨套间桥接，Apache-2.0）

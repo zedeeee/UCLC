@@ -634,7 +634,7 @@ class SettingsModel {
         local_by_title := Map()
         for cmd in local_array {
             is_composite := ((Type(cmd) == "Map" ? cmd.Has("args") : HasProp(cmd, "args")) && (Type(cmd) == "Map" ? cmd["args"] : cmd.args).Length > 0)
-                         || ((Type(cmd) == "Map" ? cmd.Has("callback") : HasProp(cmd, "callback")) && (Type(cmd) == "Map" ? cmd["callback"] : cmd.callback) != "")
+                || ((Type(cmd) == "Map" ? cmd.Has("callback") : HasProp(cmd, "callback")) && (Type(cmd) == "Map" ? cmd["callback"] : cmd.callback) != "")
 
             cmd_id := (Type(cmd) == "Map") ? (cmd.Has("command") ? cmd["command"] : "") : (HasProp(cmd, "command") ? cmd.command : "")
             desc := (Type(cmd) == "Map") ? (cmd.Has("desc") ? cmd["desc"] : "") : (HasProp(cmd, "desc") ? cmd.desc : "")

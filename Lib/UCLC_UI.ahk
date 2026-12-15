@@ -515,15 +515,22 @@ class SettingsModel {
 
             norm_mode := AppSettings.NormalizeEngineMode(catiaEngineMode)
             use_com_flag := (norm_mode == "com_standard" || norm_mode == "com_bifrost") ? 1 : 0
+            ; Bifrost 强制启用；AHK 模式不适用，保留原偏好值；标准 COM 采用勾选值
+            if (norm_mode == "com_bifrost")
+                wb_flag := 1
+            else if (norm_mode == "legacy")
+                wb_flag := AppSettings.CATIA_COM_Workbench ? 1 : 0
+            else
+                wb_flag := Integer(catiaComWb)
             if !AppSettings.config_obj.Has("CATIAEngine") || Type(AppSettings.config_obj["CATIAEngine"]) != "Map" {
                 AppSettings.config_obj["CATIAEngine"] := Map()
             }
             AppSettings.config_obj["CATIAEngine"]["Mode"] := norm_mode
             AppSettings.config_obj["CATIAEngine"]["UseCOM"] := String(use_com_flag)
-            AppSettings.config_obj["CATIAEngine"]["UseCOMWorkbench"] := String(catiaComWb)
+            AppSettings.config_obj["CATIAEngine"]["UseCOMWorkbench"] := String(wb_flag)
             AppSettings.CATIA_Engine_Mode := norm_mode
             AppSettings.CATIA_Use_COM := use_com_flag
-            AppSettings.CATIA_COM_Workbench := Integer(catiaComWb)
+            AppSettings.CATIA_COM_Workbench := wb_flag
 
             AppSettings.FlushConfig()
             return true
@@ -2469,7 +2476,20 @@ class SettingsController {
         is_com := (mode == "com_standard" || mode == "com_bifrost")
         is_bifrost := (mode == "com_bifrost")
 
-        this.view.Chk_CatiaComWb.Opt(is_com ? "-Disabled" : "+Disabled")
+        ; Bifrost 强制启用、AHK 模式不适用，均置灰并固定勾选态；仅标准 COM 可编辑
+        ; 进入不可编辑模式前先记住用户偏好，切回标准 COM 时恢复
+        if (mode != "com_standard" && !this.HasProp("comWbPref"))
+            this.comWbPref := this.view.Chk_CatiaComWb.Value
+        if (mode == "com_standard") {
+            if this.HasProp("comWbPref") {
+                this.view.Chk_CatiaComWb.Value := this.comWbPref
+                this.DeleteProp("comWbPref")
+            }
+            this.view.Chk_CatiaComWb.Opt("-Disabled")
+        } else {
+            this.view.Chk_CatiaComWb.Value := is_bifrost ? 1 : 0
+            this.view.Chk_CatiaComWb.Opt("+Disabled")
+        }
         this.view.Btn_ConfigBifrost.Opt(is_bifrost ? "-Disabled" : "+Disabled")
 
         detail := CATIAConnector.get_status_detail(mode)

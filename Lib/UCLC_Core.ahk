@@ -1829,7 +1829,8 @@ class CommandEngine {
 
     static match_current_workbench(workbench_map, target_hwnd := 0) {
         ; COM 模式优先通过 app.GetWorkbenchId() 识别工作台（无需工作台工具栏保持吸附）
-        if (AppSettings.IsComMode() && AppSettings.CATIA_COM_Workbench) {
+        ; Bifrost 模式强制启用 COM 工作台识别，不受 UseCOMWorkbench 旧配置影响
+        if (AppSettings.IsComMode() && (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench)) {
             try {
                 com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
                 if (com_hwnd) {

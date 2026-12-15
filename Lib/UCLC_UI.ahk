@@ -2505,9 +2505,9 @@ class SettingsController {
         dlg.SetFont("s9", "Microsoft YaHei UI")
 
         ver := CATIAConnector.get_bifrost_version()
-        ver_line := ver != "" ? "Bifrost DLL 版本：v" . ver : "未检测到 Bifrost64.dll"
+        ver_line := ver != "" ? "Bifrost 版本：v" . ver : "未检测到 Bifrost64.dll"
         dlg.Add("Text", "x20 y16 w380 c0055AA", ver_line)
-        dlg.Add("Text", "x20 y40 w380 c666666", "请输入目标进程内的 COM 工厂定位参数（仅保存至本地用户配置）：")
+        dlg.Add("Text", "x20 y40 w380 c666666", "请输入目标进程内的 COM 工厂定位参数：")
 
         dlg.Add("Text", "x20 y68 w380", "目标模块名 (Target Module):")
         edit_mod := dlg.Add("Edit", "x20 y88 w380 h24", AppSettings.CATIA_Bifrost_Module)
@@ -2531,7 +2531,7 @@ class SettingsController {
         on_save(*) {
             mod_val := Trim(edit_mod.Value)
             sym_val := Trim(edit_sym.Value)
-            if (mod_val == "" || sym_val == "") {
+            if ((mod_val == "") != (sym_val == "")) {
                 this.ShowModalMsgBox("请完整填写目标模块名与工厂符号名。", "Bifrost 参数配置", 48, dlg.Hwnd)
                 if (mod_val == "")
                     edit_mod.Focus()
@@ -2539,10 +2539,14 @@ class SettingsController {
                     edit_sym.Focus()
                 return
             }
+            is_clearing := (mod_val == "" && sym_val == "")
             if this.model.save_bifrost_params(mod_val, sym_val) {
                 close_modal()
                 this.OnToggleCatiaEngine()
-                this.view.SB.SetText("Bifrost 目标参数已保存并即时生效。")
+                if (is_clearing)
+                    this.view.SB.SetText("Bifrost 目标参数已清空，配置文件已覆盖为空。")
+                else
+                    this.view.SB.SetText("Bifrost 目标参数已保存并即时生效。")
             }
         }
 

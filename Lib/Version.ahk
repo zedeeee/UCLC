@@ -1,2 +1,2 @@
 ; 由自动化构建脚本自动生成，请勿手动编辑
-global UCLC_VERSION := "v3.2.0-4-8560240"
+global UCLC_VERSION := "v3.2.0-5-ea490d0"

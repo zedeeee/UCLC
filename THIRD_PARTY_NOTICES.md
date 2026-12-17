@@ -9,13 +9,13 @@ This repository and its GitHub Release packages also incorporate or distribute t
 ## Bifrost by zedeeee
 
 - **Component**: Bifrost by zedeeee (`Bifrost64.dll` and `Lib/Bifrost/Bifrost.ahk`)
-- **Pinned Version**: `v0.2.0`
+- **Pinned Version**: `v0.2.1`
 - **Upstream Repository**: <https://github.com/zedeeee/Bifrost>
 - **License**: Apache License, Version 2.0 (`Apache-2.0`)
 - **Distribution Scope**:
   - `Lib/Bifrost/Bifrost.ahk` is included in the source repository and Release packages.
   - `Bifrost64.dll` is **not** committed to the source repository; it is fetched and dual SHA-256 verified by `scripts/fetch-deps.ps1` for local development and bundled into pre-assembled GitHub Release `.zip` packages.
-- **Modification Statement**: Both `Bifrost64.dll` and `Lib/Bifrost/Bifrost.ahk` are obtained directly from the official upstream `v0.2.0` release without any modifications. Their SHA-256 checksums are recorded in [`deps.lock.json`](deps.lock.json).
+- **Modification Statement**: Both `Bifrost64.dll` and `Lib/Bifrost/Bifrost.ahk` are obtained directly from the official upstream `v0.2.1` release without any modifications. Their SHA-256 checksums are recorded in [`deps.lock.json`](deps.lock.json).
 - **License & Notice File Locations**:
   - **Release package**: `licenses/bifrost/LICENSE.txt` and `licenses/bifrost/NOTICE.txt`
   - **Source repository**: [`Lib/Bifrost/LICENSE`](Lib/Bifrost/LICENSE) and [`Lib/Bifrost/NOTICE`](Lib/Bifrost/NOTICE)

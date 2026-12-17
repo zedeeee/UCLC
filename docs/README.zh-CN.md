@@ -117,7 +117,9 @@
 ### 1. 环境准备
 
 - **操作系统**：Windows 11
-- **解释器**：[AutoHotkey v2](https://www.autohotkey.com/download/)
+- **运行环境**：
+  - **便携编译版（`-exe.zip`）**：独立运行，无需安装 AutoHotkey。
+  - **脚本版（`-ahk.zip`）/ 从源码运行**：需要安装 [AutoHotkey v2](https://www.autohotkey.com/download/)。
 
 ### 2. CATIA 基础配置 (POWER-INPUT 输入框)
 
@@ -131,9 +133,12 @@
 - **图形化设置（推荐）**：启动 UCLC 后，右键任务栏托盘图标选择 `设置...` 即可完成全部配置。
 - **旧版配置迁移与兼容**：首次启动前，将旧版 `config.ini` 及 `./user-config/` 目录下的 `.ini` 文本配置文件直接复制到 3.0 版本对应目录下即可自动无缝迁移。3.0 版本仍保持对旧版配置文件的兼容支持，但**计划于 2027 年正式废弃**，建议优先使用图形化设置中心进行配置管理。
 
-### 4. 本地开发与依赖准备
+### 4. 下载与依赖准备
 
-- **终端用户**：推荐直接下载 [GitHub Releases](https://github.com/zedeeee/UCLC/releases) 中预组装的 `.zip` 发行包，包内已包含 `Bifrost64.dll` 与对应许可声明文件。
+- **终端用户（从 [GitHub Releases](https://github.com/zedeeee/UCLC/releases) 下载预组装发行包）**：
+  - **便携编译版（`UCLC-<version>-win-x64-exe.zip`，推荐）**：包含 `UCLC.exe`、`Bifrost64.dll`、预设命令库、图标及许可声明，解压后直接运行 `UCLC.exe`，无需安装 AutoHotkey v2。
+    - *安全提示与完整性校验*：`UCLC.exe` 未购买商业代码签名证书，首次运行可能触发 Windows SmartScreen 拦截（点击「更多信息」→「仍要运行」即可）。两个发行包均附带 `SHA256SUMS.txt` 与 GitHub SLSA Build Provenance Attestation，可通过 `gh attestation verify <zip> --repo zedeeee/UCLC` 校验官方线上构建真伪。
+  - **脚本版（`UCLC-<version>-win-x64-ahk.zip`）**：包含 `UCLC.ahk` 源码、`Bifrost64.dll`、预设命令库、图标及许可声明；需安装 [AutoHotkey v2](https://www.autohotkey.com/download/)，适合希望查看或二次定制脚本的用户。
 - **从源码运行**：Git 源码库中**不包含** `Bifrost64.dll` 二进制文件。
   - 若使用 `legacy`（Power-Input）或 `com_standard`（标准 COM）模式，克隆后即可直接运行，无需额外二进制依赖。
   - 若需启用 `Bifrost` 多实例模式，克隆后请在仓库根目录的 PowerShell 中执行以下命令，自动拉取并完成 `Lib/Bifrost/Bifrost64.dll` 的双重 SHA-256 校验：

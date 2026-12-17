@@ -117,7 +117,9 @@ In **Settings → Integration → CATIA Communication Interface**, switch betwee
 ### 1. Requirements
 
 - **OS**: Windows 11
-- **Runtime**: [AutoHotkey v2](https://www.autohotkey.com/download/)
+- **Runtime**:
+  - **Portable compiled package (`-exe.zip`)**: standalone — no AutoHotkey installation required.
+  - **Script package (`-ahk.zip`) / Running from source**: [AutoHotkey v2](https://www.autohotkey.com/download/).
 
 ### 2. CATIA Configuration (Power-Input)
 
@@ -131,9 +133,12 @@ For UCLC's command input to work, configure CATIA as follows:
 - **Graphical settings (recommended)**: launch UCLC, then right-click the tray icon and choose `Settings...`.
 - **Legacy migration**: copy your old `config.ini` and `.ini` files from `./user-config/` into the corresponding v3.0 directories before first launch — they are migrated automatically. Legacy config files remain supported in 3.0 but are **planned for deprecation in 2027**; the Settings Center is the recommended way forward.
 
-### 4. Local Development / Dependency Setup
+### 4. Download & Dependency Setup
 
-- **End users**: download the pre-assembled `.zip` archive from [GitHub Releases](https://github.com/zedeeee/UCLC/releases), which already includes `Bifrost64.dll` and its license notices.
+- **End users (pre-assembled packages from [GitHub Releases](https://github.com/zedeeee/UCLC/releases))**:
+  - **Portable compiled package (`UCLC-<version>-win-x64-exe.zip`, recommended)**: includes `UCLC.exe`, `Bifrost64.dll`, preset command libraries, icons, and license notices — extract and run `UCLC.exe` directly with no AutoHotkey v2 installation required.
+    - *Security & verification*: `UCLC.exe` is unsigned and may trigger Windows SmartScreen on first launch (click **More info** → **Run anyway**). Both release archives ship with `SHA256SUMS.txt` and GitHub SLSA Build Provenance Attestation (`gh attestation verify <zip> --repo zedeeee/UCLC`).
+  - **Script package (`UCLC-<version>-win-x64-ahk.zip`)**: includes `UCLC.ahk` source, `Bifrost64.dll`, preset command libraries, icons, and license notices; requires [AutoHotkey v2](https://www.autohotkey.com/download/) and suits users who want to inspect or customize scripts.
 - **Running from source**: this repository does **not** track the `Bifrost64.dll` binary.
   - `legacy` (Power-Input) and `com_standard` modes work out of the box with no extra binary dependencies.
   - To enable the `Bifrost` multi-instance mode after cloning, run the dependency script in PowerShell from the repository root to download and dual SHA-256 verify `Lib/Bifrost/Bifrost64.dll`:

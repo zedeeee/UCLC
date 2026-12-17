@@ -1,0 +1,201 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional dry-run version label (defaults to ci-<run>-<sha>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  package-and-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run modal audit
+        run: python scripts/check_modal_audit.py
+
+      - name: Fetch and verify third-party dependencies
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pwsh -NoProfile -File scripts/fetch-deps.ps1 -Arch win-x64 -ExportLicenses -VerifyAttestation
+
+      - name: Assemble release package and checksums
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME
+          } else {
+            $inputVer = if ($null -ne $env:INPUT_VERSION) { $env:INPUT_VERSION.Trim() } else { '' }
+            if ($inputVer.Length -gt 0) {
+              if ($inputVer -notmatch '^[A-Za-z0-9._-]+$' -or $inputVer.Contains('..')) {
+                throw "Invalid version input '$inputVer': only [A-Za-z0-9._-] without '..' is allowed."
+              }
+              $version = $inputVer
+            } else {
+              $version = "ci-$($env:GITHUB_RUN_NUMBER)-$($env:GITHUB_SHA.Substring(0, 7))"
+            }
+          }
+
+          if ($version -notmatch '^[A-Za-z0-9._+-]+$' -or $version.Contains('..')) {
+            throw "Invalid resolved version label '$version'."
+          }
+
+          $distDir = 'dist'
+          if (Test-Path -LiteralPath $distDir) {
+            Remove-Item -LiteralPath $distDir -Recurse -Force
+          }
+
+          $pkgName = "UCLC-$version-win-x64"
+          $stage = Join-Path $distDir $pkgName
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          $copyItems = @(
+            'UCLC.ahk',
+            'Lib',
+            'data',
+            'icon',
+            'LICENSE',
+            'THIRD_PARTY_NOTICES.md',
+            'licenses'
+          )
+          foreach ($item in $copyItems) {
+            if (-not (Test-Path -LiteralPath $item)) {
+              throw "Required release source item missing: '$item'."
+            }
+            Copy-Item -LiteralPath $item -Destination $stage -Recurse -Force
+          }
+
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $versionAhkPath = Join-Path (Get-Location).Path (Join-Path $stage 'Lib/Version.ahk')
+          [System.IO.File]::WriteAllText($versionAhkPath, "global UCLC_VERSION := `"$version`"`n", $utf8NoBom)
+
+          $requiredFiles = @(
+            'UCLC.ahk',
+            'Lib/Bifrost/Bifrost64.dll',
+            'Lib/Bifrost/Bifrost.ahk',
+            'LICENSE',
+            'THIRD_PARTY_NOTICES.md',
+            'licenses/bifrost/LICENSE.txt',
+            'licenses/bifrost/NOTICE.txt'
+          )
+          foreach ($req in $requiredFiles) {
+            $reqPath = Join-Path $stage $req
+            if (-not (Test-Path -LiteralPath $reqPath -PathType Leaf)) {
+              throw "Staging assertion failed: required file missing '$req'."
+            }
+          }
+
+          $forbiddenEntries = @(
+            '.git',
+            'user-config',
+            'docs',
+            'scripts',
+            'test',
+            'scratch',
+            'deps.lock.json'
+          )
+          foreach ($forb in $forbiddenEntries) {
+            $forbPath = Join-Path $stage $forb
+            if (Test-Path -LiteralPath $forbPath) {
+              throw "Staging assertion failed: forbidden entry present '$forb'."
+            }
+          }
+
+          $zipName = "$pkgName.zip"
+          $zipPath = "dist/$zipName"
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path (Get-Location).Path (Join-Path $distDir 'SHA256SUMS.txt')
+          [System.IO.File]::WriteAllText($sumsPath, "$hash  $zipName`n", $utf8NoBom)
+
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "VERSION=$version"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ZIP_NAME=$zipName"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "ZIP_PATH=$zipPath"
+
+          Write-Host "[OK] Packaged $zipPath (SHA-256: $hash)"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ env.ZIP_PATH }}
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UCLC-${{ env.VERSION }}-win-x64
+          path: |
+            ${{ env.ZIP_PATH }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          $tag = $env:VERSION
+          $zipPath = $env:ZIP_PATH
+          $sumsPath = 'dist/SHA256SUMS.txt'
+
+          $exists = $false
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            $exists = $true
+          }
+          $ErrorActionPreference = $prevEap
+
+          if ($exists) {
+            Write-Host "[INFO] Release '$tag' already exists; uploading assets with --clobber..."
+            & gh release upload $tag $zipPath $sumsPath --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release upload failed with exit code $LASTEXITCODE."
+            }
+          } else {
+            $argsList = @(
+              'release', 'create', $tag,
+              $zipPath, $sumsPath,
+              '--title', "UCLC $tag",
+              '--generate-notes'
+            )
+            if ($tag.Contains('-')) {
+              $argsList += '--prerelease'
+            }
+            & gh @argsList
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release create failed with exit code $LASTEXITCODE."
+            }
+          }

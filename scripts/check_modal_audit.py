@@ -255,6 +255,10 @@ def audit_file(path: pathlib.Path) -> list[Violation]:
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+
     all_violations: list[Violation] = []
     files = iter_ahk_files()
     for f in files:

@@ -44,6 +44,7 @@
 - [Feedback & Contributing](#feedback--contributing)
 - [Acknowledgements](#acknowledgements)
 - [License](#license)
+- [Third-Party Dependencies & Licensing](#third-party-dependencies--licensing)
 
 ---
 
@@ -130,6 +131,17 @@ For UCLC's command input to work, configure CATIA as follows:
 - **Graphical settings (recommended)**: launch UCLC, then right-click the tray icon and choose `Settings...`.
 - **Legacy migration**: copy your old `config.ini` and `.ini` files from `./user-config/` into the corresponding v3.0 directories before first launch — they are migrated automatically. Legacy config files remain supported in 3.0 but are **planned for deprecation in 2027**; the Settings Center is the recommended way forward.
 
+### 4. Local Development / Dependency Setup
+
+- **End users**: download the pre-assembled `.zip` archive from [GitHub Releases](https://github.com/zedeeee/UCLC/releases), which already includes `Bifrost64.dll` and its license notices.
+- **Running from source**: this repository does **not** track the `Bifrost64.dll` binary.
+  - `legacy` (Power-Input) and `com_standard` modes work out of the box with no extra binary dependencies.
+  - To enable the `Bifrost` multi-instance mode after cloning, run the dependency script in PowerShell from the repository root to download and dual SHA-256 verify `Lib/Bifrost/Bifrost64.dll`:
+
+```powershell
+.\scripts\fetch-deps.ps1
+```
+
 ---
 
 ## Compatibility
@@ -142,13 +154,15 @@ For UCLC's command input to work, configure CATIA as follows:
 ## Project Structure
 
 ```text
-UCLC.ahk              # Main entry point (AutoHotkey v2)
-Lib/                  # Core modules (core logic, UI, CATIA connector, updater, ...)
-data/                 # Built-in command libraries & workbench mappings
-user-config/          # User aliases & hotkeys (git submodule)
-scripts/              # Build / maintenance helper scripts
-docs/                 # Additional documentation (incl. Chinese README)
-pic/                  # Screenshots used in documentation
+UCLC.ahk                # Main entry point (AutoHotkey v2)
+Lib/                    # Core modules (core logic, UI, CATIA connector, updater, ...)
+data/                   # Built-in command libraries & workbench mappings
+user-config/            # User aliases & hotkeys (git submodule)
+scripts/                # Build / maintenance helper scripts
+docs/                   # Additional documentation (incl. Chinese README)
+pic/                    # Screenshots used in documentation
+deps.lock.json          # Pinned third-party dependency versions & SHA-256 checksums
+THIRD_PARTY_NOTICES.md  # Third-party dependency notices & license attribution
 ```
 
 ---
@@ -163,10 +177,18 @@ Found a bug or have an idea? Open an [issue](https://github.com/zedeeee/UCLC/iss
 
 - [mudssky](https://github.com/mudssky/myAHKScripts) — AutoIME reference
 - 【&杰√ — structure-tree auto-sorting logic
-- [Bifrost](https://github.com/zedeeee/Bifrost) — multi-instance STA COM cross-apartment bridge (Apache-2.0)
+- [Bifrost](https://github.com/zedeeee/Bifrost) by zedeeee — multi-instance STA COM cross-apartment bridge (Apache-2.0)
 
 ---
 
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+---
+
+## Third-Party Dependencies & Licensing
+
+UCLC's own source code is licensed under the [MIT License](LICENSE). Pre-assembled Release packages also bundle the unmodified `Bifrost64.dll` binary (and `Lib/Bifrost/Bifrost.ahk` binding) from **[Bifrost](https://github.com/zedeeee/Bifrost) by zedeeee**, licensed under the **Apache License, Version 2.0 (`Apache-2.0`)**.
+
+See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full attribution and checksum details, as well as `licenses/bifrost/` inside the Release package (or [`Lib/Bifrost/LICENSE`](Lib/Bifrost/LICENSE) and [`Lib/Bifrost/NOTICE`](Lib/Bifrost/NOTICE) in this repository).

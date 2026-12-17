@@ -44,6 +44,7 @@
 - [联系与反馈](#联系与反馈)
 - [致谢](#致谢)
 - [许可证](#许可证)
+- [第三方依赖与许可证](#第三方依赖与许可证)
 
 ---
 
@@ -130,6 +131,17 @@
 - **图形化设置（推荐）**：启动 UCLC 后，右键任务栏托盘图标选择 `设置...` 即可完成全部配置。
 - **旧版配置迁移与兼容**：首次启动前，将旧版 `config.ini` 及 `./user-config/` 目录下的 `.ini` 文本配置文件直接复制到 3.0 版本对应目录下即可自动无缝迁移。3.0 版本仍保持对旧版配置文件的兼容支持，但**计划于 2027 年正式废弃**，建议优先使用图形化设置中心进行配置管理。
 
+### 4. 本地开发与依赖准备
+
+- **终端用户**：推荐直接下载 [GitHub Releases](https://github.com/zedeeee/UCLC/releases) 中预组装的 `.zip` 发行包，包内已包含 `Bifrost64.dll` 与对应许可声明文件。
+- **从源码运行**：Git 源码库中**不包含** `Bifrost64.dll` 二进制文件。
+  - 若使用 `legacy`（Power-Input）或 `com_standard`（标准 COM）模式，克隆后即可直接运行，无需额外二进制依赖。
+  - 若需启用 `Bifrost` 多实例模式，克隆后请在仓库根目录的 PowerShell 中执行以下命令，自动拉取并完成 `Lib/Bifrost/Bifrost64.dll` 的双重 SHA-256 校验：
+
+```powershell
+.\scripts\fetch-deps.ps1
+```
+
 ---
 
 ## 兼容性
@@ -142,13 +154,15 @@
 ## 项目结构
 
 ```text
-UCLC.ahk              # 主入口（AutoHotkey v2）
-Lib/                  # 核心模块（核心逻辑、UI、CATIA 连接器、更新器等）
-data/                 # 内置命令库与工作台映射
-user-config/          # 用户别名与快捷键配置（git 子模块）
-scripts/              # 构建与维护辅助脚本
-docs/                 # 其他文档（含中文 README）
-pic/                  # 文档所用截图
+UCLC.ahk                # 主入口（AutoHotkey v2）
+Lib/                    # 核心模块（核心逻辑、UI、CATIA 连接器、更新器等）
+data/                   # 内置命令库与工作台映射
+user-config/            # 用户别名与快捷键配置（git 子模块）
+scripts/                # 构建与维护辅助脚本
+docs/                   # 其他文档（含中文 README）
+pic/                    # 文档所用截图
+deps.lock.json          # 第三方依赖版本锁与 SHA-256 校验清单
+THIRD_PARTY_NOTICES.md  # 第三方组件声明与开源许可归属
 ```
 
 ---
@@ -163,10 +177,18 @@ pic/                  # 文档所用截图
 
 - [mudssky](https://github.com/mudssky/myAHKScripts)（AutoIME 参考）
 - 【&杰√（结构树自动排序逻辑）
-- [Bifrost](https://github.com/zedeeee/Bifrost)（多实例 STA COM 跨套间桥接，Apache-2.0）
+- [Bifrost](https://github.com/zedeeee/Bifrost) by zedeeee（多实例 STA COM 跨套间桥接，Apache-2.0）
 
 ---
 
 ## 许可证
 
 本项目基于 [MIT License](../LICENSE) 开源。
+
+---
+
+## 第三方依赖与许可证
+
+UCLC 自身源码采用 [MIT License](../LICENSE) 开源；GitHub Release 发行包内附带的未修改 `Bifrost64.dll` 二进制文件（及 `Lib/Bifrost/Bifrost.ahk` 绑定文件）来自 **[Bifrost](https://github.com/zedeeee/Bifrost) by zedeeee**，采用 **Apache License, Version 2.0（`Apache-2.0`）** 许可。
+
+完整归属声明、版本锁定与 SHA-256 校验说明请参阅 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)，以及 Release 发行包内的 `licenses/bifrost/` 目录（或源码库中的 [`Lib/Bifrost/LICENSE`](../Lib/Bifrost/LICENSE) 与 [`Lib/Bifrost/NOTICE`](../Lib/Bifrost/NOTICE)）。

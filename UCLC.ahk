@@ -2,6 +2,12 @@
 #SingleInstance Force
 SetTitleMatchMode 2
 
+;@Ahk2Exe-SetName UCLC
+;@Ahk2Exe-SetDescription UCLC - Use CATIA Like AutoCAD
+;@Ahk2Exe-SetProductName UCLC
+;@Ahk2Exe-SetCopyright Copyright (c) zedeeee (MIT License)
+;@Ahk2Exe-SetOrigFilename UCLC.exe
+
 ; === UCLC 核心基础库 ===
 #Include Lib\UCLC_Trace.ahk
 #Include Lib\UCLC_System.ahk

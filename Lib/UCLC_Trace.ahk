@@ -37,21 +37,6 @@ class EventFlightRecorder {
             this.last_auto_dump_tick := now
         }
 
-        dir := A_ScriptDir "\scratch"
-        if !DirExist(dir)
-            DirCreate(dir)
-        file := dir "\stuck_trace.log"
-
-        ; 超过 2MB 自动轮转，杜绝历史日志无限膨胀引发主线程磁盘 I/O 卡顿
-        try {
-            if (FileExist(file) && FileGetSize(file) >= this.max_log_bytes) {
-                old_file := dir "\stuck_trace.old.log"
-                if FileExist(old_file)
-                    FileDelete(old_file)
-                FileMove(file, old_file, 1)
-            }
-        }
-
         out := "============================================================`n"
         out .= "=== STUCK TRACE DUMP: " . reason . " ===`n"
         out .= "Dump Timestamp: " . A_Now . "`n"
@@ -67,10 +52,47 @@ class EventFlightRecorder {
             out .= item . "`n"
         }
         out .= "======================= END DUMP =======================`n`n"
-        try {
-            FileAppend(out, file, "UTF-8")
-            if (!is_auto || (IsSet(AppSettings) && AppSettings.DEBUG_I))
-                Logger.tooltip("时序黑匣子已导出至 scratch\stuck_trace.log", 2000)
+
+        primary_dir := A_ScriptDir "\scratch"
+        candidate_dirs := [primary_dir]
+        fallback_base := ""
+        if (IsSet(AppSettings)) {
+            if (AppSettings.ConfigDir != "")
+                fallback_base := AppSettings.ConfigDir
+            else if (AppSettings.DefaultConfigDir != "")
+                fallback_base := AppSettings.DefaultConfigDir
+        }
+        if (fallback_base == "")
+            fallback_base := A_AppData "\UCLC"
+        fallback_dir := RTrim(fallback_base, "\/") . "\scratch"
+        if (StrLower(fallback_dir) != StrLower(primary_dir))
+            candidate_dirs.Push(fallback_dir)
+
+        for idx, dir in candidate_dirs {
+            try {
+                if !DirExist(dir)
+                    DirCreate(dir)
+                file := dir "\stuck_trace.log"
+
+                ; 超过 2MB 自动轮转，杜绝历史日志无限膨胀引发主线程磁盘 I/O 卡顿
+                try {
+                    if (FileExist(file) && FileGetSize(file) >= this.max_log_bytes) {
+                        old_file := dir "\stuck_trace.old.log"
+                        if FileExist(old_file)
+                            FileDelete(old_file)
+                        FileMove(file, old_file, 1)
+                    }
+                }
+
+                FileAppend(out, file, "UTF-8")
+                if (!is_auto || (IsSet(AppSettings) && AppSettings.DEBUG_I)) {
+                    tip_path := (idx == 1) ? "scratch\stuck_trace.log" : file
+                    Logger.tooltip("时序黑匣子已导出至 " . tip_path, 2000)
+                }
+                return
+            } catch {
+                continue
+            }
         }
     }
 }

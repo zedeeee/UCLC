@@ -35,6 +35,9 @@ jobs:
           python-version: '3.12'
 
       - name: Run modal audit
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
         run: python scripts/check_modal_audit.py
 
       - name: Fetch and verify third-party dependencies

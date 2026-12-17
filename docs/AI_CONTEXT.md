@@ -56,10 +56,8 @@ v2.4.1 (master)
 
 `v2.4.0` → `v2.4.1` → `v2.4.2-RC1` → `v2.4.2-RC2` → `v2.4.2-RC2-BUGFIX` → `v2.4.2-RC3.10081` → `v2.4.2-RC3.10081.hotfix1` → `v2.4.2-RC4`
 
-## 版本号自动化机制
+## 版本号解析与发布机制
 
-- **唯一版本源**：Git tag（通过 `git describe --tags --always`）
-- **自动注入**：`scripts/stamp_version.sh` 在每次 `git commit` 前通过 pre-commit hook 自动将版本号写入 `config.ini`
-- **hook 安装**：新 clone 后需运行 `bash scripts/install_hooks.sh` 安装 hook
-- **编码注意**：`config.ini` 为 UTF-16LE 编码，脚本通过 `iconv` 转码处理
-- **计划中**：`.agent/workflows/release.md` 发布 workflow（待 `.agent` 独立为 submodule 后提交）
+- **单一真源与解析入口**：版本号解析收口于 `Lib/UCLC_Core.ahk`（`AppSettings.Version`、`AppSettings.IsDev`），通过 `static _BUILD_VERSION := "" ; @CI_INJECT_VERSION` 作为唯一 CI 注入锚点；不再使用 `Lib/Version.ahk`、`scripts/stamp_version.sh` 或 `scripts/install_hooks.sh`。
+- **开发态（零钩子 / 零子进程）**：当 `_BUILD_VERSION` 为空时，通过纯文件 I/O 读取 `.git` 元数据生成 `dev/<branch>@<sha7>`（`AppSettings.IsDev == true`），不依赖 Git Hook，也不拉起 `git.exe`。
+- **发布态（Tag 驱动）**：通过推送 `v*` tag 触发 `.github/workflows/release.yml` 自动向 `dist/` staging 副本注入版本并打包发布（完整 CI/CD 与发版 SOP 见根目录 `AGENTS.md`）。

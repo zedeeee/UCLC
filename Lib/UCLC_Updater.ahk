@@ -8,6 +8,8 @@ class UCLCUpdater {
     static CheckForUpdate(isManual := false, parentGui := "") {
         if (this.isChecking)
             return
+        if (!isManual && AppSettings.IsDev)
+            return
         if (!AppSettings.Updater_Enabled && !isManual)
             return
 
@@ -48,7 +50,7 @@ class UCLCUpdater {
             }
             
             req.open("GET", url, true) 
-            req.setRequestHeader("User-Agent", "UCLC-Updater/" . UCLC_VERSION)
+            req.setRequestHeader("User-Agent", "UCLC-Updater/" . AppSettings.Version)
             req.setRequestHeader("Cache-Control", "no-cache")
             req.onreadystatechange := ObjBindMethod(this, "OnResponse", req, isManual, parentGui)
             req.send()
@@ -103,7 +105,7 @@ class UCLCUpdater {
                 if (!isManual && latestVersion == AppSettings.Updater_SkippedVersion) 
                     return
 
-                if (this.CompareVersion(latestVersion, UCLC_VERSION) > 0) {
+                if ((isManual && AppSettings.IsDev) || this.CompareVersion(latestVersion, AppSettings.Version) > 0) {
                     StateManager.Set("AvailableUpdateVersion", latestVersion)
                     StateManager.Set("LatestReleaseNotes", releaseNotes)
                     StateManager.Set("LatestDownloadUrl", downloadUrl)
@@ -125,7 +127,7 @@ class UCLCUpdater {
                         try TrayTip("✨ 发现新版本 " latestVersion ver_tag, "【UCLC】更新提醒", "Iconi")
                     } else {
                         if IsSet(ShowUpdateGUI)
-                            try ShowUpdateGUI(latestVersion, UCLC_VERSION, releaseNotes, downloadUrl, parentGui)
+                            try ShowUpdateGUI(latestVersion, AppSettings.Version, releaseNotes, downloadUrl, parentGui)
                     }
                 } else {
                     StateManager.Set("AvailableUpdateVersion", "")
@@ -154,38 +156,95 @@ class UCLCUpdater {
     }
 
     static CompareVersion(v1, v2) {
-        ; 将 v1 (remote) 和 v2 (local) 的前缀 v 剔除
-        v1 := RegExReplace(v1, "^v", "")
-        v2 := RegExReplace(v2, "^v", "")
-        
-        ; 匹配主、次、修订号，并可选提取 -[数字]-g[hash] 形式的 commit count
-        RegExMatch(v1, "^(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[a-f0-9]+)?", &m1)
-        RegExMatch(v2, "^(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[a-f0-9]+)?", &m2)
-        
-        if (!m1 || !m2) {
-            ; 格式不符合则直接比对字符串
-            return StrCompare(v1, v2, true)
+        static semverRe := "^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
+
+        s1 := ""
+        s2 := ""
+        try s1 := Trim(String(v1), " `t`r`n")
+        try s2 := Trim(String(v2), " `t`r`n")
+
+        ok1 := RegExMatch(s1, semverRe, &m1)
+        ok2 := RegExMatch(s2, semverRe, &m2)
+
+        if (!ok1 && !ok2)
+            return 0
+        if (ok1 && !ok2)
+            return 1
+        if (!ok1 && ok2)
+            return -1
+
+        ; 1. 比较 Major / Minor / Patch
+        loop 3 {
+            cmp := this._CompareNumericStrings(m1[A_Index], m2[A_Index])
+            if (cmp != 0)
+                return cmp
         }
 
-        ; 1. 比较主、次、修订号
-        loop 3 {
-            val1 := Integer(m1[A_Index])
-            val2 := Integer(m2[A_Index])
-            if (val1 > val2)
-                return 1
-            if (val1 < val2)
-                return -1
-        }
-        
-        ; 2. 比较 commit_count (m[4])
-        count1 := m1[4] == "" ? 0 : Integer(m1[4])
-        count2 := m2[4] == "" ? 0 : Integer(m2[4])
-        
-        if (count1 > count2)
+        ; 2. 比较 Prerelease（忽略 +build 元数据）
+        pre1 := (m1.Count >= 4) ? m1[4] : ""
+        pre2 := (m2.Count >= 4) ? m2[4] : ""
+
+        if (pre1 == "" && pre2 == "")
+            return 0
+        if (pre1 == "" && pre2 != "")
             return 1
-        if (count1 < count2)
+        if (pre1 != "" && pre2 == "")
             return -1
-            
-        return 0
+
+        arr1 := StrSplit(pre1, ".")
+        arr2 := StrSplit(pre2, ".")
+        minLen := Min(arr1.Length, arr2.Length)
+
+        loop minLen {
+            id1 := arr1[A_Index]
+            id2 := arr2[A_Index]
+            if (id1 == id2)
+                continue
+
+            isNum1 := RegExMatch(id1, "^\d+$")
+            isNum2 := RegExMatch(id2, "^\d+$")
+
+            if (isNum1 && isNum2) {
+                cmp := this._CompareNumericStrings(id1, id2)
+                if (cmp != 0)
+                    return cmp
+            } else if (isNum1 && !isNum2) {
+                return -1
+            } else if (!isNum1 && isNum2) {
+                return 1
+            } else {
+                ; 兼容无点号连接的 <alpha-prefix><digits>（例如 rc10 > rc2）
+                if (RegExMatch(id1, "^([A-Za-z-]+)(\d+)$", &p1)
+                    && RegExMatch(id2, "^([A-Za-z-]+)(\d+)$", &p2)
+                    && p1[1] == p2[1]) {
+                    cmp := this._CompareNumericStrings(p1[2], p2[2])
+                    if (cmp != 0)
+                        return cmp
+                } else {
+                    cmp := StrCompare(id1, id2, 1)
+                    if (cmp != 0)
+                        return cmp > 0 ? 1 : -1
+                }
+            }
+        }
+
+        return arr1.Length > arr2.Length ? 1 : (arr1.Length < arr2.Length ? -1 : 0)
+    }
+
+    static _CompareNumericStrings(a, b) {
+        try {
+            ia := Integer(a)
+            ib := Integer(b)
+            return ia > ib ? 1 : (ia < ib ? -1 : 0)
+        } catch {
+            na := LTrim(a, "0")
+            nb := LTrim(b, "0")
+            la := StrLen(na)
+            lb := StrLen(nb)
+            if (la != lb)
+                return la > lb ? 1 : -1
+            cmp := StrCompare(na, nb, 1)
+            return cmp > 0 ? 1 : (cmp < 0 ? -1 : 0)
+        }
     }
 }

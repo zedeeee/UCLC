@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - 'v3-dev'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -97,11 +99,20 @@ jobs:
           }
 
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          $versionAhkPath = Join-Path (Get-Location).Path (Join-Path $stage 'Lib/Version.ahk')
-          [System.IO.File]::WriteAllText($versionAhkPath, "global UCLC_VERSION := `"$version`"`n", $utf8NoBom)
+          $coreAhkPath = Join-Path (Get-Location).Path (Join-Path $stage 'Lib/UCLC_Core.ahk')
+          $coreContent = [System.IO.File]::ReadAllText($coreAhkPath, [System.Text.Encoding]::UTF8)
+          $anchorPattern = '(?m)^([ \t]*static _BUILD_VERSION := )"[^"]*"( ; @CI_INJECT_VERSION\r?)$'
+          $anchorMatches = [regex]::Matches($coreContent, $anchorPattern)
+          if ($anchorMatches.Count -ne 1) {
+            throw "Version injection failed: expected exactly 1 @CI_INJECT_VERSION anchor in Lib/UCLC_Core.ahk, found $($anchorMatches.Count)."
+          }
+          $safeVersion = $version.Replace('$', '$$')
+          $injected = [regex]::Replace($coreContent, $anchorPattern, "`${1}`"$safeVersion`"`${2}", 1)
+          [System.IO.File]::WriteAllText($coreAhkPath, $injected, $utf8NoBom)
 
           $requiredFiles = @(
             'UCLC.ahk',
+            'Lib/UCLC_Core.ahk',
             'Lib/Bifrost/Bifrost64.dll',
             'Lib/Bifrost/Bifrost.ahk',
             'LICENSE',
@@ -123,7 +134,8 @@ jobs:
             'scripts',
             'test',
             'scratch',
-            'deps.lock.json'
+            'deps.lock.json',
+            'Lib/Version.ahk'
           )
           foreach ($forb in $forbiddenEntries) {
             $forbPath = Join-Path $stage $forb
@@ -171,6 +183,8 @@ jobs:
           $tag = $env:VERSION
           $zipPath = $env:ZIP_PATH
           $sumsPath = 'dist/SHA256SUMS.txt'
+          $notesFile = "docs/releases/$tag.md"
+          $hasNotesFile = Test-Path -LiteralPath $notesFile -PathType Leaf
 
           $exists = $false
           $prevEap = $ErrorActionPreference
@@ -187,13 +201,26 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "gh release upload failed with exit code $LASTEXITCODE."
             }
+            if ($hasNotesFile) {
+              Write-Host "[INFO] Updating release notes from '$notesFile'..."
+              & gh release edit $tag --notes-file $notesFile
+              if ($LASTEXITCODE -ne 0) {
+                throw "gh release edit failed with exit code $LASTEXITCODE."
+              }
+            }
           } else {
             $argsList = @(
               'release', 'create', $tag,
               $zipPath, $sumsPath,
-              '--title', "UCLC $tag",
-              '--generate-notes'
+              '--title', "UCLC $tag"
             )
+            if ($hasNotesFile) {
+              Write-Host "[INFO] Using curated release notes from '$notesFile'."
+              $argsList += @('--notes-file', $notesFile)
+            } else {
+              Write-Host "[INFO] No '$notesFile' found; falling back to --generate-notes."
+              $argsList += '--generate-notes'
+            }
             if ($tag.Contains('-')) {
               $argsList += '--prerelease'
             }

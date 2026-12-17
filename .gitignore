@@ -10,3 +10,9 @@
 __pycache__/
 *.py[cod]
 /scratch/
+
+# Decoupled third-party binaries & local CI/packaging artifacts
+/Lib/Bifrost/Bifrost64.dll
+/.deps-cache/
+/dist/
+/licenses/

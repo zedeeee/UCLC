@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "dependencies": [
+    {
+      "name": "bifrost",
+      "repo": "zedeeee/Bifrost",
+      "license": "Apache-2.0",
+      "version": "v0.2.0",
+      "attestation": {
+        "enabled": false,
+        "target": "zip"
+      },
+      "artifacts": {
+        "win-x64": {
+          "zip_url": "https://github.com/zedeeee/Bifrost/releases/download/v0.2.0/Bifrost-0.2.0-win64.zip",
+          "zip_sha256": "344465f4e1d3e3c537a6a08b17b44cac634eaadcc62dde6ab829e906a24f176b",
+          "extract": [
+            {
+              "archive_path": "Bifrost-0.2.0-win64/Bifrost64.dll",
+              "target_path": "Lib/Bifrost/Bifrost64.dll",
+              "sha256": "a98004b82963e1921b6f97861ad6e67d0a5307b40ca0764a9b576415ad415b69"
+            }
+          ]
+        }
+      },
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "source_type": "archive",
+          "archive_path": "Bifrost-0.2.0-win64/LICENSE",
+          "raw_url": "https://raw.githubusercontent.com/zedeeee/Bifrost/v0.2.0/LICENSE",
+          "sha256": "c522300e28e83d7bfe7dbc9ea2a03318cc66af6c22f84a5685d7106fc15cb48a",
+          "target_path": "licenses/bifrost/LICENSE.txt"
+        },
+        {
+          "name": "NOTICE",
+          "source_type": "archive",
+          "archive_path": "Bifrost-0.2.0-win64/NOTICE",
+          "raw_url": "https://raw.githubusercontent.com/zedeeee/Bifrost/v0.2.0/NOTICE",
+          "sha256": "3be25a4b863aa521ff68bd444459e00cb01e9ca224be45f28952ee9e37902cf9",
+          "target_path": "licenses/bifrost/NOTICE.txt"
+        }
+      ]
+    }
+  ]
+}

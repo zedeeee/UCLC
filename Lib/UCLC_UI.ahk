@@ -49,23 +49,92 @@ NoAction_cb(*) {
 
 run_spy_cb(*)
 {
-    SplitPath A_AhkPath, , &ahk_dir
-    spy_paths := [
-        ahk_dir "\..\UX\WindowSpy.ahk",
-        ahk_dir "\..\WindowSpy.ahk",
-        ahk_dir "\WindowSpy.ahk"
-    ]
+    install_roots := []
+    seen_roots := Map()
+    add_root(raw_path) {
+        p := RTrim(Trim(String(raw_path)), "\/")
+        if (p == "")
+            return
+        key := StrLower(p)
+        if !seen_roots.Has(key) {
+            seen_roots[key] := true
+            install_roots.Push(p)
+        }
+    }
 
-    try spy_paths.Push(RegRead("HKEY_LOCAL_MACHINE\SOFTWARE\AutoHotkey", "InstallDir") "\UX\WindowSpy.ahk")
-    try spy_paths.Push(RegRead("HKEY_CURRENT_USER\SOFTWARE\AutoHotkey", "InstallDir") "\UX\WindowSpy.ahk")
+    try add_root(RegRead("HKEY_LOCAL_MACHINE\SOFTWARE\AutoHotkey", "InstallDir"))
+    try add_root(RegRead("HKEY_CURRENT_USER\SOFTWARE\AutoHotkey", "InstallDir"))
+    if (A_ProgramFiles != "")
+        add_root(A_ProgramFiles "\AutoHotkey")
+    local_app_data := EnvGet("LOCALAPPDATA")
+    if (local_app_data != "")
+        add_root(local_app_data "\Programs\AutoHotkey")
 
+    spy_paths := []
+    if (!A_IsCompiled && A_AhkPath != "") {
+        SplitPath A_AhkPath, , &ahk_dir
+        if (ahk_dir != "") {
+            spy_paths.Push(ahk_dir "\..\UX\WindowSpy.ahk")
+            spy_paths.Push(ahk_dir "\..\WindowSpy.ahk")
+            spy_paths.Push(ahk_dir "\WindowSpy.ahk")
+        }
+    }
+    for root in install_roots {
+        spy_paths.Push(root "\UX\WindowSpy.ahk")
+        spy_paths.Push(root "\WindowSpy.ahk")
+        spy_paths.Push(root "\v2\WindowSpy.ahk")
+    }
+
+    spy_path := ""
     for path in spy_paths {
         if FileExist(path) {
-            Run('"' path '"')
+            spy_path := path
+            break
+        }
+    }
+
+    ahk_exe := ""
+    if (!A_IsCompiled && A_AhkPath != "" && FileExist(A_AhkPath)) {
+        ahk_exe := A_AhkPath
+    } else {
+        exe_candidates := []
+        for root in install_roots {
+            exe_candidates.Push(root "\v2\AutoHotkey64.exe")
+            exe_candidates.Push(root "\v2\AutoHotkey.exe")
+            exe_candidates.Push(root "\AutoHotkey64.exe")
+            exe_candidates.Push(root "\AutoHotkey.exe")
+            exe_candidates.Push(root "\v2\AutoHotkey32.exe")
+        }
+        for exe_path in exe_candidates {
+            if FileExist(exe_path) {
+                ahk_exe := exe_path
+                break
+            }
+        }
+    }
+
+    if (spy_path != "" && (!A_IsCompiled || ahk_exe != "")) {
+        try {
+            if (ahk_exe != "")
+                Run('"' ahk_exe '" "' spy_path '"')
+            else
+                Run('"' spy_path '"')
+            return
+        } catch Error as e {
+            MsgBox("启动 WindowSpy 失败：" . e.Message, "UCLC", 0x10)
             return
         }
     }
-    MsgBox("无法找到 WindowSpy.ahk，请确认 AutoHotkey 是否完整安装。", "UCLC", 0x10)
+
+    if (A_IsCompiled) {
+        MsgBox(
+            "当前为独立编译版 UCLC.exe，未检测到本机安装 AutoHotkey v2，无法启动内置 WindowSpy。`n"
+            "如需使用 WindowSpy，请安装 AutoHotkey v2。",
+            "UCLC", 0x40
+        )
+    } else {
+        MsgBox("无法找到 WindowSpy.ahk，请确认 AutoHotkey 是否完整安装。", "UCLC", 0x10)
+    }
 }
 
 about_cb(*) => ShowAboutGUI()

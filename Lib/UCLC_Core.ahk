@@ -1,7 +1,6 @@
 #Requires AutoHotkey v2.0
 
 #Include "JSON.ahk"
-#Include "Version.ahk"
 #Include "UCLC_System.ahk"
 
 ;-==== [ 状态管理模块: StateManager (.state) ] ====-
@@ -74,7 +73,178 @@ class AppSettings {
     static current_workbench := ""
     static Everything_Enabled := 0
     static AutoIME_Enabled := 1
-    static Version := UCLC_VERSION
+    static _BUILD_VERSION := "" ; @CI_INJECT_VERSION
+    static Version := ""
+    static IsDev := true
+
+    static __New() {
+        this._InitVersionInfo()
+    }
+
+    static _InitVersionInfo() {
+        buildVer := Trim(String(this._BUILD_VERSION), " `t`r`n")
+        if (buildVer != "") {
+            this.Version := buildVer
+            this.IsDev := !RegExMatch(buildVer, "^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+            return
+        }
+        this.IsDev := true
+        this.Version := this._ResolveDevVersion()
+    }
+
+    static _ResolveGitPath(baseDir, rawPath) {
+        p := StrReplace(Trim(String(rawPath), " `t`r`n"), "/", "\")
+        if (p == "")
+            return ""
+
+        if (RegExMatch(p, "^(?:[A-Za-z]:\\|\\\\)")) {
+            full := p
+        } else if (SubStr(p, 1, 1) == "\") {
+            if (RegExMatch(baseDir, "^([A-Za-z]:)", &drv))
+                full := drv[1] . p
+            else
+                full := RTrim(baseDir, "\/") . p
+        } else {
+            full := RTrim(StrReplace(baseDir, "/", "\"), "\") . "\" . p
+        }
+
+        if (RegExMatch(full, "^([A-Za-z]:\\)(.*)$", &mRoot)) {
+            prefix := mRoot[1]
+            rest := mRoot[2]
+        } else if (RegExMatch(full, "^(\\\\[^\\]+\\[^\\]+\\?)(.*)$", &mUnc)) {
+            prefix := RTrim(mUnc[1], "\") . "\"
+            rest := mUnc[2]
+        } else {
+            return RTrim(full, "\")
+        }
+
+        parts := []
+        for seg in StrSplit(rest, "\") {
+            if (seg == "" || seg == ".")
+                continue
+            if (seg == "..") {
+                if (parts.Length > 0)
+                    parts.Pop()
+                continue
+            }
+            parts.Push(seg)
+        }
+
+        if (parts.Length == 0)
+            return prefix
+
+        joined := ""
+        for idx, seg in parts
+            joined .= (idx > 1 ? "\" : "") . seg
+        return prefix . joined
+    }
+
+    static _ResolveDevVersion(baseDir := "") {
+        try {
+            rootDir := (baseDir != "") ? baseDir : A_ScriptDir
+            rootDir := StrReplace(Trim(String(rootDir), " `t`r`n"), "/", "\")
+            if (rootDir == "")
+                return "dev-src"
+
+            gitMeta := this._ResolveGitPath(rootDir, ".git")
+            if (gitMeta == "" || !FileExist(gitMeta))
+                return "dev-src"
+
+            gitDir := ""
+            if (DirExist(gitMeta)) {
+                gitDir := gitMeta
+            } else {
+                metaText := StrReplace(StrReplace(FileRead(gitMeta, "UTF-8"), "`r`n", "`n"), "`r", "`n")
+                if (RegExMatch(metaText, "im)^gitdir:\s*([^\n]+)$", &mGitDir))
+                    gitDir := this._ResolveGitPath(rootDir, mGitDir[1])
+            }
+            if (gitDir == "" || !DirExist(gitDir))
+                return "dev-src"
+
+            commonDir := gitDir
+            commonDirFile := this._ResolveGitPath(gitDir, "commondir")
+            if (commonDirFile != "" && FileExist(commonDirFile) && !DirExist(commonDirFile)) {
+                commonRaw := Trim(StrReplace(StrReplace(FileRead(commonDirFile, "UTF-8"), "`r`n", "`n"), "`r", "`n"), " `t`n")
+                if (commonRaw != "") {
+                    resolvedCommon := this._ResolveGitPath(gitDir, commonRaw)
+                    if (resolvedCommon != "" && DirExist(resolvedCommon))
+                        commonDir := resolvedCommon
+                }
+            }
+
+            headPath := this._ResolveGitPath(gitDir, "HEAD")
+            if (headPath == "" || !FileExist(headPath) || DirExist(headPath))
+                return "dev-src"
+
+            headText := Trim(StrReplace(StrReplace(FileRead(headPath, "UTF-8"), "`r`n", "`n"), "`r", "`n"), " `t`n")
+            if (nlPos := InStr(headText, "`n"))
+                headText := Trim(SubStr(headText, 1, nlPos - 1), " `t")
+            if (headText == "")
+                return "dev-src"
+
+            branch := ""
+            sha := ""
+            if (RegExMatch(headText, "^ref:\s*(.+)$", &mHead)) {
+                refName := Trim(mHead[1], " `t`n")
+                if (refName == "")
+                    return "dev-src"
+                branch := RegExReplace(refName, "^refs/heads/", "")
+
+                refPath := this._ResolveGitPath(commonDir, StrReplace(refName, "/", "\"))
+                if (refPath != "" && FileExist(refPath) && !DirExist(refPath)) {
+                    refVal := Trim(StrReplace(StrReplace(FileRead(refPath, "UTF-8"), "`r`n", "`n"), "`r", "`n"), " `t`n")
+                    if (RegExMatch(refVal, "^([0-9a-fA-F]{7,40})$", &mSha))
+                        sha := mSha[1]
+                }
+
+                if (sha == "") {
+                    packedPath := this._ResolveGitPath(commonDir, "packed-refs")
+                    if (packedPath != "" && FileExist(packedPath) && !DirExist(packedPath)) {
+                        packedText := FileRead(packedPath, "UTF-8")
+                        loop parse, packedText, "`n", "`r" {
+                            line := Trim(A_LoopField, " `t")
+                            if (line == "")
+                                continue
+                            firstCh := SubStr(line, 1, 1)
+                            if (firstCh == "#" || firstCh == "^")
+                                continue
+                            if (RegExMatch(line, "^([0-9a-fA-F]{7,40})\s+(.+)$", &mPack)) {
+                                if (Trim(mPack[2], " `t") == refName) {
+                                    sha := mPack[1]
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (RegExMatch(headText, "^([0-9a-fA-F]{7,40})$", &mDetached)) {
+                sha := mDetached[1]
+            } else {
+                return "dev-src"
+            }
+
+            shortSha := (sha != "") ? StrLower(SubStr(sha, 1, 7)) : ""
+
+            if (branch != "") {
+                dispBranch := RegExReplace(Trim(branch, " `t`r`n"), "[\x00-\x1f\x7f\s]+", "-")
+                if (dispBranch != "") {
+                    if (StrLen(dispBranch) > 18 && InStr(dispBranch, "/")) {
+                        segs := StrSplit(dispBranch, "/")
+                        lastSeg := segs[segs.Length]
+                        if (lastSeg != "")
+                            dispBranch := lastSeg
+                    }
+                    if (StrLen(dispBranch) > 18)
+                        dispBranch := SubStr(dispBranch, 1, 18)
+                    return shortSha != "" ? ("dev/" . dispBranch . "@" . shortSha) : ("dev/" . dispBranch)
+                }
+            }
+
+            return shortSha != "" ? ("dev@" . shortSha) : "dev-src"
+        } catch {
+            return "dev-src"
+        }
+    }
     static Everything_Path := ""
     static Everything_Hotkey := ""
 

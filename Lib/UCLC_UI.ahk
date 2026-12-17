@@ -2892,7 +2892,7 @@ class SettingsController {
     OnViewUpdateClick(*) {
         avail_ver := StateManager.Get("AvailableUpdateVersion", "")
         if (avail_ver != "") {
-            ShowUpdateGUI(avail_ver, UCLC_VERSION, StateManager.Get("LatestReleaseNotes", "暂无更新说明。"), StateManager.Get("LatestDownloadUrl", ""), this.view)
+            ShowUpdateGUI(avail_ver, AppSettings.Version, StateManager.Get("LatestReleaseNotes", "暂无更新说明。"), StateManager.Get("LatestDownloadUrl", ""), this.view)
         } else {
             UCLCUpdater.CheckForUpdate(true, this.view)
         }

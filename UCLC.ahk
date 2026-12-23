@@ -1,6 +1,9 @@
 #Requires AutoHotKey v2.0
 #SingleInstance Force
 SetTitleMatchMode 2
+A_MaxHotkeysPerInterval := 1000
+A_MenuMaskKey := "vkE8"
+try ProcessSetPriority("High")
 
 ;@Ahk2Exe-SetName UCLC
 ;@Ahk2Exe-SetDescription UCLC - Use CATIA Like AutoCAD
@@ -11,6 +14,7 @@ SetTitleMatchMode 2
 ; === UCLC 核心基础库 ===
 #Include Lib\UCLC_Trace.ahk
 #Include Lib\UCLC_System.ahk
+#Include Lib\UCLC_WinWheel.ahk
 #Include Lib\CATIA_Connector.ahk
 #Include Lib\UCLC_Core.ahk
 #Include Lib\UCLC_UI.ahk
@@ -183,23 +187,11 @@ app.Run()
             }
         }
     }
-
-    LWin & WheelDown::
-    {
-        try {
-            if (A_TimeSincePriorHotkey > 200)
-                SendInput "{Blind}^#{Right}"
-        }
-    }
-
-    LWin & WheelUp::
-    {
-        try {
-            if (A_TimeSincePriorHotkey > 200)
-                SendInput "{Blind}^#{Left}"
-        }
-    }
 }
+
+#HotIf
+#WheelDown:: WinWheelMonitor.Handle(1, A_EventInfo)
+#WheelUp:: WinWheelMonitor.Handle(-1, A_EventInfo)
 
 #HotIf AppSettings.Volume_Enabled
 RAlt & WheelUp::

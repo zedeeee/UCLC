@@ -20,6 +20,9 @@ try ProcessSetPriority("High")
 #Include Lib\UCLC_Core.ahk
 #Include Lib\UCLC_UI.ahk
 #Include Lib\UCLC_Updater.ahk
+#Include Lib\HUD\DpiMonitorHelper.ahk
+#Include Lib\HUD\GdipLayeredRenderer.ahk
+#Include Lib\HUD\BlindTypingInput.ahk
 ; === UCLC 核心基础库 ===
 
 class UCLCApp {
@@ -28,6 +31,7 @@ class UCLCApp {
     }
 
     Run() {
+        DpiMonitorHelper.EnablePerMonitorV2()
         AppSettings.Init()
         add_coustom_tray_menu()
 
@@ -54,7 +58,11 @@ class UCLCApp {
         this.register_hotkeys()
         KeyboardController.register_anti_sticky_hotkeys()
 
+        WinEventHook.AddForegroundListener(ObjBindMethod(HudRuntime, "OnForegroundChanged"))
         WinEventHook.Start()
+        HudRuntime.SyncWithSettings()
+        OnExit((*) => HudRuntime.Shutdown())
+        OnExit((*) => WinEventHook.Stop())
 
         ; 启动版本更新检查 (延时3秒执行首次检查，之后每 1 小时循环检查一次)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), -3000)
@@ -115,6 +123,7 @@ class UCLCApp {
 
         ; 注册基于物理按压态的连击回退路由（逻辑修饰键单向剥离后，死按物理修饰键连击依然 100% 命中）
         PhysicalHotkeyRouter.register_physical_fallbacks(customize_hotkey_list_dict)
+        HudRuntime.SetExplicitHotkeys(customize_hotkey_list_dict)
     }
 
     static run_calc(*) {
@@ -222,7 +231,7 @@ RAlt & MButton::
 
 ^!F12:: EventFlightRecorder.dump("MANUAL_HOTKEY")
 
-#HotIf WinActive("ahk_group GroupCATIA")
+#HotIf WinActive("ahk_group GroupCATIA") && !AppSettings.IsHudActive()
 {
     Space::
     {
@@ -257,17 +266,20 @@ RAlt & MButton::
         CommandEngine.execute(edit_text, "alias", power_input_edit_control_hwnd)
     }
 
-    +Tab::
-    {
-        GroupActivate "GroupCATIA"
-        Logger.tooltip(WinGetTitle("A"), 1000)
-    }
-
     ~Esc::
     {
         if (hwnd := CATIAWindow.get_power_input_edit_hwnd()) {
             ControlSetText("", hwnd)
         }
+    }
+}
+
+#HotIf WinActive("ahk_group GroupCATIA")
+{
+    +Tab::
+    {
+        GroupActivate "GroupCATIA"
+        Logger.tooltip(WinGetTitle("A"), 1000)
     }
 }
 

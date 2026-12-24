@@ -549,7 +549,7 @@ class SettingsModel {
         }
     }
 
-    save_integration_settings(autoImeEnabled, everythingEnabled, everythingPath, everythingHotkey, volumeEnabled, calcEnabled, calcHotkey, catiaMButtonEnabled, catiaEngineMode := "legacy", catiaComWb := 1) {
+    save_integration_settings(autoImeEnabled, everythingEnabled, everythingPath, everythingHotkey, volumeEnabled, calcEnabled, calcHotkey, catiaMButtonEnabled, catiaEngineMode := "legacy", catiaComWb := 1, hudSettings := "") {
         try {
             if !AppSettings.config_obj.Has("AutoIME") {
                 AppSettings.config_obj["AutoIME"] := Map()
@@ -601,6 +601,50 @@ class SettingsModel {
             AppSettings.CATIA_Engine_Mode := norm_mode
             AppSettings.CATIA_Use_COM := use_com_flag
             AppSettings.CATIA_COM_Workbench := wb_flag
+
+            if (IsObject(hudSettings)) {
+                hs_enabled := 1
+                hs_font_size := 12
+                hs_input_alpha := 128
+                hs_list_alpha := 13
+                hs_text_hint := 5
+                if (hudSettings is Map) {
+                    if hudSettings.Has("enabled")
+                        hs_enabled := hudSettings["enabled"]
+                    if hudSettings.Has("font_size")
+                        hs_font_size := hudSettings["font_size"]
+                    if hudSettings.Has("input_alpha")
+                        hs_input_alpha := hudSettings["input_alpha"]
+                    if hudSettings.Has("list_alpha")
+                        hs_list_alpha := hudSettings["list_alpha"]
+                    if hudSettings.Has("text_hint")
+                        hs_text_hint := hudSettings["text_hint"]
+                } else {
+                    if hudSettings.HasOwnProp("enabled")
+                        hs_enabled := hudSettings.enabled
+                    if hudSettings.HasOwnProp("font_size")
+                        hs_font_size := hudSettings.font_size
+                    if hudSettings.HasOwnProp("input_alpha")
+                        hs_input_alpha := hudSettings.input_alpha
+                    if hudSettings.HasOwnProp("list_alpha")
+                        hs_list_alpha := hudSettings.list_alpha
+                    if hudSettings.HasOwnProp("text_hint")
+                        hs_text_hint := hudSettings.text_hint
+                }
+                hud_norm := AppSettings.NormalizeHudConfig(hs_enabled, hs_font_size, hs_input_alpha, hs_list_alpha, hs_text_hint)
+                if (!AppSettings.config_obj.Has("HUD") || Type(AppSettings.config_obj["HUD"]) != "Map")
+                    AppSettings.config_obj["HUD"] := Map()
+                AppSettings.config_obj["HUD"]["Enabled"] := String(hud_norm.enabled)
+                AppSettings.config_obj["HUD"]["FontSize"] := String(hud_norm.font_size)
+                AppSettings.config_obj["HUD"]["InputAlpha"] := String(hud_norm.input_alpha)
+                AppSettings.config_obj["HUD"]["ListAlpha"] := String(hud_norm.list_alpha)
+                AppSettings.config_obj["HUD"]["TextHint"] := String(hud_norm.text_hint)
+                AppSettings.HUD_Enabled := hud_norm.enabled
+                AppSettings.HUD_FontSize := hud_norm.font_size
+                AppSettings.HUD_InputAlpha := hud_norm.input_alpha
+                AppSettings.HUD_ListAlpha := hud_norm.list_alpha
+                AppSettings.HUD_TextHint := hud_norm.text_hint
+            }
 
             AppSettings.FlushConfig()
             return true
@@ -845,7 +889,7 @@ class SettingsView extends Gui {
         ; ====================
         ; 左侧：集成分类列表
         ; ====================
-        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口"])
+        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口", "6. HUD"])
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
         ; 增大列表项行高（LB_SETITEMHEIGHT），避免中文与英文混排时行距过紧
         SendMessage(0x01A0, 0, 20, this.lb_integration.Hwnd)
@@ -860,7 +904,7 @@ class SettingsView extends Gui {
         ; ====================
         ; 右侧下：分类动态设置面板
         ; ====================
-        this.int_panes := [[], [], [], [], []]
+        this.int_panes := [[], [], [], [], [], []]
 
         ; [1] CATIA 面板
         c1_chk := this.Chk_CatiaMButton := this.Add("Checkbox", "x225 y85", "中键功能增强")
@@ -918,6 +962,25 @@ class SettingsView extends Gui {
         c5_btnTest := this.Btn_TestCatiaCom := this.Add("Button", "x425 y330 w92 h26", "测试连接")
         c5_btnTest.ToolTip := "检测当前运行中的 CATIA 实例并验证所选通信接口状态"
         this.int_panes[5].Push(c5_radLegacy, c5_radStdCom, c5_radBifrost, c5_desc1, c5_desc2, c5_desc3, c5_div1, c5_chkWb, c5_div2, c5_status, c5_btnCfg, c5_btnTest)
+
+        ; [6] HUD 面板
+        c6_chk := this.Chk_HudEnabled := this.Add("Checkbox", "x225 y85", "启用 HUD（仅 Bifrost 模式生效）")
+        c6_desc := this.Txt_HudDesc := this.Add("Text", "x243 y108 w272 h34 c666666", "仅在 Bifrost 多实例模式下接管命令输入并显示光标 HUD；关闭后回退 Power-Input 与 ToolTip。")
+        c6_div := this.Add("Text", "x225 y148 w290 h1 0x10")
+        c6_lblFont := this.Add("Text", "x225 y164 w70", "字体大小:")
+        c6_editFont := this.Edit_HudFontSize := this.Add("Edit", "x300 y160 w60 h23 Number", "")
+        c6_updown := this.Add("UpDown", "Range10-18")
+        c6_lblPt := this.Add("Text", "x366 y164 w30 c666666", "pt")
+        c6_lblInput := this.Add("Text", "x225 y198 w80", "输入框透明:")
+        c6_sldInput := this.Slider_HudInputAlpha := this.Add("Slider", "x305 y194 w155 h26 Range20-245 ToolTip")
+        c6_txtInput := this.Txt_HudInputAlphaVal := this.Add("Text", "x465 y198 w48 c666666", Round(AppSettings.HUD_InputAlpha / 255 * 100) . "%")
+        c6_lblList := this.Add("Text", "x225 y232 w80", "列表透明度:")
+        c6_sldList := this.Slider_HudListAlpha := this.Add("Slider", "x305 y228 w155 h26 Range5-245 ToolTip")
+        c6_txtList := this.Txt_HudListAlphaVal := this.Add("Text", "x465 y232 w48 c666666", Round(AppSettings.HUD_ListAlpha / 255 * 100) . "%")
+        c6_lblHint := this.Add("Text", "x225 y268 w70", "渲染模式:")
+        c6_ddlHint := this.Ddl_HudTextHint := this.Add("DropDownList", "x300 y264 w195 Choose1", ["清晰抗锯齿 (ClearType)", "无抗锯齿 (NoAA)"])
+        c6_inactive := this.Txt_HudInactiveTip := this.Add("Text", "x225 y304 w290 h36 c888888", AppSettings.CATIA_Engine_Mode == "com_bifrost" ? "当前配置保存后立即生效。" : "当前通信接口非 Bifrost，HUD 开关暂不生效；切换到 Bifrost 后自动启用。")
+        this.int_panes[6].Push(c6_chk, c6_desc, c6_div, c6_lblFont, c6_editFont, c6_updown, c6_lblPt, c6_lblInput, c6_sldInput, c6_txtInput, c6_lblList, c6_sldList, c6_txtList, c6_lblHint, c6_ddlHint, c6_inactive)
 
         this.SwitchIntegrationPane(1)
         this.btn_saveIntegration := this.Add("Button", "x385 y385 w145 h30 Default", "保存集成设置")
@@ -1074,7 +1137,7 @@ class SettingsView extends Gui {
     }
 
     SwitchIntegrationPane(idx) {
-        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键", "■ CATIA 通信接口设置"]
+        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键", "■ CATIA 通信接口设置", "■ HUD 设置"]
         if (idx >= 1 && idx <= titles.Length)
             this.lbl_intTitle.Text := titles[idx]
         for i, pane in this.int_panes {
@@ -1190,6 +1253,8 @@ class SettingsController {
         this.view.Rad_CatiaBifrost.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
         this.view.Btn_ConfigBifrost.OnEvent("Click", ObjBindMethod(this, "OnOpenBifrostConfigModal"))
         this.view.Btn_TestCatiaCom.OnEvent("Click", ObjBindMethod(this, "OnTestCatiaCom"))
+        this.view.Slider_HudInputAlpha.OnEvent("Change", ObjBindMethod(this, "OnHudAlphaChange"))
+        this.view.Slider_HudListAlpha.OnEvent("Change", ObjBindMethod(this, "OnHudAlphaChange"))
 
         this.view.Btn_OpenCmdLib.OnEvent("Click", ObjBindMethod(this, "OnOpenCmdLibraryModal"))
 
@@ -1244,6 +1309,13 @@ class SettingsController {
         this.view.Rad_CatiaStdCOM.Value := (mode == "com_standard") ? 1 : 0
         this.view.Rad_CatiaBifrost.Value := (mode == "com_bifrost") ? 1 : 0
         this.view.Chk_CatiaComWb.Value := AppSettings.CATIA_COM_Workbench ? 1 : 0
+        this.view.Chk_HudEnabled.Value := AppSettings.HUD_Enabled ? 1 : 0
+        this.view.Edit_HudFontSize.Value := String(AppSettings.HUD_FontSize)
+        this.view.Slider_HudInputAlpha.Value := AppSettings.HUD_InputAlpha
+        this.view.Slider_HudListAlpha.Value := AppSettings.HUD_ListAlpha
+        this.view.Txt_HudInputAlphaVal.Text := Round(this.view.Slider_HudInputAlpha.Value / 255 * 100) . "%"
+        this.view.Txt_HudListAlphaVal.Text := Round(this.view.Slider_HudListAlpha.Value / 255 * 100) . "%"
+        this.view.Ddl_HudTextHint.Choose(AppSettings.HUD_TextHint == 2 ? 2 : 1)
         this.OnToggleCatiaEngine()
 
         this.OnToggleAutoIME()
@@ -2537,6 +2609,11 @@ class SettingsController {
         }
     }
 
+    OnHudAlphaChange(*) {
+        this.view.Txt_HudInputAlphaVal.Text := Round(this.view.Slider_HudInputAlpha.Value / 255 * 100) . "%"
+        this.view.Txt_HudListAlphaVal.Text := Round(this.view.Slider_HudListAlpha.Value / 255 * 100) . "%"
+    }
+
     OnIntegrationSelect(*) {
         idx := this.view.lb_integration.Value
         if (idx >= 1 && idx <= this.view.int_panes.Length)
@@ -2582,6 +2659,10 @@ class SettingsController {
 
         detail := CATIAConnector.get_status_detail(mode)
         this.view.Txt_CatiaComStatus.Text := detail.text
+        if (is_bifrost)
+            this.view.Txt_HudInactiveTip.Text := "当前配置保存后立即生效。"
+        else
+            this.view.Txt_HudInactiveTip.Text := "当前通信接口非 Bifrost，HUD 开关暂不生效；切换到 Bifrost 后自动启用。"
 
         can_test := (mode == "com_standard") || (is_bifrost && A_PtrSize == 8 && CATIAConnector.get_bifrost_version() != "")
         this.view.Btn_TestCatiaCom.Opt(can_test ? "-Disabled" : "+Disabled")
@@ -3235,6 +3316,13 @@ class SettingsController {
 
     SaveIntegrationSettings(*) {
         selected_mode := this.GetSelectedCatiaMode()
+        hudSettings := {
+            enabled: this.view.Chk_HudEnabled.Value,
+            font_size: this.view.Edit_HudFontSize.Value,
+            input_alpha: this.view.Slider_HudInputAlpha.Value,
+            list_alpha: this.view.Slider_HudListAlpha.Value,
+            text_hint: (this.view.Ddl_HudTextHint.Value == 2 ? 2 : 5)
+        }
         success := this.model.save_integration_settings(
             this.view.Chk_AutoIME.Value,
             this.view.Chk_Everything.Value,
@@ -3245,13 +3333,16 @@ class SettingsController {
             this.view.Edit_CalcHotkey.Value,
             this.view.Chk_CatiaMButton.Value,
             selected_mode,
-            this.view.Chk_CatiaComWb.Value
+            this.view.Chk_CatiaComWb.Value,
+            hudSettings
         )
         if success {
             mode_label := (selected_mode == "com_bifrost")
                 ? "Bifrost（多实例）"
                 : (selected_mode == "com_standard" ? "COM 接口（标准单实例）" : "AHK / Power-Input 窗口通道")
             this.view.SB.SetText("集成设置已保存（当前通信接口：" . mode_label . " 已即时生效；其他热键类改动请重载生效）。")
+            if IsSet(HudRuntime)
+                try HudRuntime.SyncWithSettings()
             if (this.view.Chk_Everything.Value && this.view.Edit_EverythingHotkey.Value == "") {
                 this.ShowModalMsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
             }

@@ -37,6 +37,8 @@ class PerfMetrics {
         if (fg_before && fg_after && fg_before != fg_after) {
             this.focus_steal_count += 1
             this.focus_steal_events.Push({ tick_ms: A_TickCount, fg_before: fg_before, fg_after: fg_after })
+            while (this.focus_steal_events.Length > this._max_samples)
+                this.focus_steal_events.RemoveAt(1)
         }
     }
 
@@ -48,15 +50,23 @@ class PerfMetrics {
         try user := DllCall("GetGuiResources", "Ptr", hProc, "UInt", 1, "UInt")
 
         ws_kb := 0
-        pmc := Buffer(72, 0)
-        NumPut("UInt", 72, pmc, 0)
+        ; PROCESS_MEMORY_COUNTERS：x64 cb=72 / WorkingSetSize 偏移 16；x86 cb=40 / 偏移 12
+        if (A_PtrSize == 8) {
+            cb := 72
+            ws_off := 16
+        } else {
+            cb := 40
+            ws_off := 12
+        }
+        pmc := Buffer(cb, 0)
+        NumPut("UInt", cb, pmc, 0)
         ok := 0
-        try ok := DllCall("psapi\GetProcessMemoryInfo", "Ptr", hProc, "Ptr", pmc.Ptr, "UInt", 72, "Int")
+        try ok := DllCall("psapi\GetProcessMemoryInfo", "Ptr", hProc, "Ptr", pmc.Ptr, "UInt", cb, "Int")
         if (!ok) {
-            try ok := DllCall("K32GetProcessMemoryInfo", "Ptr", hProc, "Ptr", pmc.Ptr, "UInt", 72, "Int")
+            try ok := DllCall("K32GetProcessMemoryInfo", "Ptr", hProc, "Ptr", pmc.Ptr, "UInt", cb, "Int")
         }
         if (ok)
-            ws_kb := NumGet(pmc, 16, "UPtr") // 1024
+            ws_kb := NumGet(pmc, ws_off, "UPtr") // 1024
         return { gdi: gdi, user: user, ws_kb: ws_kb }
     }
 

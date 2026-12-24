@@ -1,16 +1,14 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
-#Include core\DpiMonitorHelper.ahk
-#Include core\WorkbenchResolver.ahk
-#Include core\Matcher.ahk
-#Include core\BifrostAdapter.ahk
+#Include ..\..\Lib\UCLC_Core.ahk
+#Include ..\..\Lib\HUD\DpiMonitorHelper.ahk
+#Include ..\..\Lib\HUD\GdipLayeredRenderer.ahk
+#Include ..\..\Lib\HUD\BlindTypingInput.ahk
 #Include core\PerfMetrics.ahk
-#Include core\BlindTypingInput.ahk
-#Include renderers\GdipLayeredRenderer.ahk
 
-; 无头 CLI 自检：不依赖 CATIA，不弹任何模态窗口。
-; 输出 UTF-8 结构化文本；有失败断言时退出码为 1。
+; 无头 CLI 回归自检：直接测试生产代码 Lib/UCLC_Core.ahk 与 Lib/HUD/*；
+; 不依赖 CATIA，不弹任何模态窗口，输出 UTF-8 结构化文本；有失败断言时退出码为 1。
 
 class _MockMatcher {
     last_max := 0
@@ -41,6 +39,14 @@ class _ExecuteRecorder {
     }
 }
 
+class _FailExecuteRecorder {
+    called := 0
+    OnExec(entry, hwnd) {
+        this.called += 1
+        return { ok: false, silent: false, msg: "失败" }
+    }
+}
+
 g_errors := []
 g_passed := 0
 
@@ -60,102 +66,124 @@ _check(cond, label, detail := "") {
     }
 }
 
-_CountOf(x) {
-    if (x is Array)
-        return x.Length
-    if (x is Map)
-        return x.Count
-    if (x is Object) {
-        if x.HasProp("Count")
-            return x.Count
-        if x.HasProp("Length")
-            return x.Length
-        cnt := 0
-        for _ in x.OwnProps()
-            cnt++
-        return cnt
-    }
-    return 0
-}
-
-_SafeMatch(matcher_obj, query) {
-    if (matcher_obj == "" || !IsObject(matcher_obj))
-        return []
-    res := matcher_obj.Match(query, "CATAifAssemblyWkb", 8)
-    return (res is Array) ? res : []
-}
-
-_HasForbidden(text, forbidden) {
-    s := String(text)
-    for w in forbidden {
-        if InStr(s, w)
-            return w
-    }
-    return ""
-}
-
-TestWorkbenchResolver() {
-    _out("=== [1] WorkbenchResolver ===")
-    resolver := ""
+_SafeMatch(query, active_wb := "CATAifAssemblyWkb", max_results := 50) {
     try {
-        resolver := WorkbenchResolver()
-    } catch as e {
-        _check(false, "WorkbenchResolver: Load", e.Message . " @ " . e.File . ":" . e.Line)
-        return
+        res := AppSettings.MatchHud(query, active_wb, max_results)
+        return (res is Array) ? res : []
+    } catch {
+        return []
     }
+}
+
+_MakeRenderState(query, items, selected_idx := 1, scale := 1.0, scroll_offset := 0, status_text := "") {
+    return {
+        query: query,
+        items: items,
+        selected_idx: selected_idx,
+        scroll_offset: scroll_offset,
+        total_count: items.Length,
+        status_text: status_text,
+        active_wb: "CATAifAssemblyWkb",
+        active_wb_display: "装配设计",
+        click_through: true,
+        scale: scale,
+        work_area: { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96, scale: 1.0 }
+    }
+}
+
+_MakeItems15() {
+    arr := []
+    Loop 15 {
+        i := A_Index
+        arr.Push({ alias: "K" . i, desc: "测试命令 " . i, cmd_id: "Cmd" . i, is_ascii: true })
+    }
+    return arr
+}
+
+TestWorkbench() {
+    _out("=== [1] AppSettings Workbench ===")
+    try {
+        AppSettings.LoadWorkbenchMapping()
+    } catch as e {
+        _check(false, "AppSettings: LoadWorkbenchMapping 调用", e.Message . " @ " . e.File . ":" . e.Line)
+    }
+    ; 测试脚本位于 test\hud-poc，A_ScriptDir 不是仓库根：直接手动解析仓库根 data\workbench_mapping.json
+    mapping_path := A_ScriptDir . "\..\..\data\workbench_mapping.json"
+    mapping_exists := (FileExist(mapping_path) != "")
+    _check(mapping_exists, "AppSettings: workbench_mapping.json 存在", mapping_path)
+    if (mapping_exists) {
+        try {
+            parsed := JSON.parse(FileRead(mapping_path, "UTF-8"))
+            AppSettings.workbench_mapping := parsed.Has("mapping") ? parsed["mapping"] : parsed
+        } catch as e {
+            _check(false, "AppSettings: 手动加载 workbench_mapping.json", e.Message . " @ " . e.File . ":" . e.Line)
+        }
+    }
+    _check(AppSettings.workbench_mapping.Count > 0, "AppSettings: workbench_mapping 已加载", "count=" . AppSettings.workbench_mapping.Count)
+
+    wb_map := AppSettings.workbench_list
     cases := [
-        { raw: "PrtCfg", id: "CATPcfPartWkb", disp: "零件设计" },
-        { raw: "Assembly", id: "CATAifAssemblyWkb", disp: "装配设计" },
-        { raw: "CATShapeDesignWorkbench", id: "CATShapeDesignWorkbenchWkb", disp: "创成式外形设计" },
-        { raw: "UnknownXYZ", id: "CATAfrGeneralWks", disp: "通用" }
+        { raw: "PrtCfg", id: "CATPcfPartWkb" },
+        { raw: "Assembly", id: "CATAifAssemblyWkb" },
+        { raw: "CATShapeDesignWorkbench", id: "CATShapeDesignWorkbenchWkb" },
+        { raw: "UnknownXYZ", id: "" }
     ]
     for c in cases {
-        id := ""
-        disp := ""
+        got := ""
         try {
-            id := resolver.Resolve(c.raw)
-            disp := resolver.GetDisplayName(id)
+            got := AppSettings.ResolveComWorkbenchId(c.raw, wb_map)
         } catch as e {
-            _check(false, "WorkbenchResolver: " . c.raw, e.Message)
+            _check(false, "AppSettings: ResolveComWorkbenchId(" . c.raw . ")", e.Message . " @ " . e.File . ":" . e.Line)
             continue
         }
-        _check(id == c.id && disp == c.disp, "WorkbenchResolver: " . c.raw . " -> " . c.id . " / " . c.disp, "id=" . id . ", display=" . disp)
+        _check(got == c.id, "AppSettings: ResolveComWorkbenchId(" . c.raw . ") -> [" . c.id . "]", "got=[" . got . "]")
     }
+
+    short_cases := [
+        { id: "CATPcfPartWkb", disp: "零件设计" },
+        { id: "CATAifAssemblyWkb", disp: "装配设计" },
+        { id: "CATShapeDesignWorkbenchWkb", disp: "创成式外形设计" },
+        { id: "CATAfrGeneralWks", disp: "通用" },
+        { id: "CATAfrFooBarWks", disp: "FooBarWks" },
+        { id: "CATAifSnapHdr", disp: "SnapHdr" },
+        { id: "CATBazWks", disp: "BazWks" },
+        { id: "CATAfr", disp: "通用" }
+    ]
+    for c in short_cases {
+        got := ""
+        try {
+            got := AppSettings.GetWbShortName(c.id)
+        } catch as e {
+            _check(false, "AppSettings: GetWbShortName(" . c.id . ")", e.Message . " @ " . e.File . ":" . e.Line)
+            continue
+        }
+        _check(got == c.disp, "AppSettings: GetWbShortName(" . c.id . ") -> " . c.disp, "got=[" . got . "]")
+    }
+    long_id := "CATABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    long_disp := ""
+    try {
+        long_disp := AppSettings.GetWbShortName(long_id)
+    } catch as e {
+        _check(false, "AppSettings: GetWbShortName 超长兜底", e.Message . " @ " . e.File . ":" . e.Line)
+    }
+    _check(long_disp == "KLMNOPQRSTUVWXYZ", "AppSettings: GetWbShortName 超长兜底截断 16 字符", "got=[" . long_disp . "], len=" . StrLen(long_disp))
 }
 
-TestMatcher() {
-    _out("=== [2] Matcher ===")
+TestCommandIndex() {
+    _out("=== [2] AppSettings Command Index / MatchHud ===")
     cmd_path := A_ScriptDir . "\..\..\data\commands.example.json"
-    _check(FileExist(cmd_path) != "", "Matcher: 示例命令库存在", cmd_path)
-
-    m := ""
+    _check(FileExist(cmd_path) != "", "CommandIndex: 示例命令库存在", cmd_path)
     try {
-        m := Matcher(cmd_path)
+        AppSettings.commands_obj := JSON.parse(FileRead(cmd_path, "UTF-8"))
+        AppSettings.BuildHudIndex()
     } catch as e {
-        _check(false, "Matcher: Load", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
-        return ""
+        _check(false, "CommandIndex: 加载 commands.example.json / BuildHudIndex", e.Message . " @ " . e.File . ":" . e.Line)
+        return
     }
+    _check(AppSettings.hud_index.Length > 0, "CommandIndex: hud_index 非空", "len=" . AppSettings.hud_index.Length)
 
-    try {
-        rp := Matcher.ResolveCommandsPath()
-        rp_ok := IsObject(rp) && rp.HasProp("path") && rp.HasProp("kind") && (rp.kind == "USER" || rp.kind == "EXAMPLE")
-        rp_detail := ""
-        if IsObject(rp) {
-            if rp.HasProp("path")
-                rp_detail .= "path=" . rp.path
-            if rp.HasProp("kind")
-                rp_detail .= " kind=" . rp.kind
-        }
-        _check(rp_ok, "Matcher: ResolveCommandsPath 返回 path/kind", rp_detail)
-    } catch as e {
-        _check(false, "Matcher: ResolveCommandsPath 调用", e.Message)
-    }
-
-    wb_count := _CountOf(m.GetWorkbenches())
-    _check(wb_count >= 5, "Matcher: wb_count >= 5", "wb_count=" . wb_count)
-
-    ; "f": 首项应为 F，且 FX 排在 F 之后
-    items_f := _SafeMatch(m, "f")
+    ; "f": 首项 F，且 FX 排在 F 之后
+    items_f := _SafeMatch("f", "CATAifAssemblyWkb", 50)
     f_first_ok := (items_f.Length >= 1 && items_f[1].alias == "F")
     fx_idx := 0
     for i, it in items_f {
@@ -165,10 +193,10 @@ TestMatcher() {
         }
     }
     first_alias := (items_f.Length >= 1) ? items_f[1].alias : ""
-    _check(f_first_ok && fx_idx > 1, "Matcher: 'f' 首项 F 且优于 FX", "len=" . items_f.Length . ", first=" . first_alias . ", fx_idx=" . fx_idx)
+    _check(f_first_ok && fx_idx > 1, "MatchHud: 'f' 首项 F 且优于 FX", "len=" . items_f.Length . ", first=" . first_alias . ", fx_idx=" . fx_idx)
 
-    ; "gz": 通用工作台合并命中 CATAfrIsoViewHdr
-    items_gz := _SafeMatch(m, "gz")
+    ; "gz": 命中 CATAfrIsoViewHdr
+    items_gz := _SafeMatch("gz", "CATAifAssemblyWkb", 50)
     found_gz := false
     for it in items_gz {
         if (it.cmd_id == "CATAfrIsoViewHdr") {
@@ -176,10 +204,10 @@ TestMatcher() {
             break
         }
     }
-    _check(found_gz, "Matcher: 'gz' 命中 CATAfrIsoViewHdr", "len=" . items_gz.Length)
+    _check(found_gz, "MatchHud: 'gz' 命中 CATAfrIsoViewHdr", "len=" . items_gz.Length)
 
-    ; "m": 命中中文命令 测量间距，且 is_ascii=false
-    items_m := _SafeMatch(m, "m")
+    ; "m": 命中非 ASCII 中文命令 测量间距
+    items_m := _SafeMatch("m", "CATAfrGeneralWks", 50)
     found_m := false
     m_is_ascii := true
     for it in items_m {
@@ -189,18 +217,89 @@ TestMatcher() {
             break
         }
     }
-    _check(found_m && m_is_ascii == false, "Matcher: 'm' 命中 测量间距 且 is_ascii=false", "found=" . found_m . ", is_ascii=" . m_is_ascii)
+    _check(found_m && m_is_ascii == false, "MatchHud: 'm' 命中 测量间距 且 is_ascii=false", "found=" . found_m . ", is_ascii=" . m_is_ascii)
 
-    ; 结果数不超过 max_results=8
-    items_hdr := _SafeMatch(m, "hdr")
-    items_a := _SafeMatch(m, "a")
-    _check(items_hdr.Length <= 8 && items_a.Length <= 8, "Matcher: 'hdr'/'a' 返回 <= 8", "hdr=" . items_hdr.Length . ", a=" . items_a.Length)
+    ; 短查询显式上限 8
+    items_f8 := _SafeMatch("f", "CATAifAssemblyWkb", 8)
+    _check(items_f8.Length >= 1 && items_f8.Length <= 8, "MatchHud: 短查询 'f' max_results=8 返回 <= 8", "len=" . items_f8.Length)
 
-    ; 空查询返回 0
-    items_empty := _SafeMatch(m, "")
-    _check(items_empty.Length == 0, "Matcher: 空查询返回 0", "len=" . items_empty.Length)
+    ; 空查询返回 []
+    items_empty := AppSettings.MatchHud("", "CATAfrGeneralWks", 8)
+    empty_len := (items_empty is Array) ? items_empty.Length : -1
+    _check((items_empty is Array) && empty_len == 0, "MatchHud: 空查询返回 []", "len=" . empty_len)
 
-    return m
+    ; "a" 默认上限 <= 50（显式 8 上限对照）
+    items_a := AppSettings.MatchHud("a", "CATAifAssemblyWkb")
+    a_len := (items_a is Array) ? items_a.Length : -1
+    _check((items_a is Array) && a_len <= 50, "MatchHud: 'a' 默认上限 <= 50", "len=" . a_len)
+    items_a8 := AppSettings.MatchHud("a", "CATAifAssemblyWkb", 8)
+    a8_len := (items_a8 is Array) ? items_a8.Length : -1
+    _check((items_a8 is Array) && a8_len <= 8, "MatchHud: 'a' 显式上限 8", "len=" . a8_len)
+
+    ; active_wb 优先级高于 CATAfrGeneralWks 去重（临时注入同 cmd_id + alias 重复项）
+    try {
+        orig_commands := AppSettings.commands_obj
+        if (!orig_commands.Has("CATAfrGeneralWks") || !(orig_commands["CATAfrGeneralWks"] is Array))
+            orig_commands["CATAfrGeneralWks"] := []
+        if (!orig_commands.Has("CATAifAssemblyWkb") || !(orig_commands["CATAifAssemblyWkb"] is Array))
+            orig_commands["CATAifAssemblyWkb"] := []
+        orig_commands["CATAfrGeneralWks"].Push({ aliases: ["ZDUP"], command: "HUD_DupPriorityHdr", desc: "去重优先级测试" })
+        orig_commands["CATAifAssemblyWkb"].Push({ aliases: ["ZDUP"], command: "HUD_DupPriorityHdr", desc: "去重优先级测试" })
+        AppSettings.BuildHudIndex()
+        dup_res := AppSettings.MatchHud("zdup", "CATAifAssemblyWkb", 50)
+        dup_len := (dup_res is Array) ? dup_res.Length : -1
+        dup_wb := ((dup_res is Array) && dup_res.Length >= 1) ? dup_res[1].wb : ""
+        dup_ok := ((dup_res is Array) && dup_res.Length == 1 && dup_res[1].wb == "CATAifAssemblyWkb" && dup_res[1].cmd_id == "HUD_DupPriorityHdr")
+        _check(dup_ok, "MatchHud: active_wb 优先级高于 CATAfrGeneralWks 去重", "len=" . dup_len . ", wb=" . dup_wb)
+    } catch as e {
+        _check(false, "MatchHud: active_wb 去重测试", e.Message . " @ " . e.File . ":" . e.Line)
+    } finally {
+        try {
+            AppSettings.commands_obj := JSON.parse(FileRead(cmd_path, "UTF-8"))
+            AppSettings.BuildHudIndex()
+        } catch {
+        }
+    }
+
+    ; NormalizeHudConfig 边界 clamp
+    n_lo := AppSettings.NormalizeHudConfig(1, 1, 1, 1, 2)
+    _check(n_lo.font_size == 10 && n_lo.input_alpha == 20 && n_lo.list_alpha == 5 && n_lo.text_hint == 2,
+        "NormalizeHudConfig: 下界 clamp (font 10 / input 20 / list 5 / hint 2)",
+        "font=" . n_lo.font_size . ", input=" . n_lo.input_alpha . ", list=" . n_lo.list_alpha . ", hint=" . n_lo.text_hint)
+    n_hi := AppSettings.NormalizeHudConfig(1, 99, 999, 999, 5)
+    _check(n_hi.font_size == 18 && n_hi.input_alpha == 245 && n_hi.list_alpha == 245 && n_hi.text_hint == 5,
+        "NormalizeHudConfig: 上界 clamp (font 18 / input 245 / list 245 / hint 5)",
+        "font=" . n_hi.font_size . ", input=" . n_hi.input_alpha . ", list=" . n_hi.list_alpha . ", hint=" . n_hi.text_hint)
+    n_hint3 := AppSettings.NormalizeHudConfig(1, 14, 160, 40, 3)
+    _check(n_hint3.text_hint == 5, "NormalizeHudConfig: text_hint 非 2/5 回退 5 (3->5)", "hint=" . n_hint3.text_hint)
+    n_hint0 := AppSettings.NormalizeHudConfig(1, 12, 128, 13, 0)
+    _check(n_hint0.text_hint == 5, "NormalizeHudConfig: text_hint 0 回退 5", "hint=" . n_hint0.text_hint)
+    n_hint99 := AppSettings.NormalizeHudConfig(1, 12, 128, 13, 99)
+    _check(n_hint99.text_hint == 5, "NormalizeHudConfig: text_hint 99 回退 5", "hint=" . n_hint99.text_hint)
+    n_mid := AppSettings.NormalizeHudConfig(1, 14, 160, 40, 2)
+    _check(n_mid.font_size == 14 && n_mid.input_alpha == 160 && n_mid.list_alpha == 40 && n_mid.text_hint == 2,
+        "NormalizeHudConfig: 区间内原样保留",
+        "font=" . n_mid.font_size . ", input=" . n_mid.input_alpha . ", list=" . n_mid.list_alpha . ", hint=" . n_mid.text_hint)
+
+    ; IsHudActive：仅 com_bifrost && HUD_Enabled 为真
+    old_mode := AppSettings.CATIA_Engine_Mode
+    old_hud := AppSettings.HUD_Enabled
+    try {
+        AppSettings.CATIA_Engine_Mode := "com_bifrost"
+        AppSettings.HUD_Enabled := 1
+        _check((AppSettings.IsHudActive() ? true : false) == true, "IsHudActive: com_bifrost + HUD_Enabled=1 -> true")
+        AppSettings.HUD_Enabled := 0
+        _check((AppSettings.IsHudActive() ? true : false) == false, "IsHudActive: com_bifrost + HUD_Enabled=0 -> false")
+        AppSettings.CATIA_Engine_Mode := "com_standard"
+        AppSettings.HUD_Enabled := 1
+        _check((AppSettings.IsHudActive() ? true : false) == false, "IsHudActive: com_standard + HUD_Enabled=1 -> false")
+        AppSettings.CATIA_Engine_Mode := "legacy"
+        AppSettings.HUD_Enabled := 1
+        _check((AppSettings.IsHudActive() ? true : false) == false, "IsHudActive: legacy + HUD_Enabled=1 -> false")
+    } finally {
+        AppSettings.CATIA_Engine_Mode := old_mode
+        AppSettings.HUD_Enabled := old_hud
+    }
 }
 
 TestDpi() {
@@ -222,199 +321,181 @@ TestDpi() {
     _check(Abs(r3.w - 600) <= 1 && Abs(r3.h - 450) <= 1, "Dpi: 144dpi 宽高按 1.5x 缩放", "w=" . r3.w . ", h=" . r3.h . ", scale=" . r3.scale)
 }
 
-TestBifrostAdapter() {
-    _out("=== [4] BifrostAdapter ===")
-    ad := ""
-    try {
-        ad := BifrostAdapter()
-    } catch as e {
-        _check(false, "BifrostAdapter: Load", e.Message . " @ " . e.File . ":" . e.Line)
-        return
-    }
-
-    forbidden := ["StartCommand", "Fail-Fast", "[LIVE]", "[DRY]"]
-    msgs := []
-
-    try {
-        _check(ad.dry_run == true, "BifrostAdapter: 默认 DRY", "dry_run=" . ad.dry_run)
-        res_ascii := ad.Execute({ alias: "F", desc: "沿 指定 轴移动", cmd_id: "CATAifDirectManipulationHdr", is_ascii: true }, 0)
-        ascii_ok := false
+TestFocusGuard() {
+    _out("=== [4] HudFocusGuard ===")
+    cases := [
+        { state: { in_catia_group: false, is_dialog: false, ctrl_class: "" }, allow: false, reason: "NOT_CATIA", label: "非 CATIA 前台" },
+        { state: { in_catia_group: true, is_dialog: true, ctrl_class: "" }, allow: false, reason: "DIALOG", label: "CATIA 对话框" },
+        { state: { in_catia_group: true, is_dialog: false, ctrl_class: "" }, allow: true, reason: "VIEWPORT_OK", label: "CATIA 视口" }
+    ]
+    for c in cases {
+        res := ""
         try {
-            ascii_ok := (res_ascii.ok == true && res_ascii.silent == true && res_ascii.msg == "")
+            res := HudFocusGuard.Evaluate(0, c.state)
+        } catch as e {
+            _check(false, "HudFocusGuard: " . c.label, e.Message . " @ " . e.File . ":" . e.Line)
+            continue
         }
-        _check(ascii_ok, "BifrostAdapter: DRY ASCII 静默成功", "ok=" . res_ascii.ok . ", silent=" . res_ascii.silent . ", msg=[" . res_ascii.msg . "]")
-        msgs.Push({ label: "DRY ASCII", text: res_ascii.msg })
-
-        res_cn := ad.Execute({ alias: "M", desc: "测量间距", cmd_id: "测量间距", is_ascii: false }, 0)
-        _check(res_cn.ok == false && res_cn.msg == "这条命令需要先迁移为 Command ID",
-            "BifrostAdapter: DRY 非 ASCII 人话提示", "ok=" . res_cn.ok . ", msg=[" . res_cn.msg . "]")
-        msgs.Push({ label: "DRY 非 ASCII", text: res_cn.msg })
-    } catch as e {
-        _check(false, "BifrostAdapter: DRY Execute", e.Message . " @ " . e.File . ":" . e.Line)
+        _check(res.allow == c.allow && res.reason == c.reason, "HudFocusGuard: " . c.label . " -> allow=" . c.allow . " reason=" . c.reason,
+            "allow=" . res.allow . ", reason=" . res.reason)
     }
-
-    try {
-        sw_off := ad.SetLiveMode(false)
-        if IsObject(sw_off) {
-            msgs.Push({ label: "切回模拟", text: sw_off.msg })
-            _check(sw_off.ok == true, "BifrostAdapter: SetLiveMode(false) ok", "msg=[" . sw_off.msg . "]")
-        }
-        sw_on := ad.SetLiveMode(true)
-        if IsObject(sw_on) {
-            msgs.Push({ label: "切到真实", text: sw_on.msg })
-        }
+    edit_classes := ["Edit", "RichEdit20W", "ComboBox", "ComboLBox"]
+    for cls in edit_classes {
+        res := ""
         try {
-            ad.SetLiveMode(false)
+            res := HudFocusGuard.Evaluate(0, { in_catia_group: true, is_dialog: false, ctrl_class: cls })
+        } catch as e {
+            _check(false, "HudFocusGuard: EDIT_CTRL (" . cls . ")", e.Message . " @ " . e.File . ":" . e.Line)
+            continue
         }
-    } catch as e {
-        msgs.Push({ label: "切换异常", text: e.Message })
-    }
-
-    for m in msgs {
-        bad := _HasForbidden(m.text, forbidden)
-        _check(bad == "", "BifrostAdapter: 提示语无黑话 [" . m.label . "]", "msg=[" . m.text . "]" . (bad != "" ? " hit=" . bad : ""))
-    }
-
-    try {
-        if IsObject(ad) && ad.HasProp("_bridge")
-            ad.Destroy()
-    } catch {
+        _check(res.allow == false && res.reason == "EDIT_CTRL", "HudFocusGuard: EDIT_CTRL (" . cls . ")",
+            "allow=" . res.allow . ", reason=" . res.reason . ", ctrl=" . res.ctrl_class)
     }
 }
 
-_MakeRenderState(query, items, selected_idx, mode_tag, scale, scroll_offset := 0) {
-    return {
-        buffer: query,
-        items: items,
-        selected_idx: selected_idx,
-        scroll_offset: scroll_offset,
-        status_text: "",
-        mode_tag: mode_tag,
-        active_wb: "CATAifAssemblyWkb",
-        wb_display: "装配设计",
-        scale: scale,
-        work_area: { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96, scale: 1.0 }
-    }
-}
-
-_MakeItems15() {
-    arr := []
-    Loop 15 {
-        i := A_Index
-        arr.Push({ alias: "K" . i, desc: "测试命令 " . i, cmd_id: "Cmd" . i, is_ascii: true })
-    }
-    return arr
-}
-
-TestRenderer(matcher_obj) {
+TestRenderer() {
     _out("=== [5] GdipLayeredRenderer ===")
     DpiMonitorHelper.EnablePerMonitorV2()
 
     renderer := ""
-    metrics := ""
+    r2 := ""
     destroyed := false
+    r2_destroyed := false
     try {
         renderer := GdipLayeredRenderer()
         meta := renderer.GetMeta()
         _check(meta.name == "GDI+ DWM-Dual", "Renderer: GetMeta().name", meta.name)
         _check(meta.input_hwnd != 0 && meta.list_hwnd != 0 && meta.input_hwnd != meta.list_hwnd,
             "Renderer: 双独立窗口 hwnd", "input=" . meta.input_hwnd . ", list=" . meta.list_hwnd)
-        _check(meta.input_alpha == 128, "Renderer: 输入框 alpha == 128", "input_alpha=" . meta.input_alpha)
-        _check(meta.list_alpha_idle == 13 && meta.list_alpha_hover == 245,
-            "Renderer: 列表 alpha 13/245", "idle=" . meta.list_alpha_idle . ", hover=" . meta.list_alpha_hover)
-        _check(meta.dwm_corner_hr == 0, "Renderer: DWM DWMWCP_ROUND == S_OK", "hr=" . Format("0x{:08X}", meta.dwm_corner_hr & 0xFFFFFFFF))
+        _check(meta.input_alpha == 128, "Renderer: 输入框默认 alpha == 128", "input_alpha=" . meta.input_alpha)
+        _check(meta.list_idle_alpha == 13 && meta.list_hover_alpha == 245,
+            "Renderer: 列表默认 alpha 13/245", "idle=" . meta.list_idle_alpha . ", hover=" . meta.list_hover_alpha)
+        _check(meta.text_hint == 5, "Renderer: 默认 text_hint == 5 (ClearType)", "text_hint=" . meta.text_hint)
+        _check(meta.font_size == 12, "Renderer: 默认 font_size == 12", "font_size=" . meta.font_size)
 
-        ; ---- Tab 锚点锁定测试 ----
+        ; Win10/Win11 DWM 兼容：dwm_corner_hr 为 0 或非 0 均通过，仅 == 0 时提示 Win11 圆角生效
+        _check(meta.HasProp("dwm_corner_hr") && IsNumber(meta.dwm_corner_hr),
+            "Renderer: DWM 圆角属性（Win10/Win11 兼容）",
+            "hr=" . Format("0x{:08X}", meta.dwm_corner_hr & 0xFFFFFFFF))
+        if (meta.dwm_corner_hr == 0)
+            _out("[INFO] DWM Win11 rounded corners active")
+
         wa96 := { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96, scale: 1.0 }
         anchor200 := { x: 200, y: 200, work_area: wa96, scale: 1.0 }
-        items_tab := _SafeMatch(matcher_obj, "f")
+        items_tab := _SafeMatch("f", "CATAifAssemblyWkb", 50)
         if (items_tab.Length < 2) {
             items_tab := [
                 { alias: "F", desc: "沿 指定 轴移动", cmd_id: "CATAifDirectManipulationHdr", is_ascii: true },
                 { alias: "FX", desc: "沿 X 轴移动", cmd_id: "CATAifDirectManipulationHdr", is_ascii: true }
             ]
         }
-        renderer.Render(_MakeRenderState("f", items_tab, 1, "DRY", 1.0), anchor200)
+
+        ; ---- ApplyAppearance 热更新 ----
+        renderer.Render(_MakeRenderState("f", items_tab, 1, 1.0), anchor200)
+        ok_hot := renderer.ApplyAppearance({ font_size: 14, input_alpha: 160, list_alpha: 40, text_hint: 2 })
+        meta_hot := renderer.GetMeta()
+        lm_hot := renderer.GetLayoutMetrics()
+        hot_meta_ok := (meta_hot.font_size == 14 && meta_hot.input_alpha == 160 && meta_hot.list_idle_alpha == 40 && meta_hot.text_hint == 2)
+        hot_lm_ok := (lm_hot.input_alpha == 160 && lm_hot.list_idle_alpha == 40 && lm_hot.hover_alpha == 245 && lm_hot.text_hint == 2 && Abs(lm_hot.font_scale - 14.0 / 12.0) <= 0.001)
+        _check(ok_hot && hot_meta_ok && hot_lm_ok, "Renderer: ApplyAppearance 热更新生效 (font14/input160/list40/hint2)",
+            "meta font=" . meta_hot.font_size . ", input=" . meta_hot.input_alpha . ", list=" . meta_hot.list_idle_alpha . ", hint=" . meta_hot.text_hint . ", scale=" . lm_hot.font_scale)
+        ok_restore := renderer.ApplyAppearance({ font_size: 12, input_alpha: 128, list_alpha: 13, text_hint: 5 })
+        meta_rest := renderer.GetMeta()
+        lm_rest := renderer.GetLayoutMetrics()
+        restore_meta_ok := (meta_rest.font_size == 12 && meta_rest.input_alpha == 128 && meta_rest.list_idle_alpha == 13 && meta_rest.text_hint == 5)
+        restore_lm_ok := (lm_rest.input_alpha == 128 && lm_rest.list_idle_alpha == 13 && lm_rest.text_hint == 5 && Abs(lm_rest.font_scale - 1.0) <= 0.001)
+        _check(ok_restore && restore_meta_ok && restore_lm_ok, "Renderer: ApplyAppearance 恢复默认 (font12/input128/list13/hint5)",
+            "meta font=" . meta_rest.font_size . ", input=" . meta_rest.input_alpha . ", list=" . meta_rest.list_idle_alpha . ", hint=" . meta_rest.text_hint . ", scale=" . lm_rest.font_scale)
+
+        ; ---- Tab 快路径锚点锁定 ----
+        renderer.Render(_MakeRenderState("f", items_tab, 1, 1.0), anchor200)
         rects0 := renderer.GetWindowRects()
-        in_cnt0 := renderer.input_render_count
-        li_cnt0 := renderer.list_render_count
+        meta0 := renderer.GetMeta()
+        in_cnt0 := meta0.in_render_count
+        li_cnt0 := meta0.list_render_count
         _check(rects0.input.visible && rects0.list.visible, "Renderer: Render 后双窗可见",
             "in_vis=" . rects0.input.visible . ", list_vis=" . rects0.list.visible)
 
         renderer.RenderListSelection(2)
         rects1 := renderer.GetWindowRects()
+        meta1 := renderer.GetMeta()
         _check(rects1.input.x == rects0.input.x && rects1.input.y == rects0.input.y && rects1.list.x == rects0.list.x && rects1.list.y == rects0.list.y,
             "Renderer: Tab 快路径锚点锁定",
             "in0=" . rects0.input.x . "," . rects0.input.y . " in1=" . rects1.input.x . "," . rects1.input.y . " li0=" . rects0.list.x . "," . rects0.list.y . " li1=" . rects1.list.x . "," . rects1.list.y)
-        _check(renderer.input_render_count == in_cnt0, "Renderer: Tab 快路径输入框零重绘",
-            "before=" . in_cnt0 . ", after=" . renderer.input_render_count)
-        _check(renderer.list_render_count == li_cnt0 + 1, "Renderer: Tab 快路径列表仅重绘 1 次",
-            "before=" . li_cnt0 . ", after=" . renderer.list_render_count)
+        _check(meta1.in_render_count == in_cnt0, "Renderer: Tab 快路径输入框零重绘",
+            "before=" . in_cnt0 . ", after=" . meta1.in_render_count)
+        _check(meta1.list_render_count == li_cnt0 + 1, "Renderer: Tab 快路径列表仅重绘 1 次",
+            "before=" . li_cnt0 . ", after=" . meta1.list_render_count)
 
-        ; ---- 底边上翻测试 ----
+        ; ---- 底边上翻 ----
         anchor_bottom := { x: 200, y: 1020, work_area: wa96, scale: 1.0 }
-        renderer.Render(_MakeRenderState("f", items_tab, 1, "LIVE", 1.0), anchor_bottom)
+        renderer.Render(_MakeRenderState("f", items_tab, 1, 1.0), anchor_bottom)
         rects_flip := renderer.GetWindowRects()
         _check(rects_flip.input.y == 1020 && rects_flip.list.y < rects_flip.input.y && rects_flip.list.y >= 0,
             "Renderer: 底边仅列表上翻",
             "in_y=" . rects_flip.input.y . ", list_y=" . rects_flip.list.y . ", list_h=" . rects_flip.list.h)
 
-        ; ---- 200 帧稳定性与零泄漏 ----
+        ; ---- 预热后 200 帧稳定性与零泄漏（仅使用公开 API） ----
         metrics := PerfMetrics()
         warm_queries := ["f", "fx", "m", "ze", "f"]
         for q in warm_queries {
-            items := _SafeMatch(matcher_obj, q)
-            renderer.Render(_MakeRenderState(q, items, 1, "DRY", 1.0))
+            items := _SafeMatch(q)
+            renderer.Render(_MakeRenderState(q, items, 1, 1.0), anchor200)
         }
-        ; 预热滚动条轨道/滑块（常态与悬停色）画刷，避免计入后续 200 帧增量
         items15_warm := _MakeItems15()
-        renderer.Render(_MakeRenderState("k", items15_warm, 1, "DRY", 1.0, 0))
-        renderer._is_hovered := true
-        renderer.Render(_MakeRenderState("k", items15_warm, 1, "DRY", 1.0, 3))
-        renderer._is_hovered := false
-        ; 确保滚动条三种颜色画刷已进入缓存，不计入 200 帧增量
-        try renderer._Brush(0x387D7D99)
-        try renderer._Brush(0xA85F6B8A)
-        try renderer._Brush(0xD83566A6)
+        for sc in [1.0, 1.25, 1.5] {
+            renderer.SetTextHint(5)
+            renderer.Render(_MakeRenderState("k", items15_warm, 1, sc, 0), anchor200)
+            renderer.SetTextHint(2)
+            renderer.Render(_MakeRenderState("k", items15_warm, 1, sc, 3), anchor200)
+        }
+        renderer.SetTextHint(5)
+        renderer.SetHoverForTest(true, 200)
+        renderer.Render(_MakeRenderState("k", items15_warm, 1, 1.0, 3), anchor200)
+        renderer.SetHoverForTest(false, 200)
+        renderer.Render(_MakeRenderState("k", items15_warm, 1, 1.0, 0), anchor200)
 
         metrics.SnapshotMemory("before")
 
         queries := ["f", "fx", "m", "ze"]
         scales := [1.0, 1.25, 1.5]
-        mode_tags := ["DRY", "LIVE"]
         fg_changed := 0
         items15_stable := _MakeItems15()
-
+        cur_hint := 5
         Loop 200 {
             idx := A_Index
-            if (Mod(idx, 50) == 0)
-                renderer.ToggleTextHint()
+            if (Mod(idx, 50) == 0) {
+                cur_hint := (cur_hint == 5) ? 2 : 5
+                renderer.SetTextHint(cur_hint)
+            }
             q := queries[Mod(idx - 1, queries.Length) + 1]
             sc := scales[Mod(idx - 1, scales.Length) + 1]
-            tag := mode_tags[Mod(idx - 1, mode_tags.Length) + 1]
 
             mt0 := metrics.BeginTick()
-            if (Mod(idx, 2) == 0)
+            if (Mod(idx, 2) == 0) {
                 items := items15_stable
-            else
-                items := _SafeMatch(matcher_obj, q)
+                off := Mod(idx - 1, 8)
+            } else {
+                items := _SafeMatch(q)
+                off := 0
+            }
             match_us := metrics.ElapsedUs(mt0)
 
-            state := _MakeRenderState(q, items, 1, tag, sc, (Mod(idx, 2) == 0) ? Mod(idx - 1, 8) : 0)
+            state := _MakeRenderState(q, items, 1, sc, off)
             fg_before := DllCall("GetForegroundWindow", "Ptr")
             rt0 := metrics.BeginTick()
-            renderer.Render(state)
+            renderer.Render(state, anchor200)
             render_us := metrics.ElapsedUs(rt0)
             fg_after := DllCall("GetForegroundWindow", "Ptr")
-
             if (fg_after != fg_before)
                 fg_changed++
             metrics.RecordFrame(match_us, render_us, fg_before, fg_after)
         }
-
         metrics.SnapshotMemory("after_200")
-        in_total := renderer.input_render_count
-        li_total := renderer.list_render_count
+
+        meta_end := renderer.GetMeta()
+        in_total := meta_end.in_render_count
+        li_total := meta_end.list_render_count
         _out("[METRIC] render_counts input=" . in_total . " list=" . li_total)
         _check(in_total > 0 && li_total > 0, "Renderer: 双窗渲染计数 > 0", "input=" . in_total . ", list=" . li_total)
 
@@ -422,20 +503,47 @@ TestRenderer(matcher_obj) {
         rects_hidden := renderer.GetWindowRects()
         _check(!rects_hidden.input.visible && !rects_hidden.list.visible, "Renderer: Hide 双窗隐藏",
             "in_vis=" . rects_hidden.input.visible . ", list_vis=" . rects_hidden.list.visible)
-        renderer.Destroy()
-        destroyed := true
 
         sum := metrics.GetSummary()
         _out("[METRIC] count=" . sum.count . " render_p50=" . Round(sum.render_p50, 2) . "us render_p95=" . Round(sum.render_p95, 2) . "us render_max=" . Round(sum.render_max, 2) . "us delta_gdi=" . sum.delta_gdi . " delta_user=" . sum.delta_user . " delta_ws_kb=" . sum.delta_ws_kb)
         _out("[METRIC] match_p50=" . Round(sum.match_p50, 2) . "us match_p95=" . Round(sum.match_p95, 2) . "us focus_steal_count=" . sum.focus_steal_count)
-
         _check(sum.count == 200, "Renderer: 采样帧数 == 200", "count=" . sum.count)
         _check(sum.focus_steal_count == 0 && fg_changed == 0, "Renderer: 零焦点抢占", "focus_steal_count=" . sum.focus_steal_count . ", fg_changed=" . fg_changed)
         _check(sum.delta_gdi <= 2, "Renderer: delta_gdi <= 2", "delta_gdi=" . sum.delta_gdi)
         _check(sum.delta_user <= 2, "Renderer: delta_user <= 2", "delta_user=" . sum.delta_user)
+
+        ; ---- GDI+ 引用计数：第二实例 Destroy 后首实例仍可正常渲染 ----
+        r2 := GdipLayeredRenderer()
+        r2.Render(_MakeRenderState("k", items15_stable, 1, 1.0, 0), anchor200)
+        r2_rects := r2.GetWindowRects()
+        _check(r2_rects.input.visible && r2_rects.list.visible, "Renderer: 第二实例可正常渲染",
+            "in_vis=" . r2_rects.input.visible . ", list_vis=" . r2_rects.list.visible)
+        r2.Hide()
+        r2.Destroy()
+        r2_destroyed := true
+
+        meta_before_r2 := renderer.GetMeta()
+        renderer.Render(_MakeRenderState("k", items15_stable, 1, 1.0, 0), anchor200)
+        rects_after_r2 := renderer.GetWindowRects()
+        meta_after_r2 := renderer.GetMeta()
+        _check(rects_after_r2.input.visible && rects_after_r2.list.visible && meta_after_r2.in_render_count > meta_before_r2.in_render_count && meta_after_r2.list_render_count > meta_before_r2.list_render_count,
+            "Renderer: 第二实例 Destroy 后首实例仍可正常渲染",
+            "in=" . meta_before_r2.in_render_count . "->" . meta_after_r2.in_render_count . ", list=" . meta_before_r2.list_render_count . "->" . meta_after_r2.list_render_count)
+
+        renderer.Hide()
+        rects_hidden2 := renderer.GetWindowRects()
+        _check(!rects_hidden2.input.visible && !rects_hidden2.list.visible, "Renderer: 首实例 Hide 双窗隐藏",
+            "in_vis=" . rects_hidden2.input.visible . ", list_vis=" . rects_hidden2.list.visible)
+        renderer.Destroy()
+        destroyed := true
+        _check(true, "Renderer: 首实例 Destroy 无崩溃")
     } catch as e {
-        _check(false, "Renderer: 200 次渲染流程", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+        _check(false, "Renderer: 渲染/稳定性/引用计数流程", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
     } finally {
+        if (!r2_destroyed && r2 != "" && IsObject(r2)) {
+            try r2.Hide()
+            try r2.Destroy()
+        }
         if (!destroyed && renderer != "" && IsObject(renderer)) {
             try renderer.Hide()
             try renderer.Destroy()
@@ -452,67 +560,74 @@ TestListScrollAndClick() {
         wa96 := { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96, scale: 1.0 }
         anchor200 := { x: 200, y: 200, work_area: wa96, scale: 1.0 }
         items15 := _MakeItems15()
-        renderer.Render(_MakeRenderState("k", items15, 1, "DRY", 1.0, 0), anchor200)
+        lm := renderer.GetLayoutMetrics()
+        vis_rows := lm.visible_rows
+        row_h_first := lm.row_h_first
+        row_h_rest := lm.row_h_rest
+        top_pad := lm.list_top_pad
+        bottom_bar_h := lm.list_bottom_bar_h
+        max_off := Max(0, items15.Length - vis_rows)
+
+        renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 0), anchor200)
         st := renderer._last_list_state
         _check(st.selected_idx == 1 && st.scroll_offset == 0,
             "ListScroll: 初始 selected=1 scroll=0", "sel=" . st.selected_idx . ", scroll=" . st.scroll_offset)
 
-        ; 0) 双窗联合包围盒与同步透明度联动（空闲 128/13 <-> 悬停 245/245；状态卡 245）
-        meta_init := renderer.GetMeta()
-        _check(meta_init.input_cur_alpha == 128 && meta_init.list_cur_alpha == 13,
-            "HudFade: 双窗空闲初态 128/13", "in=" . meta_init.input_cur_alpha . ", list=" . meta_init.list_cur_alpha)
-        rects_u := renderer.GetWindowRects()
-        gap_y := rects_u.input.y + rects_u.input.h + 2
-        _check(renderer._IsPointInHudUnion(rects_u.input.x + 20, gap_y, 4) == true,
-            "HudFade: 联合包围盒覆盖 4px 缝隙", "y=" . gap_y)
-        _check(renderer._IsPointInHudUnion(rects_u.input.x - 50, rects_u.input.y, 4) == false,
-            "HudFade: 联合包围盒排除外部", "x=" . (rects_u.input.x - 50))
-        renderer._is_hovered := true
-        renderer._StartFadeTo(true)
-        renderer._anim_start_tick := A_TickCount - 75
-        renderer._StepFade()
-        _check(renderer._input_cur_alpha > 128 && renderer._input_cur_alpha < 245
-            && renderer._cur_alpha > 13 && renderer._cur_alpha < 245,
-            "HudFade: 悬停过渡中途双窗同步推进", "in=" . renderer._input_cur_alpha . ", list=" . renderer._cur_alpha)
-        renderer._anim_start_tick := A_TickCount - 200
-        renderer._StepFade()
-        _check(renderer._input_cur_alpha == 245 && renderer._cur_alpha == 245 && !renderer._anim_timer_active,
-            "HudFade: 悬停完成双窗统一 245 且停表", "in=" . renderer._input_cur_alpha . ", list=" . renderer._cur_alpha . ", anim=" . renderer._anim_timer_active)
-        renderer._is_hovered := false
-        renderer._StartFadeTo(false)
-        renderer._anim_start_tick := A_TickCount - 200
-        renderer._StepFade()
-        _check(renderer._input_cur_alpha == 128 && renderer._cur_alpha == 13 && !renderer._anim_timer_active,
-            "HudFade: 移出完成双窗回落 128/13 且停表", "in=" . renderer._input_cur_alpha . ", list=" . renderer._cur_alpha)
+        ; 悬停淡入淡出：公开 SetHoverForTest 驱动
+        as_init := renderer.GetAlphaState()
+        _check(as_init.input_cur_alpha == 128 && as_init.cur_alpha == 13,
+            "HudFade: 双窗空闲初态 128/13", "in=" . as_init.input_cur_alpha . ", list=" . as_init.cur_alpha)
+        renderer.SetHoverForTest(true, 75)
+        as_mid_in := renderer.GetAlphaState()
+        _check(as_mid_in.input_cur_alpha > 128 && as_mid_in.input_cur_alpha < 245 && as_mid_in.cur_alpha > 13 && as_mid_in.cur_alpha < 245,
+            "HudFade: 悬停过渡中途双窗同步推进", "in=" . as_mid_in.input_cur_alpha . ", list=" . as_mid_in.cur_alpha)
+        renderer.SetHoverForTest(true, 200)
+        as_hover := renderer.GetAlphaState()
+        lm_hover := renderer.GetLayoutMetrics()
+        _check(as_hover.input_cur_alpha == 245 && as_hover.cur_alpha == 245 && !lm_hover.anim_active,
+            "HudFade: 悬停完成双窗统一 245 且停表", "in=" . as_hover.input_cur_alpha . ", list=" . as_hover.cur_alpha . ", anim=" . lm_hover.anim_active)
+        renderer.SetHoverForTest(false, 75)
+        as_mid_out := renderer.GetAlphaState()
+        _check(as_mid_out.input_cur_alpha > 128 && as_mid_out.input_cur_alpha < 245 && as_mid_out.cur_alpha > 13 && as_mid_out.cur_alpha < 245,
+            "HudFade: 移出过渡中途双窗同步回落", "in=" . as_mid_out.input_cur_alpha . ", list=" . as_mid_out.cur_alpha)
+        renderer.SetHoverForTest(false, 200)
+        as_idle := renderer.GetAlphaState()
+        lm_idle := renderer.GetLayoutMetrics()
+        _check(as_idle.input_cur_alpha == 128 && as_idle.cur_alpha == 13 && !lm_idle.anim_active,
+            "HudFade: 移出完成双窗回落 128/13 且停表", "in=" . as_idle.input_cur_alpha . ", list=" . as_idle.cur_alpha . ", anim=" . lm_idle.anim_active)
+
         renderer.RenderStatusOnly("无法连接到当前 CATIA 窗口", anchor200)
-        _check(renderer._input_cur_alpha == 245,
-            "HudFade: 错误/状态短闪保持 245 高清", "in=" . renderer._input_cur_alpha)
-        renderer.Render(_MakeRenderState("k", items15, 1, "DRY", 1.0, 0), anchor200)
+        as_flash := renderer.GetAlphaState()
+        _check(as_flash.input_cur_alpha == 245, "HudFade: 错误/状态短闪保持 245 高清", "in=" . as_flash.input_cur_alpha)
+        renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 0), anchor200)
         st := renderer._last_list_state
 
         ; 1) 滚轮下滚 2 格：仅 scroll_offset 变，selected_idx 不变，输入框零重绘
-        in_cnt0 := renderer.input_render_count
-        li_cnt0 := renderer.list_render_count
+        meta_sc0 := renderer.GetMeta()
+        in_cnt0 := meta_sc0.in_render_count
+        li_cnt0 := meta_sc0.list_render_count
         renderer.RenderListSelection(1, 2)
         _check(st.selected_idx == 1 && st.scroll_offset == 2,
             "ListScroll: RenderListSelection(1,2) 高亮不变 scroll=2", "sel=" . st.selected_idx . ", scroll=" . st.scroll_offset)
-        _check(renderer.input_render_count == in_cnt0,
-            "ListScroll: 滚轮快路径输入框零重绘", "before=" . in_cnt0 . ", after=" . renderer.input_render_count)
-        _check(renderer.list_render_count == li_cnt0 + 1,
-            "ListScroll: 滚轮快路径列表重绘 1 次", "before=" . li_cnt0 . ", after=" . renderer.list_render_count)
+        meta_sc1 := renderer.GetMeta()
+        _check(meta_sc1.in_render_count == in_cnt0,
+            "ListScroll: 滚轮快路径输入框零重绘", "before=" . in_cnt0 . ", after=" . meta_sc1.in_render_count)
+        _check(meta_sc1.list_render_count == li_cnt0 + 1,
+            "ListScroll: 滚轮快路径列表重绘 1 次", "before=" . li_cnt0 . ", after=" . meta_sc1.list_render_count)
 
         ; 2) 越界 clamp
         renderer.RenderListSelection(1, 99)
-        _check(st.scroll_offset == 7, "ListScroll: scroll=99 clamp 到 7", "scroll=" . st.scroll_offset)
+        _check(st.scroll_offset == max_off, "ListScroll: scroll=99 clamp 到 max_off=" . max_off, "scroll=" . st.scroll_offset)
         renderer.RenderListSelection(1, -5)
         _check(st.scroll_offset == 0, "ListScroll: scroll=-5 clamp 到 0", "scroll=" . st.scroll_offset)
 
-        ; 3) HitTestListItem 精确命中
+        ; 3) HitTestListItem 精确命中（行高/边距取自 GetLayoutMetrics）
         renderer.RenderListSelection(1, 3)
         rects := renderer.GetWindowRects()
-        hit_mid := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + 2 + 23 + 10)
+        hit_y := rects.list.y + top_pad + row_h_first + Round(row_h_rest / 2)
+        hit_mid := renderer.HitTestListItem(rects.list.x + 50, hit_y)
         _check(hit_mid == 5, "HitTestListItem: scroll=3 第 2 可见行 -> 5", "hit=" . hit_mid)
-        hit_footer := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + rects.list.h - 8)
+        hit_footer := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + rects.list.h - Round(bottom_bar_h / 2))
         _check(hit_footer == 0, "HitTestListItem: 底栏区域 -> 0", "hit=" . hit_footer)
         hit_out := renderer.HitTestListItem(rects.list.x - 10, rects.list.y + 10)
         _check(hit_out == 0, "HitTestListItem: 列表外 -> 0", "hit=" . hit_out)
@@ -525,8 +640,9 @@ TestListScrollAndClick() {
             "IsPointInList: 列表内 true / 列表外与输入框内 false",
             "in=" . in_hit . ", out=" . out_hit . ", input=" . inp_hit)
 
-        ; 5) BlindTypingInput 状态机：ensure visible / 滚轮不改 selected / 悬停保 scroll
-        bt := BlindTypingInput("", renderer, "", "", "", "CATAfrGeneralWks", "", 0)
+        ; 5) BlindTypingInput 状态机：新构造签名 + SetActiveWorkbench
+        bt := BlindTypingInput("", renderer, "", "")
+        bt.SetActiveWorkbench("CATAfrGeneralWks", "通用")
         bt.running := true
         bt.buffer := "k"
         bt.matches := items15
@@ -535,23 +651,25 @@ TestListScrollAndClick() {
         renderer.RenderListSelection(1, 0)
         Loop 9
             bt._MoveSelection(1)
-        _check(bt.selected_idx == 10 && bt.scroll_offset == 2,
-            "BlindTyping: 9 次移动 ensure visible -> sel=10 scroll=2",
+        exp_sel := 1 + 9
+        exp_scroll := exp_sel - vis_rows
+        _check(bt.selected_idx == exp_sel && bt.scroll_offset == exp_scroll,
+            "BlindTyping: 9 次移动 ensure visible -> sel=" . exp_sel . " scroll=" . exp_scroll,
             "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
-        _check(st.selected_idx == 10 && st.scroll_offset == 2,
+        _check(st.selected_idx == exp_sel && st.scroll_offset == exp_scroll,
             "BlindTyping: ensure visible 同步到列表状态",
             "sel=" . st.selected_idx . ", scroll=" . st.scroll_offset)
         bt._ScrollList(-1)
-        _check(bt.scroll_offset == 1 && bt.selected_idx == 10,
+        _check(bt.scroll_offset == exp_scroll - 1 && bt.selected_idx == exp_sel,
             "BlindTyping: 滚轮上滚仅改 scroll 不改 selected",
             "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
         bt._ScrollList(-1)
         bt._ScrollList(-1)
-        _check(bt.scroll_offset == 0 && bt.selected_idx == 10,
+        _check(bt.scroll_offset == 0 && bt.selected_idx == exp_sel,
             "BlindTyping: 滚轮顶部 clamp 不回绕",
             "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
         bt._ScrollList(1)
-        _check(bt.scroll_offset == 1 && bt.selected_idx == 10,
+        _check(bt.scroll_offset == 1 && bt.selected_idx == exp_sel,
             "BlindTyping: 滚轮下滚 1 行",
             "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
         bt._OnHoverItem(4)
@@ -599,6 +717,29 @@ TestListScrollAndClick() {
             "Renderer: state.scroll_offset 传入渲染",
             "scroll=" . renderer._last_list_state.scroll_offset)
 
+        ; 5d) 失败短闪保留原锚点
+        renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 0), anchor200)
+        before_rect := renderer.GetWindowRects().input
+        fail_r := _FailExecuteRecorder()
+        bt.renderer := renderer
+        bt.matcher := ""
+        bt.on_execute := ObjBindMethod(fail_r, "OnExec")
+        bt.buffer := "k"
+        bt.matches := items15
+        bt.selected_idx := 1
+        bt.scroll_offset := 0
+        bt.target_hwnd := 0
+        bt.status_text := ""
+        bt._anchor_rect := { x: 200, y: 200, w: before_rect.w, h: before_rect.h, scale: 1.0, work_area: wa96 }
+        bt._Commit()
+        after_rect := renderer.GetWindowRects().input
+        ; 状态短闪为 34 DIP 单行卡片，锚点 x/y/w 应与提交前输入框一致（高度由 36 变 34 属正常）
+        _check(fail_r.called == 1 && bt.buffer == "" && bt.matches.Length == 0 && after_rect.visible && after_rect.x == before_rect.x && after_rect.y == before_rect.y && after_rect.w == before_rect.w,
+            "BlindTyping: 失败短闪保留原锚点",
+            "called=" . fail_r.called . ", before=" . before_rect.x . "," . before_rect.y . "," . before_rect.w . "," . before_rect.h . ", after=" . after_rect.x . "," . after_rect.y . "," . after_rect.w . "," . after_rect.h)
+        try SetTimer(bt._status_timer, 0)
+        bt.status_text := ""
+
         renderer.Hide()
         renderer.Destroy()
         destroyed := true
@@ -613,13 +754,37 @@ TestListScrollAndClick() {
 }
 
 main() {
-    _out("[INFO] UCLC HUD POC headless self-test")
-    TestWorkbenchResolver()
-    matcher_obj := TestMatcher()
-    TestDpi()
-    TestBifrostAdapter()
-    TestRenderer(matcher_obj)
-    TestListScrollAndClick()
+    _out("[INFO] UCLC HUD headless self-test")
+    try {
+        TestWorkbench()
+    } catch as e {
+        _check(false, "TestWorkbench 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    }
+    try {
+        TestCommandIndex()
+    } catch as e {
+        _check(false, "TestCommandIndex 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    }
+    try {
+        TestDpi()
+    } catch as e {
+        _check(false, "TestDpi 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    }
+    try {
+        TestFocusGuard()
+    } catch as e {
+        _check(false, "TestFocusGuard 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    }
+    try {
+        TestRenderer()
+    } catch as e {
+        _check(false, "TestRenderer 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    }
+    try {
+        TestListScrollAndClick()
+    } catch as e {
+        _check(false, "TestListScrollAndClick 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    }
 
     _out("[SUMMARY] PASS=" . g_passed . " FAIL=" . g_errors.Length)
     if (g_errors.Length > 0) {

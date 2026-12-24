@@ -1344,9 +1344,10 @@ class GdipLayeredRenderer {
         wb_text := String(wb_display)
         if (wb_text == "")
             wb_text := this._ShortWorkbench(active_wb)
-        wb_w := 104 * scale
+        wb_tw := this._MeasureText(gfx, wb_text, this._font_desc, this._fmt_near)
+        wb_w := Max(32 * scale, Min(150 * scale, Ceil(wb_tw) + 6 * scale))
         wb_x := right_edge - wb_w
-        this._DrawText(gfx, wb_text, this._font_small, wb_x, 0, wb_w, h, this._fmt_far, 0xFF4F556D)
+        this._DrawText(gfx, wb_text, this._font_desc, wb_x, 0, wb_w, h, this._fmt_far, 0xFF4F556D)
 
         ; 微凹白底输入槽（模拟 CATIA Power-Input 文本框）
         box_x := 8 * scale
@@ -1409,23 +1410,31 @@ class GdipLayeredRenderer {
                     this._FillRect(gfx, row_x + border_w, row_y + border_w, 3 * scale, row_h - border_w * 2, 0xFFFF7300)
                 }
 
-                ; 紧凑别名键帽徽章
+                ; 紧凑别名键帽徽章（无别名回退成 Command ID 时隐藏键帽，仅画淡短横，避免重复出现 CATAf...）
                 ab_x := row_x + 7 * scale
                 ab_w := 44 * scale
                 ab_h := 16 * scale
                 ab_y := row_y + (row_h - ab_h) / 2
-                if (is_sel) {
-                    ab_bg := 0xFFFF7300
-                    ab_bd := 0xFFD95B00
-                    ab_fg := 0xFFFFFFFF
+                alias_str := String(item.alias)
+                cmd_str := String(item.cmd_id)
+                has_real_alias := (alias_str != "" && StrCompare(alias_str, cmd_str, false) != 0)
+                if (has_real_alias) {
+                    if (is_sel) {
+                        ab_bg := 0xFFFF7300
+                        ab_bd := 0xFFD95B00
+                        ab_fg := 0xFFFFFFFF
+                    } else {
+                        ab_bg := 0xFFF5F6FB
+                        ab_bd := 0xFF9C9FB8
+                        ab_fg := 0xFF245291
+                    }
+                    this._FillRoundRect(gfx, ab_x, ab_y, ab_w, ab_h, 2 * scale, ab_bg)
+                    this._StrokeRoundRect(gfx, ab_x, ab_y, ab_w, ab_h, 2 * scale, ab_bd, border_w)
+                    this._DrawText(gfx, alias_str, this._font_alias, ab_x, ab_y, ab_w, ab_h, this._fmt_center, ab_fg)
                 } else {
-                    ab_bg := 0xFFF5F6FB
-                    ab_bd := 0xFF9C9FB8
-                    ab_fg := 0xFF245291
+                    dash_fg := is_sel ? 0xAAFFFFFF : 0xFF8C93A8
+                    this._DrawText(gfx, "—", this._font_small, ab_x, ab_y, ab_w, ab_h, this._fmt_center, dash_fg)
                 }
-                this._FillRoundRect(gfx, ab_x, ab_y, ab_w, ab_h, 2 * scale, ab_bg)
-                this._StrokeRoundRect(gfx, ab_x, ab_y, ab_w, ab_h, 2 * scale, ab_bd, border_w)
-                this._DrawText(gfx, String(item.alias), this._font_alias, ab_x, ab_y, ab_w, ab_h, this._fmt_center, ab_fg)
 
                 ; 描述
                 right_edge := base_right_edge
@@ -1481,16 +1490,24 @@ class GdipLayeredRenderer {
         this._FillRect(gfx, 0, footer_y + border_w, w, border_w, 0xCCFFFFFF)
         footer_text := (status_text != "") ? status_text : "滚轮滚动 · 单击/Enter 执行 · Esc 清空"
         hint_tag := this.GetTextHintTag()
-        hint_w := w - 62 * scale
+        tag_tw := this._MeasureText(gfx, hint_tag, this._font_small_bold, this._fmt_near)
+        tag_w := Max(28 * scale, Ceil(tag_tw) + 6 * scale)
+        tag_x := w - 10 * scale - tag_w
+        left_right_edge := tag_x - 6 * scale
         if (total > 8) {
-            hint_w := w - 106 * scale
-            range_label := Format("{1}-{2}/{3}", off + 1, off + vis, total)
-            this._DrawText(gfx, range_label, this._font_small_bold, w - 96 * scale, footer_y + border_w, 46 * scale, footer_h - border_w, this._fmt_far, 0xFF4F556D)
+            cur_num := Max(1, Min(Integer(selected_idx), total))
+            count_label := Format("{1}/{2}", cur_num, total)
+            cnt_tw := this._MeasureText(gfx, count_label, this._font_small_bold, this._fmt_near)
+            cnt_w := Ceil(cnt_tw) + 8 * scale
+            cnt_x := tag_x - 6 * scale - cnt_w
+            this._DrawText(gfx, count_label, this._font_small_bold, cnt_x, footer_y + border_w, cnt_w, footer_h - border_w, this._fmt_far, 0xFF4F556D)
+            left_right_edge := cnt_x - 6 * scale
         }
-        if (hint_w < 40 * scale)
-            hint_w := 40 * scale
-        this._DrawText(gfx, footer_text, this._font_small, 10 * scale, footer_y + border_w, hint_w - 10 * scale, footer_h - border_w, this._fmt_near, 0xFF454B63)
-        this._DrawText(gfx, hint_tag, this._font_small_bold, w - 50 * scale, footer_y + border_w, 40 * scale, footer_h - border_w, this._fmt_far, 0xFF245291)
+        left_w := left_right_edge - 10 * scale
+        if (left_w < 40 * scale)
+            left_w := 40 * scale
+        this._DrawText(gfx, footer_text, this._font_small, 10 * scale, footer_y + border_w, left_w, footer_h - border_w, this._fmt_near, 0xFF454B63)
+        this._DrawText(gfx, hint_tag, this._font_small_bold, tag_x, footer_y + border_w, tag_w, footer_h - border_w, this._fmt_far, 0xFF245291)
     }
 
     _DrawStatusScene(gfx, w, h, scale, status_text) {

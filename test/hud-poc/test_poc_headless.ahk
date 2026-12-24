@@ -159,7 +159,9 @@ TestRenderer(matcher) {
     try {
         renderer := GdipLayeredRenderer()
         meta := renderer.GetMeta()
-        _check(meta.name == "GDI+ Layered", "Renderer: GetMeta().name", meta.name)
+        _check(meta.name == "GDI+ DWM-Rounded", "Renderer: GetMeta().name", meta.name)
+        _check(meta.dwm_corner_hr == 0, "Renderer: DWM DWMWCP_ROUND == S_OK", "hr=" . Format("0x{:08X}", meta.dwm_corner_hr & 0xFFFFFFFF))
+        _check(meta.alpha_idle == 140 && meta.alpha_hover == 245, "Renderer: alpha 55%/96%", "idle=" . meta.alpha_idle . ", hover=" . meta.alpha_hover)
 
         metrics := PerfMetrics()
 
@@ -179,6 +181,8 @@ TestRenderer(matcher) {
 
         Loop 200 {
             idx := A_Index
+            if (Mod(idx, 50) == 0)
+                renderer.ToggleTextHint()
             q := queries[Mod(idx - 1, queries.Length) + 1]
             sc := scales[Mod(idx - 1, scales.Length) + 1]
             tag := mode_tags[Mod(idx - 1, mode_tags.Length) + 1]

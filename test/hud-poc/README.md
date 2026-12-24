@@ -1,6 +1,6 @@
 # UCLC HUD POC
 
-CATIA 命令输入 HUD 的概念验证目录：纯 AHK v2 + 系统 `gdiplus.dll` 分层透明自绘，零新增外部 DLL。
+CATIA 命令输入 HUD 的概念验证目录：纯 AHK v2 + 系统 `gdiplus.dll` / `dwmapi.dll`（DWM 原生 Win11 `8 DIP` 圆角/阴影 + 整窗半透明悬停渐变），零新增外部 DLL。
 
 ## 目录说明
 
@@ -14,7 +14,7 @@ test/hud-poc/
 │  ├─ PerfMetrics.ahk             帧耗时与 GDI/USER 对象统计
 │  └─ BlindTypingInput.ahk        盲打输入状态机
 ├─ renderers/
-│  └─ GdipLayeredRenderer.ahk     GDI+ + UpdateLayeredWindow 渲染器
+│  └─ GdipLayeredRenderer.ahk     GDI+ DIB BitBlt + LWA_ALPHA 悬停半透明 + DWM 原生圆角渲染器
 ├─ poc_main.ahk                   主入口（托盘 + 热键）
 ├─ test_poc_headless.ahk          无头 CLI 自检（不需要 CATIA）
 └─ README.md                      本文件
@@ -38,6 +38,7 @@ AutoHotkey64.exe test\hud-poc\poc_main.ahk --demo
 
 | 快捷键 | 功能 |
 | --- | --- |
+| `F8` | A/B 热切文字渲染模式：`NoAA`（`SingleBitPerPixelGridFit=2`，无抗锯齿） / `CT`（`ClearTypeGridFit=5`） |
 | `F9` | 切换 `Dry-run` / `Bifrost Live` 执行模式，并同步 HUD 徽章 |
 | `F10` | 导出 `scratch/hud_poc/perf_report.txt` 与 `scratch/hud_poc/focus_guard_v5.csv`，短闪提示行数与 `p95` / `focus_steal_count` |
 | `F11` | 切换 `FocusGuard.demo_mode`（演示模式 / 严格 CATIA 模式） |

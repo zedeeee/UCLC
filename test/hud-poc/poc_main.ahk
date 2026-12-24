@@ -19,6 +19,7 @@ g_blind := ""
 OnExit(Cleanup)
 StartPoc()
 
+F8::ToggleTextHint()
 F9::ToggleLiveMode()
 F10::ExportReports()
 F11::ToggleDemoMode()
@@ -55,8 +56,19 @@ StartPoc() {
 
     ; 6. 托盘提示 + 短闪状态卡片
     mode_label := demo_mode ? "演示模式（任意窗口）" : "严格 CATIA 模式"
-    TrayTip("UCLC HUD POC 运行中 · " . mode_label . "`nF9 切换模式 · F10 导出报告 · F11 切换演示 · Ctrl+Alt+Q 退出", "UCLC HUD POC", 1)
-    g_blind.ShowStatusFlash("HUD POC 就绪 · F9 模式 · F10 导出 · F11 演示 · ^!q 退出", 2600)
+    TrayTip("UCLC HUD POC 运行中 · " . mode_label . "`nF8 字体抗锯齿 · F9 模式 · F10 导出 · F11 演示 · Ctrl+Alt+Q 退出", "UCLC HUD POC", 1)
+    g_blind.ShowStatusFlash("HUD POC 就绪 · F8 字体 · F9 模式 · F10 导出 · F11 演示 · ^!q 退出", 2600)
+}
+
+ToggleTextHint() {
+    global g_renderer, g_blind
+    try {
+        res := g_renderer.ToggleTextHint()
+        label := (res.hint == 2) ? "NoAA (SingleBitPerPixelGridFit)" : "CT (ClearTypeGridFit)"
+        g_blind.ShowStatusFlash("文字渲染: " . label, 1200)
+    } catch as e {
+        g_blind.ShowStatusFlash("切换字体模式失败: " . e.Message, 2000)
+    }
 }
 
 OnExecute(entry, hwnd) {

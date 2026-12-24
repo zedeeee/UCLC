@@ -56,7 +56,7 @@ StartPoc() {
     ; 6. 托盘提示 + 短闪状态卡片
     mode_label := demo_mode ? "演示模式（任意窗口）" : "严格 CATIA 模式"
     TrayTip("UCLC HUD POC 运行中 · " . mode_label . "`nF9 切换模式 · F10 导出报告 · F11 切换演示 · Ctrl+Alt+Q 退出", "UCLC HUD POC", 1)
-    g_blind.ShowStatusFlash("HUD POC 已就绪 · F9 模式 / F10 导出 / F11 演示 / ^!q 退出", 2600)
+    g_blind.ShowStatusFlash("HUD POC 就绪 · F9 模式 · F10 导出 · F11 演示 · ^!q 退出", 2600)
 }
 
 OnExecute(entry, hwnd) {

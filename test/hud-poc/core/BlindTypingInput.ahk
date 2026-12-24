@@ -49,15 +49,15 @@ class BlindTypingInput {
         this._status_timer := ObjBindMethod(this, "_OnStatusClear")
     }
 
-    _CondLetter() {
+    _CondLetter(*) {
         return this._CanCaptureLetter()
     }
 
-    _CondBuf() {
+    _CondBuf(*) {
         return this.running && this.IsBuffering()
     }
 
-    _CondEmptySpace() {
+    _CondEmptySpace(*) {
         return this._CanEmptySpaceRepeat()
     }
 
@@ -176,7 +176,7 @@ class BlindTypingInput {
         }
     }
 
-    _OnChar(ch) {
+    _OnChar(ch, *) {
         try {
             try SetTimer(this._status_timer, 0)
             this.status_text := ""
@@ -193,7 +193,7 @@ class BlindTypingInput {
         }
     }
 
-    _Backspace() {
+    _Backspace(*) {
         try {
             if (this.buffer == "")
                 return
@@ -209,7 +209,7 @@ class BlindTypingInput {
         }
     }
 
-    _MoveSelection(delta) {
+    _MoveSelection(delta, *) {
         try {
             n := this.matches.Length
             if (n == 0)
@@ -226,7 +226,7 @@ class BlindTypingInput {
         }
     }
 
-    _Commit() {
+    _Commit(*) {
         try {
             hwnd := this.target_hwnd
             entry := ""
@@ -242,7 +242,7 @@ class BlindTypingInput {
         }
     }
 
-    _Repeat() {
+    _Repeat(*) {
         try {
             res := FocusGuard.Evaluate("Space(Repeat)", true)
             if (res.allowed)
@@ -350,7 +350,7 @@ class BlindTypingInput {
         }
     }
 
-    Clear(reason := "") {
+    Clear(reason := "", *) {
         try SetTimer(this._ttl_timer, 0)
         this.buffer := ""
         this.matches := []

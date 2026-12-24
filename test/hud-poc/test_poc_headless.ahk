@@ -319,9 +319,9 @@ TestRenderer(matcher_obj) {
         _check(meta.name == "GDI+ DWM-Dual", "Renderer: GetMeta().name", meta.name)
         _check(meta.input_hwnd != 0 && meta.list_hwnd != 0 && meta.input_hwnd != meta.list_hwnd,
             "Renderer: 双独立窗口 hwnd", "input=" . meta.input_hwnd . ", list=" . meta.list_hwnd)
-        _check(meta.input_alpha == 255, "Renderer: 输入框 alpha == 255", "input_alpha=" . meta.input_alpha)
-        _check(meta.list_alpha_idle == 140 && meta.list_alpha_hover == 245,
-            "Renderer: 列表 alpha 140/245", "idle=" . meta.list_alpha_idle . ", hover=" . meta.list_alpha_hover)
+        _check(meta.input_alpha == 128, "Renderer: 输入框 alpha == 128", "input_alpha=" . meta.input_alpha)
+        _check(meta.list_alpha_idle == 13 && meta.list_alpha_hover == 245,
+            "Renderer: 列表 alpha 13/245", "idle=" . meta.list_alpha_idle . ", hover=" . meta.list_alpha_hover)
         _check(meta.dwm_corner_hr == 0, "Renderer: DWM DWMWCP_ROUND == S_OK", "hr=" . Format("0x{:08X}", meta.dwm_corner_hr & 0xFFFFFFFF))
 
         ; ---- Tab 锚点锁定测试 ----

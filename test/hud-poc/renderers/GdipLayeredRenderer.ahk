@@ -52,12 +52,13 @@ class GdipLayeredRenderer {
         this._last_rect := ""
         this._last_scale := 1.0
 
-        ; 列表整窗半透明：默认 55% (140) -> 鼠标移入列表矩形 (+4px) 平滑升至 96% (245)
-        this._alpha_idle := 140
+        ; 输入框固定 50% 不透明 (128)；列表默认 5% 不透明 (13) -> 鼠标移入列表矩形 (+4px) 平滑升至 96% (245)
+        this._input_alpha := 128
+        this._alpha_idle := 13
         this._alpha_hover := 245
-        this._cur_alpha := 140
-        this._target_alpha := 140
-        this._anim_start_alpha := 140
+        this._cur_alpha := 13
+        this._target_alpha := 13
+        this._anim_start_alpha := 13
         this._anim_start_tick := 0
         this._anim_duration_ms := 150
         this._is_hovered := false
@@ -162,7 +163,7 @@ class GdipLayeredRenderer {
             dll_deps: "gdiplus.dll, dwmapi.dll (system)",
             input_hwnd: this.input_hwnd,
             list_hwnd: this.list_hwnd,
-            input_alpha: 255,
+            input_alpha: this._input_alpha,
             list_alpha_idle: this._alpha_idle,
             list_alpha_hover: this._alpha_hover,
             list_cur_alpha: this._cur_alpha,
@@ -401,7 +402,7 @@ class GdipLayeredRenderer {
     _ApplyInputAlpha() {
         if (this._destroyed || !this.input_hwnd)
             return
-        DllCall("SetLayeredWindowAttributes", "Ptr", this.input_hwnd, "UInt", 0, "UChar", 255, "UInt", 2) ; LWA_ALPHA = 2，输入框恒 100% 不透明
+        DllCall("SetLayeredWindowAttributes", "Ptr", this.input_hwnd, "UInt", 0, "UChar", this._input_alpha, "UInt", 2) ; LWA_ALPHA = 2
     }
 
     _ApplyListAlpha(alpha) {

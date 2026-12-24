@@ -10,6 +10,8 @@ class BifrostAdapter {
     factory_symbol := ""
     dll_path := ""
     _bridge := ""
+    _wb_fail_until := Map()
+    _wb_cooldown_ms := 2000
 
     __New(dll_path := "", local_override_path := "") {
         SplitPath(A_LineFile, , &coreDir)
@@ -58,73 +60,94 @@ class BifrostAdapter {
         }
     }
 
-    _FailFast(msg) {
-        this.dry_run := true
-        this.last_status := "FAIL_FAST"
-        this.last_message := msg
-        return { ok: false, msg: msg }
+    _EnsureBridge() {
+        if (A_PtrSize != 8)
+            return { ok: false, msg: "尚未配置 CATIA 连接" }
+        if !FileExist(this.dll_path)
+            return { ok: false, msg: "尚未配置 CATIA 连接" }
+        if (this.module_name == "")
+            return { ok: false, msg: "尚未配置 CATIA 连接" }
+        if (this.factory_symbol == "")
+            return { ok: false, msg: "尚未配置 CATIA 连接" }
+        if !IsObject(this._bridge) {
+            try {
+                this._bridge := BifrostBridge(this.dll_path, this.module_name, this.factory_symbol, BifrostBridge.FLAG_BORROWED_PTR, 1500, 2000)
+            } catch {
+                return { ok: false, msg: "无法连接到当前 CATIA 窗口" }
+            }
+        }
+        return { ok: true, msg: "" }
+    }
+
+    GetActiveWorkbenchId(target_hwnd := 0) {
+        if (!this._EnsureBridge().ok)
+            return ""
+        hwnd := target_hwnd ? target_hwnd : WinActive("A")
+        if (!hwnd)
+            return ""
+        if (this._wb_fail_until.Has(hwnd) && A_TickCount < this._wb_fail_until[hwnd])
+            return ""
+        try {
+            app := this._bridge.get_by_hwnd(hwnd)
+            if (!IsObject(app)) {
+                this._wb_fail_until[hwnd] := A_TickCount + this._wb_cooldown_ms
+                return ""
+            }
+            wb := Trim(String(app.GetWorkbenchId()))
+            if (this._wb_fail_until.Has(hwnd))
+                this._wb_fail_until.Delete(hwnd)
+            return wb
+        } catch {
+            this._wb_fail_until[hwnd] := A_TickCount + this._wb_cooldown_ms
+            return ""
+        }
     }
 
     SetLiveMode(enable) {
         if (!enable) {
             this.dry_run := true
             this.last_status := "DRY_RUN"
-            this.last_message := "已切回 Dry-run 安全回显"
+            this.last_message := "已切回模拟模式"
             return { ok: true, msg: this.last_message }
         }
-        if (A_PtrSize != 8)
-            return this._FailFast("Fail-Fast: 需要 64 位 AutoHotkey v2")
-        if !FileExist(this.dll_path)
-            return this._FailFast("Fail-Fast: 未找到 Bifrost64.dll: " this.dll_path)
-        if (this.module_name == "")
-            return this._FailFast("Fail-Fast: 缺少 BifrostModule 配置")
-        if (this.factory_symbol == "")
-            return this._FailFast("Fail-Fast: 缺少 BifrostSymbol 配置")
-        if !this._bridge {
-            try {
-                this._bridge := BifrostBridge(this.dll_path, this.module_name, this.factory_symbol, BifrostBridge.FLAG_BORROWED_PTR, 1500, 2000)
-            } catch Error as e {
-                return this._FailFast("Fail-Fast: " e.Message)
-            }
+        br := this._EnsureBridge()
+        if (!br.ok) {
+            this.dry_run := true
+            this.last_status := "NOT_READY"
+            this.last_message := br.msg
+            return br
         }
         this.dry_run := false
         this.last_status := "LIVE"
-        this.last_message := "Live 模式已就绪 (Bifrost64.dll)"
+        this.last_message := "已切到真实执行"
         return { ok: true, msg: this.last_message }
     }
 
     Execute(entry, target_hwnd := 0) {
-        if (!entry.is_ascii) {
-            if (!this.dry_run)
-                return { ok: false, code: "NON_ASCII", msg: "Fail-Fast: 非 ASCII 命令 [" entry.cmd_id "] 需迁移为 CommandHeader ID" }
-            return { ok: true, code: "DRY_NON_ASCII", msg: "[DRY][待迁移] " entry.alias " -> " entry.cmd_id }
-        }
+        if (!entry.is_ascii)
+            return { ok: false, code: "NON_ASCII", silent: false, msg: "这条命令需要先迁移为 Command ID" }
         if (this.dry_run)
-            return { ok: true, code: "DRY_RUN", msg: Format("[DRY] {1} -> {2} ({3})", entry.alias, entry.cmd_id, entry.desc) }
+            return { ok: true, code: "DRY_RUN", silent: true, msg: "" }
 
         hwnd := target_hwnd
         if (!hwnd) {
             try hwnd := WinActive("A")
         }
         if (!hwnd)
-            return { ok: false, code: "NOT_READY", msg: "Fail-Fast: 无活动窗口" }
+            return { ok: false, code: "NOT_READY", silent: false, msg: "无法连接到当前 CATIA 窗口" }
         if (!IsObject(this._bridge))
-            return { ok: false, code: "NOT_READY", msg: "Fail-Fast: Bifrost 未初始化" }
+            return { ok: false, code: "NOT_READY", silent: false, msg: "无法连接到当前 CATIA 窗口" }
 
         app := ""
         try app := this._bridge.get_by_hwnd(hwnd)
-        if (!IsObject(app)) {
-            err := ""
-            try err := this._bridge.get_last_error()
-            if (err == "")
-                err := "目标窗口未就绪"
-            return { ok: false, code: "NOT_READY", msg: "Fail-Fast: " err }
-        }
+        if (!IsObject(app))
+            return { ok: false, code: "NOT_READY", silent: false, msg: "无法连接到当前 CATIA 窗口" }
+
         try {
             app.StartCommand(entry.cmd_id)
-            return { ok: true, code: "SENT", msg: "[LIVE] StartCommand -> " entry.cmd_id }
-        } catch Error as e {
-            return { ok: false, code: "ERR", msg: "Fail-Fast: " e.Message }
+            return { ok: true, code: "SENT", silent: true, msg: "" }
+        } catch {
+            return { ok: false, code: "ERR", silent: false, msg: "命令执行失败，请检查当前工作台" }
         }
     }
 

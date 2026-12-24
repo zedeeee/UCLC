@@ -1,6 +1,6 @@
 # UCLC HUD POC
 
-CATIA 命令输入 HUD 的概念验证目录：纯 AHK v2 + 系统 `gdiplus.dll` / `dwmapi.dll`（DWM 原生 Win11 `8 DIP` 圆角/阴影 + 整窗半透明悬停渐变），零新增外部 DLL。
+CATIA 命令输入 HUD 的概念验证目录：纯 AHK v2 + 系统 `gdiplus.dll` / `dwmapi.dll`（DWM 原生 Win11 `8 DIP` 圆角/阴影 + 双独立宿主窗口），零新增外部 DLL。
 
 ## 目录说明
 
@@ -9,16 +9,27 @@ test/hud-poc/
 ├─ core/                         核心逻辑
 │  ├─ DpiMonitorHelper.ahk        Per-Monitor V2 DPI 与工作区计算
 │  ├─ FocusGuard.ahk              前台焦点守卫（严格 CATIA / 演示模式）
-│  ├─ Matcher.ahk                 命令别名匹配
-│  ├─ BifrostAdapter.ahk          CATIA 执行适配（DRY / LIVE）
+│  ├─ WorkbenchResolver.ahk       CATIA 工作台 ID 归一化与中文显示名
+│  ├─ Matcher.ahk                 命令别名匹配（自动优先加载用户 commands.json）
+│  ├─ BifrostAdapter.ahk          CATIA 执行适配（模拟 / 真实执行）
 │  ├─ PerfMetrics.ahk             帧耗时与 GDI/USER 对象统计
 │  └─ BlindTypingInput.ahk        盲打输入状态机
 ├─ renderers/
-│  └─ GdipLayeredRenderer.ahk     GDI+ DIB BitBlt + LWA_ALPHA 悬停半透明 + DWM 原生圆角渲染器
+│  └─ GdipLayeredRenderer.ahk     双独立 DWM 圆角窗口 + 双 DIB BitBlt 渲染器
 ├─ poc_main.ahk                   主入口（托盘 + 热键）
 ├─ test_poc_headless.ahk          无头 CLI 自检（不需要 CATIA）
 └─ README.md                      本文件
 ```
+
+## 界面与行为
+
+- **双独立窗口**：
+  - **Window A（输入框胶囊）**：恒定 100% 不透明，显示橙色 `>` 提示符、光标与输入缓冲，右侧显示当前工作台中文短名（如“装配设计”“零件设计”）；仅模拟态最右侧显示极小浅琥珀角标“模拟”，真实执行态不显示角标。
+  - **Window B（候选列表面板）**：独立整窗半透明，默认 `55%`（alpha `140`），鼠标移入列表矩形（外扩 `4px`）后 `150ms` ease-out cubic 平滑提亮至 `96%`（alpha `245`），移出回落 `140`；两窗均保持鼠标穿透。
+- **定位**：输入框锚定在光标附近；候选列表默认位于输入框下方，间距 `4 DIP`，贴近屏幕底边时仅列表上翻到输入框上方，输入框位置不动。
+- **不自动消失**：输入缓冲不再有 TTL 自动清空；`Esc` / 点击鼠标 / 切换窗口时清空。
+- **提交结果**：成功执行后静默收起 HUD；失败时弹出口语化提示卡片，不再直接弹出工程师黑话。
+- **命令库加载**：`Matcher` 自动优先加载用户真实 `commands.json`（`kind = "USER"`），缺失时回退仓库自带 `data/commands.example.json`（`kind = "EXAMPLE"`）；启动短闪会提示当前使用的命令库。
 
 ## 启动
 
@@ -38,10 +49,11 @@ AutoHotkey64.exe test\hud-poc\poc_main.ahk --demo
 
 | 快捷键 | 功能 |
 | --- | --- |
-| `F8` | A/B 热切文字渲染模式：`NoAA`（`SingleBitPerPixelGridFit=2`，无抗锯齿） / `CT`（`ClearTypeGridFit=5`） |
-| `F9` | 切换 `Dry-run` / `Bifrost Live` 执行模式，并同步 HUD 徽章 |
-| `F10` | 导出 `scratch/hud_poc/perf_report.txt` 与 `scratch/hud_poc/focus_guard_v5.csv`，短闪提示行数与 `p95` / `focus_steal_count` |
-| `F11` | 切换 `FocusGuard.demo_mode`（演示模式 / 严格 CATIA 模式） |
+| `F7` | 在命令库工作台列表中循环切换手动工作台（演示/离线调试用），同步 HUD 工作台中文名并短闪提示 |
+| `F8` | A/B 热切文字渲染模式：`NoAA`（`SingleBitPerPixelGridFit=2`） / `CT`（`ClearTypeGridFit=5`），用于字体对比 |
+| `F9` | 切换模拟 / 真实执行模式，并同步 HUD 角标（模拟态显示“模拟”，真实态隐藏） |
+| `F10` | 导出 `scratch/hud_poc/perf_report.txt` 与 `scratch/hud_poc/focus_guard_v5.csv`，短闪“已导出诊断报告（N 条记录）” |
+| `F11` | 切换演示模式 / CATIA 模式（等价于 `FocusGuard.demo_mode`） |
 | `Ctrl+Alt+Q` | 安全退出并释放全部 GDI+/窗口资源 |
 
 ## V5 FocusGuard 类名采集步骤
@@ -66,13 +78,15 @@ AutoHotkey64.exe test\hud-poc\test_poc_headless.ahk
 
 检查内容：
 
-- `Matcher`：示例命令库加载、`f`/`gz`/`m`/`hdr`/`a`/空查询的匹配与排序；
+- `WorkbenchResolver`：`PrtCfg` / `Assembly` / `CATShapeDesignWorkbench` / 未知工作台的归一化与中文显示名；
+- `Matcher`：显式加载示例命令库的 7 项匹配/排序，`ResolveCommandsPath()` 返回 `path` 与 `kind`（`USER` / `EXAMPLE`）；
 - `DpiMonitorHelper`：96dpi 正常与右下越界翻转、144dpi 1.5x 缩放；
-- `GdipLayeredRenderer`：预热后连续 200 帧渲染（交替查询与 `1.0/1.25/1.5` scale），校验零焦点抢占、`delta_gdi <= 2`、`delta_user <= 2`，并打印完整耗时/对象增量指标。
+- `BifrostAdapter`：模拟态 ASCII 静默成功、非 ASCII 返回“这条命令需要先迁移为 Command ID”，失败与模式切换提示语不含 `StartCommand` / `Fail-Fast` / `[LIVE]` / `[DRY]`；
+- `GdipLayeredRenderer`：双窗独立性（`input_hwnd != list_hwnd`、输入框 alpha `255`、列表 `140/245`、DWM 圆角 `S_OK`）、Tab 快路径锚点锁定与输入框零重绘、底边仅列表上翻；预热后连续 200 帧渲染（交替查询与 `1.0/1.25/1.5` scale、每 50 帧切换字体），校验零焦点抢占、`delta_gdi <= 2`、`delta_user <= 2`，并打印双窗渲染计数与完整耗时/对象增量指标。
 
 退出码 `0` 表示全部通过，`1` 表示存在失败断言。
 
 ## 转正进 `Lib/` 的说明
 
 - **零新增 DLL**：渲染器仅调用系统自带 `gdiplus.dll` 与 `user32/gdi32` API，不需要在 `deps.lock.json`、`THIRD_PARTY_NOTICES.md` 或打包脚本中增加任何二进制依赖。
-- **模态审计**：`scripts/check_modal_audit.py` 默认排除 `test/` 目录；转正到 `Lib/` 后需保证零违规。渲染器宿主窗口已通过 `class _HudLayeredHost extends Gui` 继承实例化（不直接写 `Gui(...)` 调用），因此不会被误判为二级弹窗；若后续新增其它窗口调用，仍需遵守 `+Owner` / `Opt("+Disabled")` / `Opt("-Disabled")` 规范，或按现有 `TOP_LEVEL_GUI_ALLOWLIST` 机制登记。
+- **模态审计**：`scripts/check_modal_audit.py` 默认排除 `test/` 目录；转正到 `Lib/` 后需保证零违规。渲染器的两个宿主窗口均通过 `class _HudLayeredHost extends Gui` 继承实例化（不直接写 `Gui(...)` 调用），因此不会被误判为二级弹窗；若后续新增其它窗口调用，仍需遵守 `+Owner` / `Opt("+Disabled")` / `Opt("-Disabled")` 规范，或按现有 `TOP_LEVEL_GUI_ALLOWLIST` 机制登记。

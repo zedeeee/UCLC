@@ -8,8 +8,10 @@ class BlindTypingInput {
     on_execute := ""
     on_repeat := ""
     metrics := ""
-    active_wb := "CATAifAssemblyWkb"
-    ttl_ms := 2500
+    active_wb := "CATAfrGeneralWks"
+    wb_display := ""
+    on_resolve_wb := ""
+    ttl_ms := 0
     mode_tag := "DRY"
     buffer := ""
     matches := []
@@ -17,22 +19,25 @@ class BlindTypingInput {
     target_hwnd := 0
     running := false
     status_text := ""
+    _has_anchor := false
+    _anchor_rect := ""
     _win_event_hook := 0
     _cb_win_event := 0
-    _ttl_timer := ""
     _status_timer := ""
     _cond_letter := ""
     _cond_buf := ""
     _cond_empty_space := ""
 
-    __New(matcher, renderer, on_execute, on_repeat, metrics := "", active_wb := "CATAifAssemblyWkb", ttl_ms := 2500) {
+    __New(matcher, renderer, on_execute, on_repeat, metrics := "", active_wb := "CATAfrGeneralWks", on_resolve_wb := "", ttl_ms := 0) {
         this.matcher := matcher
         this.renderer := renderer
         this.on_execute := on_execute
         this.on_repeat := on_repeat
         this.metrics := metrics
         this.active_wb := active_wb
+        this.on_resolve_wb := on_resolve_wb
         this.ttl_ms := ttl_ms
+        this.wb_display := ""
         this.mode_tag := "DRY"
         this.buffer := ""
         this.matches := []
@@ -40,12 +45,13 @@ class BlindTypingInput {
         this.target_hwnd := 0
         this.running := false
         this.status_text := ""
+        this._has_anchor := false
+        this._anchor_rect := ""
         this._win_event_hook := 0
         this._cb_win_event := 0
         this._cond_letter := ObjBindMethod(this, "_CondLetter")
         this._cond_buf := ObjBindMethod(this, "_CondBuf")
         this._cond_empty_space := ObjBindMethod(this, "_CondEmptySpace")
-        this._ttl_timer := ObjBindMethod(this, "_OnTtlExpire")
         this._status_timer := ObjBindMethod(this, "_OnStatusClear")
     }
 
@@ -71,34 +77,47 @@ class BlindTypingInput {
             this._Refresh(false)
     }
 
-    SetActiveWorkbench(wb) {
+    SetActiveWorkbench(wb, display := "") {
         this.active_wb := wb
+        this.wb_display := display
         if (this.IsBuffering()) {
             this.selected_idx := 1
             this._Refresh(true)
         }
     }
 
-    ShowStatusFlash(text, ms := 1200) {
+    ShowStatusFlash(text, ms := 1600) {
         try {
             this.status_text := text
             if (this.buffer != "") {
                 this._Refresh(false)
             } else if IsObject(this.renderer) {
-                logical_h := 62
-                try logical_h := this.renderer.ComputeLogicalHeight(0, true)
-                logical_w := this._GetLogicalWidth()
                 pt := this._GetCursorScreenPos()
-                rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, logical_w, logical_h)
-                this.renderer.Render({
-                    buffer: "",
-                    wb_tag: this.active_wb,
-                    mode_tag: this.mode_tag,
-                    status_text: this.status_text,
-                    items: [],
-                    selected_idx: 1,
-                    click_through: true
-                }, rect)
+                wa := DpiMonitorHelper.GetWorkAreaAtPoint(pt.x, pt.y)
+                if (IsObject(this._anchor_rect) && this._anchor_rect.HasProp("work_area"))
+                    wa := this._anchor_rect.work_area
+                logical_w := this._GetLogicalWidth()
+                if this.renderer.HasMethod("RenderStatusOnly") {
+                    rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, logical_w, 34, 16, 20, wa)
+                    rect.work_area := wa
+                    this.renderer.RenderStatusOnly(text, rect)
+                } else {
+                    logical_h := 62
+                    try logical_h := this.renderer.ComputeLogicalHeight(0, true)
+                    rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, logical_w, logical_h, 16, 20, wa)
+                    rect.work_area := wa
+                    this.renderer.Render({
+                        buffer: "",
+                        wb_tag: this.active_wb,
+                        wb_display: this.wb_display,
+                        mode_tag: this.mode_tag,
+                        status_text: this.status_text,
+                        items: [],
+                        selected_idx: 1,
+                        click_through: true,
+                        work_area: wa
+                    }, rect)
+                }
             }
             ms2 := Max(1, ms)
             SetTimer(this._status_timer, -ms2)
@@ -166,12 +185,15 @@ class BlindTypingInput {
                 return
             if (!hwnd || hwnd == this.target_hwnd)
                 return
-            rend_hwnd := 0
             if IsObject(this.renderer) {
-                try rend_hwnd := this.renderer.hwnd
+                for prop in ["hwnd", "input_hwnd", "list_hwnd"] {
+                    own_hwnd := 0
+                    try own_hwnd := this.renderer.%prop%
+                    if (own_hwnd && hwnd == own_hwnd)
+                        return
+                }
             }
-            if (hwnd != rend_hwnd)
-                this.Clear("WIN_SWITCH")
+            this.Clear("WIN_SWITCH")
         } catch {
         }
     }
@@ -183,11 +205,31 @@ class BlindTypingInput {
             res := FocusGuard.Evaluate(ch, true)
             if (!res.allowed)
                 return
-            if (this.buffer == "")
+            if (this.buffer == "") {
                 this.target_hwnd := res.fg_hwnd
+                if (IsObject(this.on_resolve_wb)) {
+                    try {
+                        wb_info := this.on_resolve_wb.Call(res.fg_hwnd)
+                        if IsObject(wb_info) {
+                            has_id := (wb_info is Map) ? wb_info.Has("id") : wb_info.HasProp("id")
+                            has_display := (wb_info is Map) ? wb_info.Has("display") : wb_info.HasProp("display")
+                            if (has_id && has_display) {
+                                this.active_wb := String((wb_info is Map) ? wb_info["id"] : wb_info.id)
+                                this.wb_display := String((wb_info is Map) ? wb_info["display"] : wb_info.display)
+                            }
+                        }
+                    } catch {
+                    }
+                }
+                pt := this._GetCursorScreenPos()
+                wa := DpiMonitorHelper.GetWorkAreaAtPoint(pt.x, pt.y)
+                rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, this._GetLogicalWidth(), 36, 16, 20, wa)
+                rect.work_area := wa
+                this._anchor_rect := rect
+                this._has_anchor := true
+            }
             this.buffer .= ch
             this.selected_idx := 1
-            this._ResetTtl()
             this._Refresh()
         } catch {
         }
@@ -202,7 +244,6 @@ class BlindTypingInput {
                 this.Clear("BACKSPACE_EMPTY")
             } else {
                 this.selected_idx := 1
-                this._ResetTtl()
                 this._Refresh()
             }
         } catch {
@@ -220,8 +261,10 @@ class BlindTypingInput {
             else if (idx > n)
                 idx := 1
             this.selected_idx := idx
-            this._ResetTtl()
-            this._Refresh(false)
+            if IsObject(this.renderer) && this.renderer.HasMethod("RenderListSelection")
+                this.renderer.RenderListSelection(this.selected_idx)
+            else
+                this._Refresh(false)
         } catch {
         }
     }
@@ -232,21 +275,33 @@ class BlindTypingInput {
             entry := ""
             if (this.matches.Length >= this.selected_idx && this.selected_idx >= 1)
                 entry := this.matches[this.selected_idx]
-            raw_buf := this.buffer
             this.Clear("COMMIT")
-            if IsObject(entry)
-                this.on_execute.Call(entry, hwnd)
-            else
-                this.ShowStatusFlash("[无匹配] " raw_buf, 1000)
+            if IsObject(entry) {
+                res := this.on_execute.Call(entry, hwnd)
+                if IsObject(res) {
+                    should_flash := !res.ok || ((!res.HasProp("silent") || !res.silent) && res.HasProp("msg") && res.msg != "")
+                    if (should_flash)
+                        this.ShowStatusFlash(res.msg, res.ok ? 1200 : 1800)
+                }
+            } else {
+                this.ShowStatusFlash("没有匹配的命令", 1200)
+            }
         } catch {
         }
     }
 
     _Repeat(*) {
         try {
-            res := FocusGuard.Evaluate("Space(Repeat)", true)
-            if (res.allowed)
-                this.on_repeat.Call(res.fg_hwnd)
+            res_focus := FocusGuard.Evaluate("Space(Repeat)", true)
+            if (res_focus.allowed) {
+                this.Clear("COMMIT")
+                res := this.on_repeat.Call(res_focus.fg_hwnd)
+                if IsObject(res) {
+                    should_flash := !res.ok || ((!res.HasProp("silent") || !res.silent) && res.HasProp("msg") && res.msg != "")
+                    if (should_flash)
+                        this.ShowStatusFlash(res.msg, res.ok ? 1200 : 1800)
+                }
+            }
         } catch {
         }
     }
@@ -275,21 +330,6 @@ class BlindTypingInput {
         } catch {
         }
         return { x: x, y: y }
-    }
-
-    _ResetTtl() {
-        ttl := this.ttl_ms
-        if (ttl < 1)
-            ttl := 1
-        try SetTimer(this._ttl_timer, -ttl)
-    }
-
-    _OnTtlExpire() {
-        try {
-            if (this.buffer != "")
-                this.Clear("TTL")
-        } catch {
-        }
     }
 
     _OnStatusClear() {
@@ -321,9 +361,14 @@ class BlindTypingInput {
             if IsObject(this.renderer) {
                 try logical_h := this.renderer.ComputeLogicalHeight(this.matches.Length)
             }
-            logical_w := this._GetLogicalWidth()
-            pt := this._GetCursorScreenPos()
-            rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, logical_w, logical_h)
+            rect := this._anchor_rect
+            if !IsObject(rect) {
+                pt := this._GetCursorScreenPos()
+                wa := DpiMonitorHelper.GetWorkAreaAtPoint(pt.x, pt.y)
+                rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, this._GetLogicalWidth(), logical_h, 16, 20, wa)
+                rect.work_area := wa
+            }
+            work_area := (IsObject(rect) && rect.HasProp("work_area")) ? rect.work_area : ""
 
             fg_before := 0
             try fg_before := DllCall("GetForegroundWindow", "Ptr")
@@ -333,11 +378,13 @@ class BlindTypingInput {
             this.renderer.Render({
                 buffer: this.buffer,
                 wb_tag: this.active_wb,
+                wb_display: this.wb_display,
                 mode_tag: this.mode_tag,
                 status_text: this.status_text,
                 items: this.matches,
                 selected_idx: this.selected_idx,
-                click_through: true
+                click_through: true,
+                work_area: work_area
             }, rect)
             render_us := 0.0
             if IsObject(this.metrics)
@@ -351,7 +398,8 @@ class BlindTypingInput {
     }
 
     Clear(reason := "", *) {
-        try SetTimer(this._ttl_timer, 0)
+        this._has_anchor := false
+        this._anchor_rect := ""
         this.buffer := ""
         this.matches := []
         this.selected_idx := 1
@@ -381,7 +429,6 @@ class BlindTypingInput {
             try HotIf()
         }
 
-        try SetTimer(this._ttl_timer, 0)
         try SetTimer(this._status_timer, 0)
 
         if (this._win_event_hook) {

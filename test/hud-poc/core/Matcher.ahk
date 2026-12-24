@@ -4,18 +4,17 @@
 class Matcher {
     workbench_data := Map()
     source_path := ""
+    source_kind := "EXAMPLE"
 
     __New(commands_json_path := "") {
         if (commands_json_path == "") {
-            SplitPath(A_LineFile, , &coreDir)
-            SplitPath(coreDir, , &hudDir)
-            SplitPath(hudDir, , &testDir)
-            SplitPath(testDir, , &repoRoot)
-            commands_json_path := repoRoot "\data\commands.example.json"
+            r := Matcher.ResolveCommandsPath()
+            this.source_kind := r.kind
+            this.Load(r.path)
+        } else {
+            this.source_kind := "CUSTOM"
+            this.Load(Matcher._NormalizePath(commands_json_path))
         }
-        commands_json_path := Matcher._NormalizePath(commands_json_path)
-        if FileExist(commands_json_path)
-            this.Load(commands_json_path)
     }
 
     static _NormalizePath(p) {
@@ -27,6 +26,64 @@ class Matcher {
         } catch {
         }
         return p
+    }
+
+    static _DefaultExamplePath() {
+        SplitPath(A_LineFile, , &coreDir)
+        SplitPath(coreDir, , &hudDir)
+        SplitPath(hudDir, , &testDir)
+        SplitPath(testDir, , &repoRoot)
+        return Matcher._NormalizePath(repoRoot "\data\commands.example.json")
+    }
+
+    static ResolveCommandsPath() {
+        config_dir := A_AppData "\UCLC"
+        commands_file := "commands.json"
+        try {
+            cfg_path := A_AppData "\UCLC\config.json"
+            if FileExist(cfg_path) {
+                cfg := JSON.parse(FileRead(cfg_path, "UTF-8"), false, true)
+                if (cfg is Map && cfg.Has("UserConf")) {
+                    user_conf := cfg["UserConf"]
+                    if (user_conf is Map) {
+                        if user_conf.Has("配置目录") {
+                            custom_dir := Trim(String(user_conf["配置目录"]))
+                            if (custom_dir != "" && DirExist(custom_dir))
+                                config_dir := custom_dir
+                        }
+                        if user_conf.Has("命令配置") {
+                            custom_file := Trim(String(user_conf["命令配置"]))
+                            if (custom_file != "")
+                                commands_file := custom_file
+                        }
+                    }
+                }
+            }
+        } catch {
+        }
+
+        candidate := Matcher._NormalizePath(config_dir "\" commands_file)
+        if FileExist(candidate) {
+            try {
+                text := FileRead(candidate, "UTF-8")
+                parsed := JSON.parse(text, false, true)
+                if (parsed is Map && parsed.Count > 0)
+                    return { path: candidate, kind: "USER" }
+            } catch {
+            }
+        }
+        return { path: Matcher._DefaultExamplePath(), kind: "EXAMPLE" }
+    }
+
+    static _FindKeyCI(data_map, target) {
+        if !(data_map is Map)
+            return ""
+        needle := String(target)
+        for k in data_map {
+            if (StrCompare(String(k), needle, false) == 0)
+                return k
+        }
+        return ""
     }
 
     static IsAsciiCommandId(cmd_id) {
@@ -64,6 +121,13 @@ class Matcher {
         return arr
     }
 
+    HasWorkbench(wb_id) {
+        id := Trim(String(wb_id))
+        if (id == "")
+            return false
+        return Matcher._FindKeyCI(this.workbench_data, id) != ""
+    }
+
     static _CompareEntries(a, b) {
         if (a.priority != b.priority)
             return a.priority < b.priority ? -1 : 1
@@ -74,14 +138,18 @@ class Matcher {
         return 0
     }
 
-    Match(query, active_wb := "CATAifAssemblyWkb", max_results := 8) {
+    Match(query, active_wb := "CATAfrGeneralWks", max_results := 8) {
         q := StrLower(Trim(String(query)))
         if (q == "")
             return []
 
-        wbs := [active_wb]
-        if (active_wb != "CATAfrGeneralWks")
-            wbs.Push("CATAfrGeneralWks")
+        wbs := []
+        wb_real := Matcher._FindKeyCI(this.workbench_data, active_wb)
+        if (wb_real != "")
+            wbs.Push(wb_real)
+        gen_real := Matcher._FindKeyCI(this.workbench_data, "CATAfrGeneralWks")
+        if (gen_real != "" && gen_real != wb_real)
+            wbs.Push(gen_real)
 
         seen := Map()
         results := []

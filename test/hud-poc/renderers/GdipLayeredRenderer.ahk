@@ -1,6 +1,7 @@
 #Requires AutoHotkey v2.0
-; GdipLayeredRenderer.ahk — AHK v2 + GDI+ (DIB BitBlt) + Win11 DWM 原生圆角/阴影 + 整窗半透明
-; 零新增外部 DLL；支持 NoAA (2) / ClearType (5) A/B 热切与鼠标移入平滑透明度过渡（保持 100% 鼠标穿透）。
+; GdipLayeredRenderer.ahk — AHK v2 + GDI+ (DIB BitBlt) + Win11 DWM 原生圆角/阴影 + 双独立窗口
+; Window A（输入框胶囊）恒定 100% 不透明；Window B（候选列表面板）独立整窗半透明并支持悬停平滑提亮。
+; 零新增外部 DLL；支持 NoAA (2) / ClearType (5) A/B 热切；双窗均保持 100% 鼠标穿透。
 
 class _HudLayeredHost extends Gui {
     __New(options := "") {
@@ -12,14 +13,18 @@ class GdipLayeredRenderer {
     __New() {
         this._destroyed := false
         this._visible := false
+        this._input_visible := false
+        this._list_visible := false
         this.LOGICAL_WIDTH := 480
 
-        this._hdc_mem := 0
-        this._hbm := 0
-        this._hbm_old := 0
-        this._p_bits := 0
-        this._dib_w := 0
-        this._dib_h := 0
+        this._dib_in := { hdc: 0, hbm: 0, hbm_old: 0, p_bits: 0, w: 0, h: 0 }
+        this._dib_list := { hdc: 0, hbm: 0, hbm_old: 0, p_bits: 0, w: 0, h: 0 }
+
+        this.input_render_count := 0
+        this.list_render_count := 0
+        this._last_in_rect := { x: 0, y: 0, w: 0, h: 0 }
+        this._last_list_rect := { x: 0, y: 0, w: 0, h: 0 }
+        this._last_list_state := ""
 
         this._res_scale := -1.0
         this._gdi_res := []
@@ -46,12 +51,8 @@ class GdipLayeredRenderer {
         this._last_state := ""
         this._last_rect := ""
         this._last_scale := 1.0
-        this._win_x := -999999
-        this._win_y := -999999
-        this._win_w := 0
-        this._win_h := 0
 
-        ; 整窗半透明：默认 55% (140) -> 鼠标移入矩形 (+4px) 平滑升至 96% (245)
+        ; 列表整窗半透明：默认 55% (140) -> 鼠标移入列表矩形 (+4px) 平滑升至 96% (245)
         this._alpha_idle := 140
         this._alpha_hover := 245
         this._cur_alpha := 140
@@ -69,6 +70,10 @@ class GdipLayeredRenderer {
         this.dwm_border_hr := -1
         this.hwnd := 0
         this.gui := ""
+        this.input_hwnd := 0
+        this.list_hwnd := 0
+        this.input_gui := ""
+        this.list_gui := ""
         this._cb_paint := ObjBindMethod(this, "_OnPaint")
         this._cb_erase := ObjBindMethod(this, "_OnEraseBkgnd")
 
@@ -76,10 +81,10 @@ class GdipLayeredRenderer {
         if (!this._hmod)
             throw Error("GdipLayeredRenderer: 无法加载系统 gdiplus.dll")
 
-        input := Buffer(24, 0)
-        NumPut("UInt", 1, input, 0) ; GdiplusVersion = 1
+        startup_in := Buffer(24, 0)
+        NumPut("UInt", 1, startup_in, 0) ; GdiplusVersion = 1
         token := 0
-        status := DllCall("gdiplus\GdiplusStartup", "UPtr*", &token, "Ptr", input.Ptr, "Ptr", 0)
+        status := DllCall("gdiplus\GdiplusStartup", "UPtr*", &token, "Ptr", startup_in.Ptr, "Ptr", 0)
         if (status != 0 || token == 0) {
             DllCall("FreeLibrary", "Ptr", this._hmod)
             this._hmod := 0
@@ -89,9 +94,17 @@ class GdipLayeredRenderer {
 
         try {
             ; WS_EX_LAYERED (0x80000) + WS_EX_NOACTIVATE (0x08000000)
-            this.gui := _HudLayeredHost("-Caption +ToolWindow +AlwaysOnTop +E0x80000 +E0x08000000 -DPIScale")
-            this.hwnd := this.gui.Hwnd
+            this.input_gui := _HudLayeredHost("-Caption +ToolWindow +AlwaysOnTop +E0x80000 +E0x08000000 -DPIScale")
+            this.input_hwnd := this.input_gui.Hwnd
+            this.list_gui := _HudLayeredHost("-Caption +ToolWindow +AlwaysOnTop +E0x80000 +E0x08000000 -DPIScale")
+            this.list_hwnd := this.list_gui.Hwnd
         } catch as e {
+            if (this.input_gui != "" && IsObject(this.input_gui)) {
+                try this.input_gui.Destroy()
+            }
+            if (this.list_gui != "" && IsObject(this.list_gui)) {
+                try this.list_gui.Destroy()
+            }
             DllCall("gdiplus\GdiplusShutdown", "UPtr", this._gdiplus_token)
             this._gdiplus_token := 0
             DllCall("FreeLibrary", "Ptr", this._hmod)
@@ -99,43 +112,78 @@ class GdipLayeredRenderer {
             throw Error("GdipLayeredRenderer: 宿主窗口创建失败: " . e.Message)
         }
 
+        ; 兼容别名：Window A 同时暴露 gui / hwnd
+        this.gui := this.input_gui
+        this.hwnd := this.input_hwnd
+
         this.SetClickThrough(true)
-        this._InitDwmAttributes()
-        this._ApplyAlpha(this._alpha_idle)
+        r_in := this._InitDwmAttributes(this.input_hwnd)
+        this.dwm_corner_hr := r_in.corner
+        this.dwm_border_hr := r_in.border
+        this._InitDwmAttributes(this.list_hwnd)
+
+        this._ApplyInputAlpha()
+        this._ApplyListAlpha(this._alpha_idle)
+
         OnMessage(0x000F, this._cb_paint) ; WM_PAINT
         OnMessage(0x0014, this._cb_erase) ; WM_ERASEBKGND
     }
 
-    _InitDwmAttributes() {
+    _InitDwmAttributes(hwnd) {
+        corner_hr := -1
+        border_hr := -1
         try {
             ; DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 (Win11 8 DIP 原生圆角 + 阴影)
             pref := Buffer(4, 0)
             NumPut("Int", 2, pref, 0)
-            this.dwm_corner_hr := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", this.hwnd, "UInt", 33, "Ptr", pref.Ptr, "UInt", 4, "Int")
+            corner_hr := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 33, "Ptr", pref.Ptr, "UInt", 4, "Int")
         } catch {
-            this.dwm_corner_hr := -1
+            corner_hr := -1
         }
         try {
             ; DWMWA_BORDER_COLOR = 34, COLORREF = 0x00BBGGRR (#7D7D99 冷灰紫)
             bd := Buffer(4, 0)
             NumPut("UInt", 0x00997D7D, bd, 0)
-            this.dwm_border_hr := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", this.hwnd, "UInt", 34, "Ptr", bd.Ptr, "UInt", 4, "Int")
+            border_hr := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 34, "Ptr", bd.Ptr, "UInt", 4, "Int")
         } catch {
-            this.dwm_border_hr := -1
+            border_hr := -1
         }
+        return { corner: corner_hr, border: border_hr }
     }
 
     GetMeta() {
         return {
-            name: "GDI+ DWM-Rounded",
+            name: "GDI+ DWM-Dual",
             dll_deps: "gdiplus.dll, dwmapi.dll (system)",
-            text_hint: this._text_hint,
-            text_hint_tag: this.GetTextHintTag(),
+            input_hwnd: this.input_hwnd,
+            list_hwnd: this.list_hwnd,
+            input_alpha: 255,
+            list_alpha_idle: this._alpha_idle,
+            list_alpha_hover: this._alpha_hover,
+            list_cur_alpha: this._cur_alpha,
             dwm_corner_hr: this.dwm_corner_hr,
             dwm_border_hr: this.dwm_border_hr,
-            alpha_idle: this._alpha_idle,
-            alpha_hover: this._alpha_hover,
-            cur_alpha: this._cur_alpha
+            text_hint: this._text_hint,
+            text_hint_tag: this.GetTextHintTag()
+        }
+    }
+
+    GetWindowRects() {
+        return {
+            input: {
+                x: this._last_in_rect.x,
+                y: this._last_in_rect.y,
+                w: this._last_in_rect.w,
+                h: this._last_in_rect.h,
+                visible: this._input_visible
+            },
+            list: {
+                x: this._last_list_rect.x,
+                y: this._last_list_rect.y,
+                w: this._last_list_rect.w,
+                h: this._last_list_rect.h,
+                visible: this._list_visible
+            }
         }
     }
 
@@ -152,8 +200,8 @@ class GdipLayeredRenderer {
         if (h == this._text_hint)
             return { hint: this._text_hint, tag: this.GetTextHintTag() }
         this._text_hint := h
-        if (this._visible && IsObject(this._last_state) && IsObject(this._last_rect))
-            this.Render(this._last_state, this._last_rect)
+        if (this._list_visible)
+            this._RedrawListFromCache()
         return { hint: this._text_hint, tag: this.GetTextHintTag() }
     }
 
@@ -173,55 +221,61 @@ class GdipLayeredRenderer {
     }
 
     GetHwnd() {
-        return this.hwnd
+        return this.input_hwnd
     }
 
     IsVisible() {
         return this._visible
     }
 
-    ; 紧凑布局（PAD=0，圆角与硬件阴影交由 Win11 DWM 原生处理）
-    ComputeLogicalHeight(item_count, status_only := false) {
-        if (status_only)
-            return 34
+    ; ---- 逻辑尺寸 ----
+
+    ComputeInputLogicalHeight(status_only := false) {
+        return status_only ? 34 : 36
+    }
+
+    ComputeListLogicalHeight(item_count) {
         if (item_count < 0)
             item_count := 0
         area_h := (item_count > 0) ? (Min(item_count, 8) * 23 + 4) : 26
-        return 36 + 2 + area_h + 20
+        return area_h + 20
+    }
+
+    ; 保留兼容
+    ComputeLogicalHeight(item_count, status_only := false) {
+        if (status_only)
+            return 34
+        return 36 + 4 + this.ComputeListLogicalHeight(item_count)
     }
 
     SetClickThrough(enable := true) {
-        if (this._destroyed || !this.hwnd)
+        if (this._destroyed)
             return
-        ex := DllCall("GetWindowLongPtrW", "Ptr", this.hwnd, "Int", -20, "Ptr")
-        if (enable)
-            ex := ex | 0x20
-        else
-            ex := ex & ~0x20
-        DllCall("SetWindowLongPtrW", "Ptr", this.hwnd, "Int", -20, "Ptr", ex, "Ptr")
+        for hwnd in [this.input_hwnd, this.list_hwnd] {
+            if (!hwnd)
+                continue
+            ex := DllCall("GetWindowLongPtrW", "Ptr", hwnd, "Int", -20, "Ptr")
+            if (enable)
+                ex := ex | 0x20
+            else
+                ex := ex & ~0x20
+            DllCall("SetWindowLongPtrW", "Ptr", hwnd, "Int", -20, "Ptr", ex, "Ptr")
+        }
         this._click_through := enable ? true : false
     }
 
-    Show() {
-        if (this._destroyed || !this.hwnd)
-            return
-        if (!this._visible) {
-            this._is_hovered := false
-            this._StopAnimTimer()
-            this._ApplyAlpha(this._alpha_idle)
-            DllCall("ShowWindow", "Ptr", this.hwnd, "Int", 4) ; SW_SHOWNOACTIVATE
-            this._visible := true
-            this._StartHoverTimer()
-        }
-    }
-
     Hide() {
-        if (this._destroyed || !this.hwnd)
+        if (this._destroyed)
             return
         this._StopHoverTimer()
         this._StopAnimTimer()
         this._is_hovered := false
-        DllCall("ShowWindow", "Ptr", this.hwnd, "Int", 0)
+        if (this.input_hwnd)
+            DllCall("ShowWindow", "Ptr", this.input_hwnd, "Int", 0)
+        if (this.list_hwnd)
+            DllCall("ShowWindow", "Ptr", this.list_hwnd, "Int", 0)
+        this._input_visible := false
+        this._list_visible := false
         this._visible := false
         this._cur_alpha := this._alpha_idle
         this._target_alpha := this._alpha_idle
@@ -239,16 +293,26 @@ class GdipLayeredRenderer {
 
         this._ReleaseResources()
         this._ReleaseBrushes()
-        this._ReleaseDib()
+        this._ReleaseDibSlot(this._dib_in)
+        this._ReleaseDibSlot(this._dib_list)
 
         try {
-            if (this.gui != "" && IsObject(this.gui))
-                this.gui.Destroy()
+            if (this.input_gui != "" && IsObject(this.input_gui))
+                this.input_gui.Destroy()
         }
+        try {
+            if (this.list_gui != "" && IsObject(this.list_gui))
+                this.list_gui.Destroy()
+        }
+        this.input_gui := ""
+        this.list_gui := ""
         this.gui := ""
+        this.input_hwnd := 0
+        this.list_hwnd := 0
         this.hwnd := 0
         this._last_state := ""
         this._last_rect := ""
+        this._last_list_state := ""
 
         if (this._gdiplus_token) {
             DllCall("gdiplus\GdiplusShutdown", "UPtr", this._gdiplus_token)
@@ -259,10 +323,18 @@ class GdipLayeredRenderer {
             this._hmod := 0
         }
         this._visible := false
+        this._input_visible := false
+        this._list_visible := false
     }
 
-    _ApplyAlpha(alpha) {
-        if (this._destroyed || !this.hwnd)
+    _ApplyInputAlpha() {
+        if (this._destroyed || !this.input_hwnd)
+            return
+        DllCall("SetLayeredWindowAttributes", "Ptr", this.input_hwnd, "UInt", 0, "UChar", 255, "UInt", 2) ; LWA_ALPHA = 2，输入框恒 100% 不透明
+    }
+
+    _ApplyListAlpha(alpha) {
+        if (this._destroyed || !this.list_hwnd)
             return
         a := Integer(Round(alpha))
         if (a < 0)
@@ -270,7 +342,7 @@ class GdipLayeredRenderer {
         if (a > 255)
             a := 255
         this._cur_alpha := a
-        DllCall("SetLayeredWindowAttributes", "Ptr", this.hwnd, "UInt", 0, "UChar", a, "UInt", 2) ; LWA_ALPHA = 2
+        DllCall("SetLayeredWindowAttributes", "Ptr", this.list_hwnd, "UInt", 0, "UChar", a, "UInt", 2)
     }
 
     _StartHoverTimer() {
@@ -311,14 +383,14 @@ class GdipLayeredRenderer {
     }
 
     _PollHover() {
-        if (this._destroyed || !this._visible || !this.hwnd) {
+        if (this._destroyed || !this._list_visible || !this.list_hwnd) {
             this._StopHoverTimer()
             this._StopAnimTimer()
             return
         }
         pt := this._GetCursorPos()
         rc := Buffer(16, 0)
-        if !DllCall("GetWindowRect", "Ptr", this.hwnd, "Ptr", rc.Ptr, "Int")
+        if !DllCall("GetWindowRect", "Ptr", this.list_hwnd, "Ptr", rc.Ptr, "Int")
             return
         pad := Round(4 * this._last_scale)
         left := NumGet(rc, 0, "Int") - pad
@@ -333,14 +405,14 @@ class GdipLayeredRenderer {
     }
 
     _StepFade() {
-        if (this._destroyed || !this._visible || !this.hwnd) {
+        if (this._destroyed || !this._list_visible || !this.list_hwnd) {
             this._StopAnimTimer()
             return
         }
         elapsed := A_TickCount - this._anim_start_tick
         t := (this._anim_duration_ms > 0) ? (elapsed / this._anim_duration_ms) : 1.0
         if (t >= 1.0) {
-            this._ApplyAlpha(this._target_alpha)
+            this._ApplyListAlpha(this._target_alpha)
             this._StopAnimTimer()
             return
         }
@@ -350,210 +422,373 @@ class GdipLayeredRenderer {
         inv := 1.0 - t
         e := 1.0 - inv * inv * inv
         cur := this._anim_start_alpha + (this._target_alpha - this._anim_start_alpha) * e
-        this._ApplyAlpha(cur)
+        this._ApplyListAlpha(cur)
     }
 
     _OnEraseBkgnd(wParam, lParam, msg, hwnd) {
-        if (hwnd == this.hwnd)
+        if (hwnd == this.input_hwnd || hwnd == this.list_hwnd)
             return 1 ; 禁止系统擦背景造成白闪
     }
 
     _OnPaint(wParam, lParam, msg, hwnd) {
-        if (hwnd != this.hwnd || this._destroyed || !this._hdc_mem || !this._dib_w || !this._dib_h)
+        if (this._destroyed)
+            return
+        slot := ""
+        if (hwnd == this.input_hwnd)
+            slot := this._dib_in
+        else if (hwnd == this.list_hwnd)
+            slot := this._dib_list
+        if (!IsObject(slot) || !slot.hdc || !slot.w || !slot.h)
             return
         ps := Buffer(72, 0) ; PAINTSTRUCT x64 = 72 bytes
         hdc := DllCall("BeginPaint", "Ptr", hwnd, "Ptr", ps.Ptr, "Ptr")
         if (hdc) {
-            DllCall("BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", this._dib_w, "Int", this._dib_h, "Ptr", this._hdc_mem, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+            DllCall("BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", slot.w, "Int", slot.h, "Ptr", slot.hdc, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
             DllCall("EndPaint", "Ptr", hwnd, "Ptr", ps.Ptr)
         }
         return 0
     }
 
-    _BlitToWindow() {
-        if (this._destroyed || !this.hwnd || !this._hdc_mem)
+    _BlitSlot(hwnd, slot) {
+        if (this._destroyed || !hwnd || !IsObject(slot) || !slot.hdc)
             return
-        hdc := DllCall("GetDC", "Ptr", this.hwnd, "Ptr")
+        hdc := DllCall("GetDC", "Ptr", hwnd, "Ptr")
         if (hdc) {
-            DllCall("BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", this._dib_w, "Int", this._dib_h, "Ptr", this._hdc_mem, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
-            DllCall("ReleaseDC", "Ptr", this.hwnd, "Ptr", hdc)
+            DllCall("BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", slot.w, "Int", slot.h, "Ptr", slot.hdc, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+            DllCall("ReleaseDC", "Ptr", hwnd, "Ptr", hdc)
         }
     }
 
-    Render(state, arg2 := "", arg3 := "") {
+    _SetSlotWindow(hwnd, rect_obj, x, y, w, h, was_visible) {
+        if (!hwnd)
+            return false
+        changed := (!was_visible || x != rect_obj.x || y != rect_obj.y || w != rect_obj.w || h != rect_obj.h)
+        if (!changed)
+            return false
+        flags := 0x0010 | 0x0004 ; SWP_NOACTIVATE | SWP_NOZORDER
+        if (!was_visible)
+            flags := flags | 0x0040 ; SWP_SHOWWINDOW
+        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", -1, "Int", x, "Int", y, "Int", w, "Int", h, "UInt", flags)
+        rect_obj.x := x
+        rect_obj.y := y
+        rect_obj.w := w
+        rect_obj.h := h
+        return true
+    }
+
+    ; ---- 渲染入口 ----
+
+    Render(state, anchor_rect := "", only_list := false) {
         if (this._destroyed)
             return
 
         query_buf := String(this._StateGet(state, ["buffer", "query", "text"], ""))
         status_text := String(this._StateGet(state, ["status_text", "statusText", "status"], ""))
         mode_tag := String(this._StateGet(state, ["mode_tag", "modeTag", "mode", "tag"], "DRY"))
-        active_wb := String(this._StateGet(state, ["wb_tag", "wbTag", "active_wb", "activeWb", "workbench", "wb"], "CATAifAssemblyWkb"))
+        active_wb := String(this._StateGet(state, ["wb_tag", "wbTag", "active_wb", "activeWb", "workbench", "wb"], "CATAfrGeneralWks"))
+        wb_display := String(this._StateGet(state, ["wb_display", "wbDisplay"], ""))
 
         items_val := this._StateGet(state, ["items", "results", "candidates"], "")
         items := (items_val is Array) ? items_val : []
 
         ; selected_idx 为 1-based（BlindTypingInput 约定），其余字段按 0-based 兼容
+        selected_idx := 1
         if this._StateHas(state, ["selected_idx", "selectedIdx"])
-            selected := Integer(this._StateNum(state, ["selected_idx", "selectedIdx"], 1)) - 1
+            selected_idx := Integer(this._StateNum(state, ["selected_idx", "selectedIdx"], 1))
         else
-            selected := Integer(this._StateNum(state, ["selected_index", "selectedIndex", "sel_index", "selIndex", "selected", "index"], 0))
+            selected_idx := Integer(this._StateNum(state, ["selected_index", "selectedIndex", "sel_index", "selIndex", "selected", "index"], 0)) + 1
         if (items.Length > 0) {
-            if (selected < 0)
-                selected := 0
-            if (selected >= items.Length)
-                selected := items.Length - 1
+            if (selected_idx < 1)
+                selected_idx := 1
+            if (selected_idx > items.Length)
+                selected_idx := items.Length
         } else {
-            selected := 0
+            selected_idx := 1
         }
 
+        if (query_buf == "" && status_text != "") {
+            this.RenderStatusOnly(status_text, anchor_rect)
+            return
+        }
         if (query_buf == "" && status_text == "" && items.Length == 0) {
             this.Hide()
             return
         }
 
-        ; 鼠标穿透按状态切换
+        ; 鼠标穿透按状态切换（双窗同步）
         ct_raw := this._StateGet(state, ["click_through", "clickThrough"], true)
         ct := ct_raw ? true : false
         if (ct != this._click_through)
             this.SetClickThrough(ct)
 
-        status_only := (query_buf == "" && status_text != "")
-        logical_h := this.ComputeLogicalHeight(items.Length, status_only)
-        logical_w := this.LOGICAL_WIDTH
-
-        rect := ""
-        rect_provided := false
-        cursor_x := ""
-        cursor_y := ""
-        if (arg2 is Object) {
-            if (arg2.HasProp("w") && arg2.HasProp("h")) {
-                rect := arg2
-                rect_provided := true
-            } else if (arg2.HasProp("x") && arg2.HasProp("y")) {
-                cursor_x := arg2.x
-                cursor_y := arg2.y
+        ; ---- 解析锚点 / scale / 工作区 ----
+        anchor_x := 0
+        anchor_y := 0
+        anchor_has_pos := false
+        anchor_scale := 0.0
+        anchor_wa := ""
+        if (anchor_rect is Object) {
+            if (anchor_rect.HasProp("x") && anchor_rect.HasProp("y")) {
+                anchor_x := anchor_rect.x
+                anchor_y := anchor_rect.y
+                anchor_has_pos := true
             }
-        } else if (arg2 != "" && arg3 != "") {
-            cursor_x := arg2
-            cursor_y := arg3
+            if (anchor_rect.HasProp("scale") && anchor_rect.scale > 0)
+                anchor_scale := anchor_rect.scale
+            if (anchor_rect.HasProp("work_area") && IsObject(anchor_rect.work_area))
+                anchor_wa := anchor_rect.work_area
         }
 
-        if (!rect_provided) {
-            if (cursor_x == "" || cursor_y == "") {
-                pt := this._GetCursorPos()
-                cursor_x := pt.x
-                cursor_y := pt.y
-            }
-            rect := DpiMonitorHelper.ComputeHudRect(cursor_x, cursor_y, logical_w, logical_h, 16, 20)
+        state_scale := this._StateNum(state, ["scale", "dpi_scale"], 0)
+        state_wa := this._StateGet(state, ["work_area", "workArea"], "")
+        wa := ""
+        if (IsObject(state_wa))
+            wa := state_wa
+        else if (IsObject(anchor_wa))
+            wa := anchor_wa
+
+        if (!anchor_has_pos) {
+            pt := this._GetCursorPos()
+            anchor_x := pt.x
+            anchor_y := pt.y
+            if !IsObject(wa)
+                wa := DpiMonitorHelper.GetWorkAreaAtPoint(anchor_x, anchor_y)
+            pre_scale := state_scale
+            if (!(pre_scale > 0))
+                pre_scale := anchor_scale
+            if (!(pre_scale > 0) && IsObject(wa) && wa.scale > 0)
+                pre_scale := wa.scale
+            if (!(pre_scale > 0))
+                pre_scale := 1.0
+            anchor_x := Round(anchor_x + 16 * pre_scale)
+            anchor_y := Round(anchor_y + 20 * pre_scale)
         }
 
-        scale := rect.scale
+        if !IsObject(wa)
+            wa := DpiMonitorHelper.GetWorkAreaAtPoint(Round(anchor_x), Round(anchor_y))
+
+        scale := state_scale
+        if (!(scale > 0))
+            scale := anchor_scale
+        if (!(scale > 0) && IsObject(wa) && wa.scale > 0)
+            scale := wa.scale
         if (!(scale > 0))
             scale := 1.0
-        override_scale := this._StateNum(state, ["scale", "dpi_scale"], 0)
-        if (override_scale > 0)
-            scale := override_scale
 
-        dst_x := Round(rect.x)
-        dst_y := Round(rect.y)
-        if (rect_provided) {
-            w := Round(rect.w)
-            h := Round(rect.h)
-            if (override_scale > 0) {
-                base_scale := rect.scale
-                if (!(base_scale > 0))
-                    base_scale := 1.0
-                logical_w := rect.w / base_scale
-                w := Round(logical_w * scale)
-                h := Round(logical_h * scale)
-            } else if (status_only) {
-                new_h := Round(logical_h * scale)
-                if (rect.HasProp("flipped_y") && rect.flipped_y)
-                    dst_y += Round(rect.h) - new_h
-                h := new_h
-            }
-        } else {
-            w := Round(logical_w * scale)
-            h := Round(logical_h * scale)
+        in_w := Round(this.LOGICAL_WIDTH * scale)
+        in_h := Round(this.ComputeInputLogicalHeight(false) * scale)
+        list_w := in_w
+        list_h := Round(this.ComputeListLogicalHeight(items.Length) * scale)
+        gap := Round(4 * scale)
+
+        wa_left := 0
+        wa_top := 0
+        wa_right := A_ScreenWidth
+        wa_bottom := A_ScreenHeight
+        if IsObject(wa) {
+            if wa.HasProp("left")
+                wa_left := wa.left
+            if wa.HasProp("top")
+                wa_top := wa.top
+            if wa.HasProp("right")
+                wa_right := wa.right
+            if wa.HasProp("bottom")
+                wa_bottom := wa.bottom
         }
-        if (w < 1)
-            w := 1
-        if (h < 1)
-            h := 1
 
-        this._last_state := state
-        this._last_rect := { x: dst_x, y: dst_y, w: w, h: h, scale: scale, dpi: (rect.HasProp("dpi") ? rect.dpi : Round(scale * 96)), flipped_x: (rect.HasProp("flipped_x") ? rect.flipped_x : false), flipped_y: (rect.HasProp("flipped_y") ? rect.flipped_y : false) }
+        in_x := Round(anchor_x)
+        in_y := Round(anchor_y)
+        in_x := Max(wa_left, Min(in_x, Max(wa_left, wa_right - in_w)))
+
+        list_x := in_x
+        list_y := in_y + in_h + gap
+        ; 底边上翻：仅列表上翻，输入框锚定不动
+        if (list_y + list_h > wa_bottom)
+            list_y := in_y - gap - list_h
+        list_y := Max(wa_top, Min(list_y, Max(wa_top, wa_bottom - list_h)))
+
         this._last_scale := scale
+        this._last_state := state
+        this._last_rect := { x: in_x, y: in_y, w: in_w, h: in_h, scale: scale }
 
-        this._EnsureDib(w, h)
-        this._EnsureResources(scale)
-
-        pBmp := 0
-        status := DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", w * 4, "Int", 0x000E200B, "Ptr", this._p_bits, "Ptr*", &pBmp)
-        if (status != 0 || !pBmp)
-            throw Error("GdipLayeredRenderer: GdipCreateBitmapFromScan0 失败，status=" . status)
-
-        pGfx := 0
-        status := DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pBmp, "Ptr*", &pGfx)
-        if (status != 0 || !pGfx) {
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
-            throw Error("GdipLayeredRenderer: GdipGetImageGraphicsContext 失败，status=" . status)
+        ; ---- Window A：输入框胶囊（恒定不透明） ----
+        if (!only_list) {
+            was_in_visible := this._input_visible
+            this._PaintInputSlot(in_w, in_h, scale, false, query_buf, status_text, mode_tag, wb_display, active_wb)
+            this._SetSlotWindow(this.input_hwnd, this._last_in_rect, in_x, in_y, in_w, in_h, was_in_visible)
+            if (!was_in_visible)
+                this._ApplyInputAlpha()
+            this._BlitSlot(this.input_hwnd, this._dib_in)
+            this.input_render_count += 1
+            this._input_visible := true
         }
 
-        DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", pGfx, "Int", 4)
-        ; 不透明画布 + 整窗 LWA_ALPHA，因此 ClearType (5) 与 NoAA (2) 均零黑边/零彩边
-        DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", pGfx, "Int", this._text_hint)
-        DllCall("gdiplus\GdipGraphicsClear", "Ptr", pGfx, "UInt", 0xFFCFCFE6)
-
-        try {
-            this._DrawScene(pGfx, w, h, scale, status_only, query_buf, items, selected, status_text, mode_tag, active_wb)
-        } finally {
-            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+        ; ---- Window B：候选列表面板（独立整窗半透明） ----
+        this._last_list_state := {
+            items: items,
+            selected_idx: selected_idx,
+            status_text: status_text,
+            scale: scale,
+            w: list_w,
+            h: list_h
         }
-
-        was_visible := this._visible
-        if (!was_visible) {
-            ; 弹出初始严格设为默认 55% 半透明，待鼠标移入矩形 (+4px) 再平滑升至 96%
+        was_list_visible := this._list_visible
+        if (!was_list_visible) {
             this._is_hovered := false
             this._StopAnimTimer()
-            this._ApplyAlpha(this._alpha_idle)
+            this._cur_alpha := this._alpha_idle
+            this._target_alpha := this._alpha_idle
+            this._ApplyListAlpha(this._alpha_idle)
         }
-
-        if (!was_visible || dst_x != this._win_x || dst_y != this._win_y || w != this._win_w || h != this._win_h) {
-            flags := 0x0010 | 0x0004 ; SWP_NOACTIVATE | SWP_NOZORDER
-            if (!was_visible)
-                flags := flags | 0x0040 ; SWP_SHOWWINDOW
-            DllCall("SetWindowPos", "Ptr", this.hwnd, "Ptr", -1, "Int", dst_x, "Int", dst_y, "Int", w, "Int", h, "UInt", flags)
-            this._win_x := dst_x
-            this._win_y := dst_y
-            this._win_w := w
-            this._win_h := h
-        }
-
-        this._BlitToWindow()
-
-        if (!was_visible) {
-            this._visible := true
+        this._PaintListSlot(list_w, list_h, scale, items, selected_idx, status_text)
+        this._SetSlotWindow(this.list_hwnd, this._last_list_rect, list_x, list_y, list_w, list_h, was_list_visible)
+        if (!was_list_visible)
             this._StartHoverTimer()
+        this._BlitSlot(this.list_hwnd, this._dib_list)
+        this.list_render_count += 1
+        this._list_visible := true
+
+        this._visible := (this._input_visible || this._list_visible)
+    }
+
+    ; Tab / ↑ / ↓ 专用零抖动快路径：不取光标、不移动窗口、不触碰输入框
+    RenderListSelection(selected_idx) {
+        if (this._destroyed)
+            return
+        if (!this._list_visible || !IsObject(this._last_list_state))
+            return
+        st := this._last_list_state
+        items := st.items
+        n := (items is Array) ? items.Length : 0
+        if (n <= 0)
+            return
+        idx := Integer(selected_idx)
+        if (idx < 1)
+            idx := 1
+        if (idx > n)
+            idx := n
+        st.selected_idx := idx
+        if (!this._dib_list.hdc)
+            return
+        this._PaintListSlot(st.w, st.h, st.scale, items, idx, st.status_text)
+        this._BlitSlot(this.list_hwnd, this._dib_list)
+        this.list_render_count += 1
+    }
+
+    RenderStatusOnly(text, anchor_rect := "") {
+        if (this._destroyed)
+            return
+
+        ; 隐藏 Window B 并停止其定时器
+        this._StopHoverTimer()
+        this._StopAnimTimer()
+        this._is_hovered := false
+        if (this.list_hwnd)
+            DllCall("ShowWindow", "Ptr", this.list_hwnd, "Int", 0)
+        this._list_visible := false
+        this._cur_alpha := this._alpha_idle
+        this._target_alpha := this._alpha_idle
+
+        anchor_x := 0
+        anchor_y := 0
+        anchor_has_pos := false
+        anchor_scale := 0.0
+        anchor_wa := ""
+        if (anchor_rect is Object) {
+            if (anchor_rect.HasProp("x") && anchor_rect.HasProp("y")) {
+                anchor_x := anchor_rect.x
+                anchor_y := anchor_rect.y
+                anchor_has_pos := true
+            }
+            if (anchor_rect.HasProp("scale") && anchor_rect.scale > 0)
+                anchor_scale := anchor_rect.scale
+            if (anchor_rect.HasProp("work_area") && IsObject(anchor_rect.work_area))
+                anchor_wa := anchor_rect.work_area
         }
+
+        wa := ""
+        if (IsObject(anchor_wa))
+            wa := anchor_wa
+
+        if (!anchor_has_pos) {
+            pt := this._GetCursorPos()
+            anchor_x := pt.x
+            anchor_y := pt.y
+            if !IsObject(wa)
+                wa := DpiMonitorHelper.GetWorkAreaAtPoint(anchor_x, anchor_y)
+            pre_scale := anchor_scale
+            if (!(pre_scale > 0) && IsObject(wa) && wa.scale > 0)
+                pre_scale := wa.scale
+            if (!(pre_scale > 0))
+                pre_scale := 1.0
+            anchor_x := Round(anchor_x + 16 * pre_scale)
+            anchor_y := Round(anchor_y + 20 * pre_scale)
+        }
+
+        if !IsObject(wa)
+            wa := DpiMonitorHelper.GetWorkAreaAtPoint(Round(anchor_x), Round(anchor_y))
+
+        scale := anchor_scale
+        if (!(scale > 0) && IsObject(wa) && wa.scale > 0)
+            scale := wa.scale
+        if (!(scale > 0))
+            scale := 1.0
+
+        in_w := Round(this.LOGICAL_WIDTH * scale)
+        in_h := Round(this.ComputeInputLogicalHeight(true) * scale)
+        wa_left := 0
+        wa_right := A_ScreenWidth
+        if IsObject(wa) {
+            if wa.HasProp("left")
+                wa_left := wa.left
+            if wa.HasProp("right")
+                wa_right := wa.right
+        }
+        in_x := Round(anchor_x)
+        in_y := Round(anchor_y)
+        in_x := Max(wa_left, Min(in_x, Max(wa_left, wa_right - in_w)))
+
+        this._last_scale := scale
+        this._last_rect := { x: in_x, y: in_y, w: in_w, h: in_h, scale: scale }
+
+        was_in_visible := this._input_visible
+        this._PaintInputSlot(in_w, in_h, scale, true, "", String(text), "", "", "")
+        this._SetSlotWindow(this.input_hwnd, this._last_in_rect, in_x, in_y, in_w, in_h, was_in_visible)
+        if (!was_in_visible)
+            this._ApplyInputAlpha()
+        this._BlitSlot(this.input_hwnd, this._dib_in)
+        this.input_render_count += 1
+        this._input_visible := true
+
+        this._visible := (this._input_visible || this._list_visible)
     }
 
     ; ---- 兼容别名 ----
-    RenderState(state, cursor_x := "", cursor_y := "") {
-        this.Render(state, cursor_x, cursor_y)
+    RenderState(state, anchor_rect := "") {
+        this.Render(state, anchor_rect)
     }
 
-    Update(state, cursor_x := "", cursor_y := "") {
-        this.Render(state, cursor_x, cursor_y)
+    Update(state, anchor_rect := "") {
+        this.Render(state, anchor_rect)
     }
 
-    ; ---- GDI+ 资源管理 ----
-
-    _EnsureDib(w, h) {
-        if (this._dib_w == w && this._dib_h == h && this._hdc_mem && this._hbm)
+    _RedrawListFromCache() {
+        if (this._destroyed || !this._list_visible || !IsObject(this._last_list_state))
             return
-        this._ReleaseDib()
+        st := this._last_list_state
+        if (!this._dib_list.hdc)
+            return
+        this._PaintListSlot(st.w, st.h, st.scale, st.items, st.selected_idx, st.status_text)
+        this._BlitSlot(this.list_hwnd, this._dib_list)
+        this.list_render_count += 1
+    }
+
+    ; ---- 双 DIB 槽位管理 ----
+
+    _EnsureDibSlot(slot, w, h) {
+        if (slot.w == w && slot.h == h && slot.hdc && slot.hbm)
+            return
+        this._ReleaseDibSlot(slot)
 
         hdc := DllCall("CreateCompatibleDC", "Ptr", 0, "Ptr")
         if (!hdc)
@@ -575,30 +810,91 @@ class GdipLayeredRenderer {
         }
 
         old := DllCall("SelectObject", "Ptr", hdc, "Ptr", hbm, "Ptr")
-        this._hdc_mem := hdc
-        this._hbm := hbm
-        this._hbm_old := old
-        this._p_bits := bits
-        this._dib_w := w
-        this._dib_h := h
+        slot.hdc := hdc
+        slot.hbm := hbm
+        slot.hbm_old := old
+        slot.p_bits := bits
+        slot.w := w
+        slot.h := h
     }
 
-    _ReleaseDib() {
-        if (this._hbm) {
-            if (this._hdc_mem && this._hbm_old)
-                DllCall("SelectObject", "Ptr", this._hdc_mem, "Ptr", this._hbm_old, "Ptr")
-            DllCall("DeleteObject", "Ptr", this._hbm)
-            this._hbm := 0
-            this._hbm_old := 0
+    _ReleaseDibSlot(slot) {
+        if (!IsObject(slot))
+            return
+        if (slot.hbm) {
+            if (slot.hdc && slot.hbm_old)
+                DllCall("SelectObject", "Ptr", slot.hdc, "Ptr", slot.hbm_old, "Ptr")
+            DllCall("DeleteObject", "Ptr", slot.hbm)
+            slot.hbm := 0
+            slot.hbm_old := 0
         }
-        if (this._hdc_mem) {
-            DllCall("DeleteDC", "Ptr", this._hdc_mem)
-            this._hdc_mem := 0
+        if (slot.hdc) {
+            DllCall("DeleteDC", "Ptr", slot.hdc)
+            slot.hdc := 0
         }
-        this._p_bits := 0
-        this._dib_w := 0
-        this._dib_h := 0
+        slot.p_bits := 0
+        slot.w := 0
+        slot.h := 0
     }
+
+    _PaintInputSlot(w, h, scale, status_only, query_buf, status_text, mode_tag, wb_display, active_wb) {
+        this._EnsureResources(scale)
+        this._EnsureDibSlot(this._dib_in, w, h)
+
+        pBmp := 0
+        status := DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", w * 4, "Int", 0x000E200B, "Ptr", this._dib_in.p_bits, "Ptr*", &pBmp)
+        if (status != 0 || !pBmp)
+            throw Error("GdipLayeredRenderer: GdipCreateBitmapFromScan0 失败，status=" . status)
+
+        pGfx := 0
+        status := DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pBmp, "Ptr*", &pGfx)
+        if (status != 0 || !pGfx) {
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+            throw Error("GdipLayeredRenderer: GdipGetImageGraphicsContext 失败，status=" . status)
+        }
+
+        DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", pGfx, "Int", 4)
+        DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", pGfx, "Int", this._text_hint)
+
+        try {
+            if (status_only)
+                this._DrawStatusScene(pGfx, w, h, scale, status_text)
+            else
+                this._DrawInputScene(pGfx, w, h, scale, query_buf, mode_tag, wb_display, active_wb)
+        } finally {
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+        }
+    }
+
+    _PaintListSlot(w, h, scale, items, selected_idx, status_text) {
+        this._EnsureResources(scale)
+        this._EnsureDibSlot(this._dib_list, w, h)
+
+        pBmp := 0
+        status := DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", w * 4, "Int", 0x000E200B, "Ptr", this._dib_list.p_bits, "Ptr*", &pBmp)
+        if (status != 0 || !pBmp)
+            throw Error("GdipLayeredRenderer: GdipCreateBitmapFromScan0 失败，status=" . status)
+
+        pGfx := 0
+        status := DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pBmp, "Ptr*", &pGfx)
+        if (status != 0 || !pGfx) {
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+            throw Error("GdipLayeredRenderer: GdipGetImageGraphicsContext 失败，status=" . status)
+        }
+
+        DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", pGfx, "Int", 4)
+        DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", pGfx, "Int", this._text_hint)
+
+        try {
+            this._DrawListScene(pGfx, w, h, scale, items, selected_idx, status_text)
+        } finally {
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+        }
+    }
+
+    ; ---- GDI+ 资源管理 ----
 
     _EnsureResources(scale) {
         if (Abs(this._res_scale - scale) <= 0.001 && this._gdi_res.Length > 0)
@@ -849,52 +1145,39 @@ class GdipLayeredRenderer {
         return NumGet(bounds, 8, "Float")
     }
 
-    ; ---- 场景绘制（满幅不透明画布；圆角/外框/阴影交由 Win11 DWM DWMWCP_ROUND 处理） ----
+    ; ---- 场景绘制 ----
 
-    _DrawScene(gfx, w, h, scale, status_only, query_buf, items, selected, status_text, mode_tag, active_wb) {
+    _DrawInputScene(gfx, w, h, scale, query_buf, mode_tag, wb_display, active_wb) {
         border_w := Max(1, scale)
 
-        ; 满幅 CATIA V5 浅薰衣草灰垂直渐变（100% 不透明，整窗透明度由 LWA_ALPHA 零重绘控制）
-        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF2F2F8, 0xFFC9C9E0)
+        ; 满幅 CATIA V5 浅薰衣草灰垂直渐变（100% 不透明）
+        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF4F4F9, 0xFFDBDBEC)
 
-        if (status_only) {
-            this._DrawStatusOnly(gfx, w, h, scale, status_text)
-            return
+        is_dry := (StrUpper(Trim(String(mode_tag))) == "DRY")
+        right_edge := w - 10 * scale
+        if (is_dry) {
+            ; 仅模拟态显示极小浅琥珀角标“模拟”；LIVE 真实态保持最干净
+            badge_w := 32 * scale
+            badge_h := 15 * scale
+            badge_x := w - 8 * scale - badge_w
+            badge_y := (h - badge_h) / 2
+            this._FillRoundRect(gfx, badge_x, badge_y, badge_w, badge_h, 3 * scale, 0xFFFFF4DC)
+            this._StrokeRoundRect(gfx, badge_x, badge_y, badge_w, badge_h, 3 * scale, 0xFFD98200, border_w)
+            this._DrawText(gfx, "模拟", this._font_small_bold, badge_x, badge_y, badge_w, badge_h, this._fmt_center, 0xFF9C5900)
+            right_edge := badge_x - 4 * scale
         }
 
-        ; 顶栏（36 DIP）
-        top_h := 36 * scale
-        this._FillRectGradient(gfx, 0, 0, w, top_h, 0xFFF4F4F9, 0xFFDBDBEC)
-
-        badge_w := 40 * scale
-        badge_h := 18 * scale
-        badge_x := w - 10 * scale - badge_w
-        badge_y := (top_h - badge_h) / 2
-        is_live := InStr(StrUpper(mode_tag), "LIVE") ? true : false
-        if (is_live) {
-            badge_bg := 0xFFE4F7EB
-            badge_bd := 0xFF2E9B5B
-            badge_fg := 0xFF196B3A
-            badge_text := "LIVE"
-        } else {
-            badge_bg := 0xFFFFF4DC
-            badge_bd := 0xFFD98200
-            badge_fg := 0xFF9C5900
-            badge_text := "DRY"
-        }
-        this._FillRoundRect(gfx, badge_x, badge_y, badge_w, badge_h, 3 * scale, badge_bg)
-        this._StrokeRoundRect(gfx, badge_x, badge_y, badge_w, badge_h, 3 * scale, badge_bd, border_w)
-        this._DrawText(gfx, badge_text, this._font_small_bold, badge_x, badge_y, badge_w, badge_h, this._fmt_center, badge_fg)
-
-        wb_short := this._ShortWorkbench(active_wb)
-        wb_w := 98 * scale
-        wb_x := badge_x - wb_w - 6 * scale
-        this._DrawText(gfx, wb_short, this._font_small, wb_x, 0, wb_w, top_h, this._fmt_far, 0xFF4F556D)
+        wb_text := String(wb_display)
+        if (wb_text == "")
+            wb_text := this._ShortWorkbench(active_wb)
+        wb_w := 104 * scale
+        wb_x := right_edge - wb_w
+        this._DrawText(gfx, wb_text, this._font_small, wb_x, 0, wb_w, h, this._fmt_far, 0xFF4F556D)
 
         ; 微凹白底输入槽（模拟 CATIA Power-Input 文本框）
         box_x := 8 * scale
         box_y := 6 * scale
-        box_h := top_h - 12 * scale
+        box_h := h - 12 * scale
         box_w := wb_x - box_x - 6 * scale
         if (box_w < 120 * scale)
             box_w := 120 * scale
@@ -906,6 +1189,8 @@ class GdipLayeredRenderer {
 
         buf_x := box_x + 21 * scale
         buf_max_w := box_w - 30 * scale
+        if (buf_max_w < 20 * scale)
+            buf_max_w := 20 * scale
         this._DrawText(gfx, query_buf, this._font_buffer, buf_x, box_y, buf_max_w, box_h, this._fmt_near, 0xFF1A2033)
 
         buf_text_w := this._MeasureText(gfx, query_buf, this._font_buffer, this._fmt_near)
@@ -913,15 +1198,17 @@ class GdipLayeredRenderer {
         if (cursor_x > buf_x + buf_max_w - 6 * scale)
             cursor_x := buf_x + buf_max_w - 6 * scale
         this._DrawText(gfx, "|", this._font_buffer, cursor_x, box_y, 10 * scale, box_h, this._fmt_near, 0xFFFF7300)
+    }
 
-        ; 经典浮雕双分隔线（2 DIP）
-        sep_y := top_h
-        this._FillRect(gfx, 0, sep_y, w, border_w, 0xFF9F9FB9)
-        this._FillRect(gfx, 0, sep_y + border_w, w, border_w, 0xF0FFFFFF)
+    _DrawListScene(gfx, w, h, scale, items, selected_idx, status_text) {
+        border_w := Max(1, scale)
 
-        ; 紧凑候选区（每行 23 DIP）
-        area_y := sep_y + 2 * scale
+        ; 满幅 CATIA V5 浅薰衣草灰垂直渐变
+        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF0F0F6, 0xFFC9C9E0)
+
+        ; 紧凑候选区（每行 23 DIP，内绘制 21 DIP，最多 8 行）
         rows := Min(items.Length, 8)
+        area_y := 0
         area_h := ((rows > 0) ? (rows * 23 + 4) : 26) * scale
         if (rows == 0) {
             this._DrawText(gfx, "无匹配命令（Esc 清空）", this._font_desc, 0, area_y, w, area_h, this._fmt_center, 0xFF565D75)
@@ -935,7 +1222,7 @@ class GdipLayeredRenderer {
                 idx := i - 1
                 row_y := area_y + 2 * scale + idx * 23 * scale
                 row_h := 21 * scale
-                is_sel := (idx == selected)
+                is_sel := (i == selected_idx)
 
                 if (is_sel) {
                     this._FillRoundRectGradient(gfx, row_x, row_y, row_w, row_h, 2 * scale, 0xFF4277B8, 0xFF2D5994)
@@ -988,7 +1275,7 @@ class GdipLayeredRenderer {
             }
         }
 
-        ; 底部微栏（20 DIP，含 F8 字体模式标签）
+        ; 底部微栏（20 DIP，含 NoAA / CT 字体模式标签）
         footer_h := 20 * scale
         footer_y := h - footer_h
         this._FillRect(gfx, 0, footer_y, w, footer_h, 0xFFC2C2DA)
@@ -1000,13 +1287,16 @@ class GdipLayeredRenderer {
         this._DrawText(gfx, hint_tag, this._font_small_bold, w - 50 * scale, footer_y + border_w, 40 * scale, footer_h - border_w, this._fmt_far, 0xFF245291)
     }
 
-    _DrawStatusOnly(gfx, w, h, scale, status_text) {
+    _DrawStatusScene(gfx, w, h, scale, status_text) {
+        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF4F4F9, 0xFFDBDBEC)
+
+        text := String(status_text)
         dot_color := 0xFFFF7300
         text_color := 0xFF1F2433
-        if (InStr(status_text, "Fail-Fast") || InStr(status_text, "待迁移")) {
+        if (InStr(text, "失败") || InStr(text, "无法") || InStr(text, "异常") || InStr(text, "需要") || InStr(text, "待迁移") || InStr(text, "未找到") || InStr(text, "不可") || InStr(text, "未就绪") || InStr(text, "错误")) {
             dot_color := 0xFFC93B3B
             text_color := 0xFFA62626
-        } else if (InStr(status_text, "[LIVE]")) {
+        } else if (InStr(text, "真实执行") || InStr(text, "成功") || InStr(text, "已执行") || InStr(text, "已发送") || InStr(text, "LIVE")) {
             dot_color := 0xFF1E824C
             text_color := 0xFF16613A
         }
@@ -1015,8 +1305,7 @@ class GdipLayeredRenderer {
         dot_cx := 14 * scale
         dot_cy := h / 2
         this._FillEllipse(gfx, dot_cx - dot_r, dot_cy - dot_r, dot_r * 2, dot_r * 2, dot_color)
-
-        this._DrawText(gfx, status_text, this._font_status, 26 * scale, 0, w - 36 * scale, h, this._fmt_near, text_color)
+        this._DrawText(gfx, text, this._font_status, 26 * scale, 0, w - 36 * scale, h, this._fmt_near, text_color)
     }
 
     ; ---- 辅助 ----

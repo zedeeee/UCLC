@@ -66,6 +66,11 @@ class GdipLayeredRenderer {
         this._hover_timer := ObjBindMethod(this, "_PollHover")
         this._anim_timer := ObjBindMethod(this, "_StepFade")
 
+        ; 悬停跟随高亮回调与光标位置记忆
+        this.on_hover_item := ""
+        this._last_hover_pt := { x: -999999, y: -999999 }
+        this._last_hover_abs := 0
+
         this.dwm_corner_hr := -1
         this.dwm_border_hr := -1
         this.hwnd := 0
@@ -222,6 +227,72 @@ class GdipLayeredRenderer {
 
     GetHwnd() {
         return this.input_hwnd
+    }
+
+    SetHoverCallback(fn) {
+        this.on_hover_item := fn
+    }
+
+    ; 判定坐标是否落在可见列表窗口矩形内（无外扩，防边界误吞）
+    IsPointInList(screen_x, screen_y) {
+        if (this._destroyed || !this._list_visible || !this.list_hwnd)
+            return false
+        rc := Buffer(16, 0)
+        if !DllCall("GetWindowRect", "Ptr", this.list_hwnd, "Ptr", rc.Ptr, "Int")
+            return false
+        left := NumGet(rc, 0, "Int")
+        top := NumGet(rc, 4, "Int")
+        right := NumGet(rc, 8, "Int")
+        bottom := NumGet(rc, 12, "Int")
+        return (screen_x >= left && screen_x < right && screen_y >= top && screen_y < bottom)
+    }
+
+    ; 命中列表具体行，返回 1-based 绝对行号；底栏/顶部间隙/越界返回 0
+    HitTestListItem(screen_x, screen_y) {
+        if (this._destroyed || !this._list_visible || !this.list_hwnd)
+            return 0
+        if !IsObject(this._last_list_state)
+            return 0
+        st := this._last_list_state
+        items := st.items
+        n := (items is Array) ? items.Length : 0
+        if (n <= 0)
+            return 0
+        rc := Buffer(16, 0)
+        if !DllCall("GetWindowRect", "Ptr", this.list_hwnd, "Ptr", rc.Ptr, "Int")
+            return 0
+        left := NumGet(rc, 0, "Int")
+        top := NumGet(rc, 4, "Int")
+        right := NumGet(rc, 8, "Int")
+        bottom := NumGet(rc, 12, "Int")
+        if (screen_x < left || screen_x >= right || screen_y < top || screen_y >= bottom)
+            return 0
+        scale := st.scale
+        if (!(scale > 0))
+            scale := 1.0
+        vis := Min(n, 8)
+        max_off := Max(0, n - 8)
+        off := 0
+        if st.HasProp("scroll_offset")
+            off := Integer(st.scroll_offset)
+        if (off < 0)
+            off := 0
+        if (off > max_off)
+            off := max_off
+        footer_top := top + st.h - 20 * scale
+        if (screen_y >= footer_top)
+            return 0
+        rel_y := (screen_y - top) / scale
+        row_float := (rel_y - 2) / 23
+        if (row_float < 0)
+            return 0
+        row_idx := Integer(Floor(row_float))
+        if (row_idx < 0 || row_idx >= vis)
+            return 0
+        in_row := (rel_y - 2) - row_idx * 23
+        if (in_row < 0 || in_row > 21)
+            return 0
+        return off + row_idx + 1
     }
 
     IsVisible() {
@@ -402,6 +473,17 @@ class GdipLayeredRenderer {
             this._is_hovered := hovered
             this._StartFadeTo(hovered ? this._alpha_hover : this._alpha_idle)
         }
+        ; 仅当指针坐标实际移动时，才命中并触发悬停行变化回调
+        if (hovered && (pt.x != this._last_hover_pt.x || pt.y != this._last_hover_pt.y)) {
+            this._last_hover_pt := { x: pt.x, y: pt.y }
+            abs_idx := this.HitTestListItem(pt.x, pt.y)
+            if (abs_idx >= 1 && abs_idx != this._last_hover_abs) {
+                this._last_hover_abs := abs_idx
+                if IsObject(this.on_hover_item) {
+                    try this.on_hover_item.Call(abs_idx)
+                }
+            }
+        }
     }
 
     _StepFade() {
@@ -505,6 +587,13 @@ class GdipLayeredRenderer {
         } else {
             selected_idx := 1
         }
+
+        scroll_offset := Integer(this._StateNum(state, ["scroll_offset", "scrollOffset"], 0))
+        if (scroll_offset < 0)
+            scroll_offset := 0
+        max_off := Max(0, items.Length - 8)
+        if (scroll_offset > max_off)
+            scroll_offset := max_off
 
         if (query_buf == "" && status_text != "") {
             this.RenderStatusOnly(status_text, anchor_rect)
@@ -627,6 +716,7 @@ class GdipLayeredRenderer {
         this._last_list_state := {
             items: items,
             selected_idx: selected_idx,
+            scroll_offset: scroll_offset,
             status_text: status_text,
             scale: scale,
             w: list_w,
@@ -639,8 +729,12 @@ class GdipLayeredRenderer {
             this._cur_alpha := this._alpha_idle
             this._target_alpha := this._alpha_idle
             this._ApplyListAlpha(this._alpha_idle)
+            ; 弹出瞬间记录当前光标坐标，避免刚弹出就被悬停覆盖首项
+            pt0 := this._GetCursorPos()
+            this._last_hover_pt := { x: pt0.x, y: pt0.y }
+            this._last_hover_abs := 0
         }
-        this._PaintListSlot(list_w, list_h, scale, items, selected_idx, status_text)
+        this._PaintListSlot(list_w, list_h, scale, items, selected_idx, status_text, scroll_offset)
         this._SetSlotWindow(this.list_hwnd, this._last_list_rect, list_x, list_y, list_w, list_h, was_list_visible)
         if (!was_list_visible)
             this._StartHoverTimer()
@@ -651,8 +745,8 @@ class GdipLayeredRenderer {
         this._visible := (this._input_visible || this._list_visible)
     }
 
-    ; Tab / ↑ / ↓ 专用零抖动快路径：不取光标、不移动窗口、不触碰输入框
-    RenderListSelection(selected_idx) {
+    ; Tab / ↑ / ↓ / 滚轮 / 悬停专用零抖动快路径：不取光标、不移动窗口、不触碰输入框
+    RenderListSelection(selected_idx, scroll_offset := -1) {
         if (this._destroyed)
             return
         if (!this._list_visible || !IsObject(this._last_list_state))
@@ -668,11 +762,27 @@ class GdipLayeredRenderer {
         if (idx > n)
             idx := n
         st.selected_idx := idx
+        if (scroll_offset != -1) {
+            off := Integer(scroll_offset)
+            max_off := Max(0, n - 8)
+            if (off < 0)
+                off := 0
+            if (off > max_off)
+                off := max_off
+            st.scroll_offset := off
+        }
+        cur_off := 0
+        if st.HasProp("scroll_offset")
+            cur_off := st.scroll_offset
         if (!this._dib_list.hdc)
             return
-        this._PaintListSlot(st.w, st.h, st.scale, items, idx, st.status_text)
+        this._PaintListSlot(st.w, st.h, st.scale, items, idx, st.status_text, cur_off)
         this._BlitSlot(this.list_hwnd, this._dib_list)
         this.list_render_count += 1
+    }
+
+    RenderListView(selected_idx, scroll_offset := 0) {
+        this.RenderListSelection(selected_idx, scroll_offset)
     }
 
     RenderStatusOnly(text, anchor_rect := "") {
@@ -778,7 +888,7 @@ class GdipLayeredRenderer {
         st := this._last_list_state
         if (!this._dib_list.hdc)
             return
-        this._PaintListSlot(st.w, st.h, st.scale, st.items, st.selected_idx, st.status_text)
+        this._PaintListSlot(st.w, st.h, st.scale, st.items, st.selected_idx, st.status_text, st.HasProp("scroll_offset") ? st.scroll_offset : 0)
         this._BlitSlot(this.list_hwnd, this._dib_list)
         this.list_render_count += 1
     }
@@ -867,7 +977,7 @@ class GdipLayeredRenderer {
         }
     }
 
-    _PaintListSlot(w, h, scale, items, selected_idx, status_text) {
+    _PaintListSlot(w, h, scale, items, selected_idx, status_text, scroll_offset := 0) {
         this._EnsureResources(scale)
         this._EnsureDibSlot(this._dib_list, w, h)
 
@@ -887,7 +997,7 @@ class GdipLayeredRenderer {
         DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", pGfx, "Int", this._text_hint)
 
         try {
-            this._DrawListScene(pGfx, w, h, scale, items, selected_idx, status_text)
+            this._DrawListScene(pGfx, w, h, scale, items, selected_idx, status_text, scroll_offset)
         } finally {
             DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
             DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
@@ -1200,29 +1310,34 @@ class GdipLayeredRenderer {
         this._DrawText(gfx, "|", this._font_buffer, cursor_x, box_y, 10 * scale, box_h, this._fmt_near, 0xFFFF7300)
     }
 
-    _DrawListScene(gfx, w, h, scale, items, selected_idx, status_text) {
+    _DrawListScene(gfx, w, h, scale, items, selected_idx, status_text, scroll_offset := 0) {
         border_w := Max(1, scale)
 
         ; 满幅 CATIA V5 浅薰衣草灰垂直渐变
         this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF0F0F6, 0xFFC9C9E0)
 
-        ; 紧凑候选区（每行 23 DIP，内绘制 21 DIP，最多 8 行）
-        rows := Min(items.Length, 8)
+        ; 紧凑候选区（每行 23 DIP，内绘制 21 DIP，视口最多 8 行）
+        total := (items is Array) ? items.Length : 0
+        vis := Min(total, 8)
+        max_off := Max(0, total - 8)
+        off := Max(0, Min(Integer(scroll_offset), max_off))
         area_y := 0
-        area_h := ((rows > 0) ? (rows * 23 + 4) : 26) * scale
-        if (rows == 0) {
+        area_h := ((vis > 0) ? (vis * 23 + 4) : 26) * scale
+        if (vis == 0) {
             this._DrawText(gfx, "无匹配命令（Esc 清空）", this._font_desc, 0, area_y, w, area_h, this._fmt_center, 0xFF565D75)
         } else {
             row_x := 6 * scale
             row_w := w - 12 * scale
-            idx := 0
-            for i, item in items {
-                if (i > rows)
-                    break
-                idx := i - 1
-                row_y := area_y + 2 * scale + idx * 23 * scale
+            base_right_edge := row_x + row_w - 8 * scale
+            if (total > 8)
+                base_right_edge -= 7 * scale ; 为右侧滚动指示条留净空
+            Loop vis {
+                row_idx := A_Index - 1
+                abs_idx := off + row_idx + 1
+                item := items[abs_idx]
+                row_y := area_y + 2 * scale + row_idx * 23 * scale
                 row_h := 21 * scale
-                is_sel := (i == selected_idx)
+                is_sel := (abs_idx == selected_idx)
 
                 if (is_sel) {
                     this._FillRoundRectGradient(gfx, row_x, row_y, row_w, row_h, 2 * scale, 0xFF4277B8, 0xFF2D5994)
@@ -1249,7 +1364,7 @@ class GdipLayeredRenderer {
                 this._DrawText(gfx, String(item.alias), this._font_alias, ab_x, ab_y, ab_w, ab_h, this._fmt_center, ab_fg)
 
                 ; 描述
-                right_edge := row_x + row_w - 8 * scale
+                right_edge := base_right_edge
                 desc_x := ab_x + ab_w + 8 * scale
                 desc_w := right_edge - 205 * scale - desc_x
                 if (desc_w < 80 * scale)
@@ -1273,6 +1388,25 @@ class GdipLayeredRenderer {
                     this._DrawText(gfx, String(item.cmd_id), this._font_cmdid, cx, row_y, cw, row_h, this._fmt_far, c_fg)
                 }
             }
+
+            ; 右侧滚动指示条（仅 total > 8）
+            if (total > 8) {
+                track_x := w - 6 * scale
+                track_w := 3 * scale
+                track_y := 4 * scale
+                track_h := area_h - 8 * scale
+                if (track_h > 0) {
+                    this._FillRoundRect(gfx, track_x, track_y, track_w, track_h, 1.5 * scale, 0x387D7D99)
+                    thumb_h := Max(14 * scale, track_h * vis / total)
+                    if (thumb_h > track_h)
+                        thumb_h := track_h
+                    thumb_y := track_y
+                    if (max_off > 0)
+                        thumb_y := track_y + (track_h - thumb_h) * (off / max_off)
+                    thumb_color := this._is_hovered ? 0xD83566A6 : 0xA85F6B8A
+                    this._FillRoundRect(gfx, track_x, thumb_y, track_w, thumb_h, 1.5 * scale, thumb_color)
+                }
+            }
         }
 
         ; 底部微栏（20 DIP，含 NoAA / CT 字体模式标签）
@@ -1281,9 +1415,17 @@ class GdipLayeredRenderer {
         this._FillRect(gfx, 0, footer_y, w, footer_h, 0xFFC2C2DA)
         this._FillRect(gfx, 0, footer_y, w, border_w, 0xFF9F9FB9)
         this._FillRect(gfx, 0, footer_y + border_w, w, border_w, 0xCCFFFFFF)
-        footer_text := (status_text != "") ? status_text : "Space/Enter 执行 · Tab/↑↓ 候选 · Esc 清空 · F8 字体"
+        footer_text := (status_text != "") ? status_text : "滚轮滚动 · 单击/Enter 执行 · Esc 清空"
         hint_tag := this.GetTextHintTag()
-        this._DrawText(gfx, footer_text, this._font_small, 10 * scale, footer_y + border_w, w - 62 * scale, footer_h - border_w, this._fmt_near, 0xFF454B63)
+        hint_w := w - 62 * scale
+        if (total > 8) {
+            hint_w := w - 106 * scale
+            range_label := Format("{1}-{2}/{3}", off + 1, off + vis, total)
+            this._DrawText(gfx, range_label, this._font_small_bold, w - 96 * scale, footer_y + border_w, 46 * scale, footer_h - border_w, this._fmt_far, 0xFF4F556D)
+        }
+        if (hint_w < 40 * scale)
+            hint_w := 40 * scale
+        this._DrawText(gfx, footer_text, this._font_small, 10 * scale, footer_y + border_w, hint_w - 10 * scale, footer_h - border_w, this._fmt_near, 0xFF454B63)
         this._DrawText(gfx, hint_tag, this._font_small_bold, w - 50 * scale, footer_y + border_w, 40 * scale, footer_h - border_w, this._fmt_far, 0xFF245291)
     }
 

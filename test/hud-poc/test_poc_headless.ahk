@@ -6,10 +6,40 @@
 #Include core\Matcher.ahk
 #Include core\BifrostAdapter.ahk
 #Include core\PerfMetrics.ahk
+#Include core\BlindTypingInput.ahk
 #Include renderers\GdipLayeredRenderer.ahk
 
 ; 无头 CLI 自检：不依赖 CATIA，不弹任何模态窗口。
 ; 输出 UTF-8 结构化文本；有失败断言时退出码为 1。
+
+class _MockMatcher {
+    last_max := 0
+    items := []
+    __New(items) {
+        this.items := items
+    }
+    Match(query, active_wb := "CATAfrGeneralWks", max_results := 8) {
+        this.last_max := max_results
+        return this.items
+    }
+}
+
+class _ClickRecorder {
+    hit := 0
+    HitTestListItem(x, y) {
+        return this.hit
+    }
+    Hide() {
+    }
+}
+
+class _ExecuteRecorder {
+    alias := ""
+    OnExec(entry, hwnd) {
+        this.alias := entry.alias
+        return { ok: true, silent: true, msg: "" }
+    }
+}
 
 g_errors := []
 g_passed := 0
@@ -252,11 +282,12 @@ TestBifrostAdapter() {
     }
 }
 
-_MakeRenderState(query, items, selected_idx, mode_tag, scale) {
+_MakeRenderState(query, items, selected_idx, mode_tag, scale, scroll_offset := 0) {
     return {
         buffer: query,
         items: items,
         selected_idx: selected_idx,
+        scroll_offset: scroll_offset,
         status_text: "",
         mode_tag: mode_tag,
         active_wb: "CATAifAssemblyWkb",
@@ -264,6 +295,15 @@ _MakeRenderState(query, items, selected_idx, mode_tag, scale) {
         scale: scale,
         work_area: { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96, scale: 1.0 }
     }
+}
+
+_MakeItems15() {
+    arr := []
+    Loop 15 {
+        i := A_Index
+        arr.Push({ alias: "K" . i, desc: "测试命令 " . i, cmd_id: "Cmd" . i, is_ascii: true })
+    }
+    return arr
 }
 
 TestRenderer(matcher_obj) {
@@ -326,6 +366,16 @@ TestRenderer(matcher_obj) {
             items := _SafeMatch(matcher_obj, q)
             renderer.Render(_MakeRenderState(q, items, 1, "DRY", 1.0))
         }
+        ; 预热滚动条轨道/滑块（常态与悬停色）画刷，避免计入后续 200 帧增量
+        items15_warm := _MakeItems15()
+        renderer.Render(_MakeRenderState("k", items15_warm, 1, "DRY", 1.0, 0))
+        renderer._is_hovered := true
+        renderer.Render(_MakeRenderState("k", items15_warm, 1, "DRY", 1.0, 3))
+        renderer._is_hovered := false
+        ; 确保滚动条三种颜色画刷已进入缓存，不计入 200 帧增量
+        try renderer._Brush(0x387D7D99)
+        try renderer._Brush(0xA85F6B8A)
+        try renderer._Brush(0xD83566A6)
 
         metrics.SnapshotMemory("before")
 
@@ -333,6 +383,7 @@ TestRenderer(matcher_obj) {
         scales := [1.0, 1.25, 1.5]
         mode_tags := ["DRY", "LIVE"]
         fg_changed := 0
+        items15_stable := _MakeItems15()
 
         Loop 200 {
             idx := A_Index
@@ -343,10 +394,13 @@ TestRenderer(matcher_obj) {
             tag := mode_tags[Mod(idx - 1, mode_tags.Length) + 1]
 
             mt0 := metrics.BeginTick()
-            items := _SafeMatch(matcher_obj, q)
+            if (Mod(idx, 2) == 0)
+                items := items15_stable
+            else
+                items := _SafeMatch(matcher_obj, q)
             match_us := metrics.ElapsedUs(mt0)
 
-            state := _MakeRenderState(q, items, 1, tag, sc)
+            state := _MakeRenderState(q, items, 1, tag, sc, (Mod(idx, 2) == 0) ? Mod(idx - 1, 8) : 0)
             fg_before := DllCall("GetForegroundWindow", "Ptr")
             rt0 := metrics.BeginTick()
             renderer.Render(state)
@@ -389,6 +443,142 @@ TestRenderer(matcher_obj) {
     }
 }
 
+TestListScrollAndClick() {
+    _out("=== [6] List Scroll / Hover / Click ===")
+    renderer := ""
+    destroyed := false
+    try {
+        renderer := GdipLayeredRenderer()
+        wa96 := { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96, scale: 1.0 }
+        anchor200 := { x: 200, y: 200, work_area: wa96, scale: 1.0 }
+        items15 := _MakeItems15()
+        renderer.Render(_MakeRenderState("k", items15, 1, "DRY", 1.0, 0), anchor200)
+        st := renderer._last_list_state
+        _check(st.selected_idx == 1 && st.scroll_offset == 0,
+            "ListScroll: 初始 selected=1 scroll=0", "sel=" . st.selected_idx . ", scroll=" . st.scroll_offset)
+
+        ; 1) 滚轮下滚 2 格：仅 scroll_offset 变，selected_idx 不变，输入框零重绘
+        in_cnt0 := renderer.input_render_count
+        li_cnt0 := renderer.list_render_count
+        renderer.RenderListSelection(1, 2)
+        _check(st.selected_idx == 1 && st.scroll_offset == 2,
+            "ListScroll: RenderListSelection(1,2) 高亮不变 scroll=2", "sel=" . st.selected_idx . ", scroll=" . st.scroll_offset)
+        _check(renderer.input_render_count == in_cnt0,
+            "ListScroll: 滚轮快路径输入框零重绘", "before=" . in_cnt0 . ", after=" . renderer.input_render_count)
+        _check(renderer.list_render_count == li_cnt0 + 1,
+            "ListScroll: 滚轮快路径列表重绘 1 次", "before=" . li_cnt0 . ", after=" . renderer.list_render_count)
+
+        ; 2) 越界 clamp
+        renderer.RenderListSelection(1, 99)
+        _check(st.scroll_offset == 7, "ListScroll: scroll=99 clamp 到 7", "scroll=" . st.scroll_offset)
+        renderer.RenderListSelection(1, -5)
+        _check(st.scroll_offset == 0, "ListScroll: scroll=-5 clamp 到 0", "scroll=" . st.scroll_offset)
+
+        ; 3) HitTestListItem 精确命中
+        renderer.RenderListSelection(1, 3)
+        rects := renderer.GetWindowRects()
+        hit_mid := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + 2 + 23 + 10)
+        _check(hit_mid == 5, "HitTestListItem: scroll=3 第 2 可见行 -> 5", "hit=" . hit_mid)
+        hit_footer := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + rects.list.h - 8)
+        _check(hit_footer == 0, "HitTestListItem: 底栏区域 -> 0", "hit=" . hit_footer)
+        hit_out := renderer.HitTestListItem(rects.list.x - 10, rects.list.y + 10)
+        _check(hit_out == 0, "HitTestListItem: 列表外 -> 0", "hit=" . hit_out)
+
+        ; 4) IsPointInList
+        in_hit := renderer.IsPointInList(rects.list.x + 50, rects.list.y + 10)
+        out_hit := renderer.IsPointInList(rects.list.x - 10, rects.list.y + 10)
+        inp_hit := renderer.IsPointInList(rects.input.x + 10, rects.input.y + 10)
+        _check(in_hit == true && out_hit == false && inp_hit == false,
+            "IsPointInList: 列表内 true / 列表外与输入框内 false",
+            "in=" . in_hit . ", out=" . out_hit . ", input=" . inp_hit)
+
+        ; 5) BlindTypingInput 状态机：ensure visible / 滚轮不改 selected / 悬停保 scroll
+        bt := BlindTypingInput("", renderer, "", "", "", "CATAfrGeneralWks", "", 0)
+        bt.running := true
+        bt.buffer := "k"
+        bt.matches := items15
+        bt.selected_idx := 1
+        bt.scroll_offset := 0
+        renderer.RenderListSelection(1, 0)
+        Loop 9
+            bt._MoveSelection(1)
+        _check(bt.selected_idx == 10 && bt.scroll_offset == 2,
+            "BlindTyping: 9 次移动 ensure visible -> sel=10 scroll=2",
+            "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
+        _check(st.selected_idx == 10 && st.scroll_offset == 2,
+            "BlindTyping: ensure visible 同步到列表状态",
+            "sel=" . st.selected_idx . ", scroll=" . st.scroll_offset)
+        bt._ScrollList(-1)
+        _check(bt.scroll_offset == 1 && bt.selected_idx == 10,
+            "BlindTyping: 滚轮上滚仅改 scroll 不改 selected",
+            "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
+        bt._ScrollList(-1)
+        bt._ScrollList(-1)
+        _check(bt.scroll_offset == 0 && bt.selected_idx == 10,
+            "BlindTyping: 滚轮顶部 clamp 不回绕",
+            "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
+        bt._ScrollList(1)
+        _check(bt.scroll_offset == 1 && bt.selected_idx == 10,
+            "BlindTyping: 滚轮下滚 1 行",
+            "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
+        bt._OnHoverItem(4)
+        _check(bt.selected_idx == 4 && bt.scroll_offset == 1,
+            "BlindTyping: 悬停高亮保留 scroll_offset",
+            "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
+
+        ; 5b) 单击执行命中行 / 点击留白仅吞掉
+        click_r := _ClickRecorder()
+        exec_r := _ExecuteRecorder()
+        bt.renderer := click_r
+        bt.on_execute := ObjBindMethod(exec_r, "OnExec")
+        bt.buffer := "k"
+        bt.matches := items15
+        bt.selected_idx := 1
+        bt.scroll_offset := 0
+        click_r.hit := 5
+        bt._ClickList()
+        _check(exec_r.alias == "K5" && bt.buffer == "",
+            "BlindTyping: 单击命中绝对行 5 执行并收起",
+            "alias=" . exec_r.alias . ", buffer=[" . bt.buffer . "]")
+        bt.buffer := "k"
+        bt.matches := items15
+        bt.selected_idx := 2
+        bt.scroll_offset := 1
+        exec_r.alias := ""
+        click_r.hit := 0
+        bt._ClickList()
+        _check(exec_r.alias == "" && bt.buffer == "k" && bt.matches.Length == 15 && bt.selected_idx == 2,
+            "BlindTyping: 点击底栏/留白不执行不关闭",
+            "alias=[" . exec_r.alias . "], len=" . bt.matches.Length . ", sel=" . bt.selected_idx)
+        bt.renderer := renderer
+
+        ; 5c) 匹配上限 50 且重匹配复位
+        mock := _MockMatcher(items15)
+        bt.matcher := mock
+        bt.selected_idx := 7
+        bt.scroll_offset := 5
+        bt._Refresh(true)
+        _check(mock.last_max == 50, "BlindTyping: 匹配上限 50", "last_max=" . mock.last_max)
+        _check(bt.selected_idx == 1 && bt.scroll_offset == 0,
+            "BlindTyping: 重匹配复位 sel=1 scroll=0",
+            "sel=" . bt.selected_idx . ", scroll=" . bt.scroll_offset)
+        _check(renderer._last_list_state.scroll_offset == 0,
+            "Renderer: state.scroll_offset 传入渲染",
+            "scroll=" . renderer._last_list_state.scroll_offset)
+
+        renderer.Hide()
+        renderer.Destroy()
+        destroyed := true
+    } catch as e {
+        _check(false, "ListScroll: 流程", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    } finally {
+        if (!destroyed && renderer != "" && IsObject(renderer)) {
+            try renderer.Hide()
+            try renderer.Destroy()
+        }
+    }
+}
+
 main() {
     _out("[INFO] UCLC HUD POC headless self-test")
     TestWorkbenchResolver()
@@ -396,6 +586,7 @@ main() {
     TestDpi()
     TestBifrostAdapter()
     TestRenderer(matcher_obj)
+    TestListScrollAndClick()
 
     _out("[SUMMARY] PASS=" . g_passed . " FAIL=" . g_errors.Length)
     if (g_errors.Length > 0) {

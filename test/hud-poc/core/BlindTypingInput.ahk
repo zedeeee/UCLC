@@ -16,6 +16,7 @@ class BlindTypingInput {
     buffer := ""
     matches := []
     selected_idx := 1
+    scroll_offset := 0
     target_hwnd := 0
     running := false
     status_text := ""
@@ -27,6 +28,8 @@ class BlindTypingInput {
     _cond_letter := ""
     _cond_buf := ""
     _cond_empty_space := ""
+    _cond_list_mouse := ""
+    _cond_outside_lbtn := ""
 
     __New(matcher, renderer, on_execute, on_repeat, metrics := "", active_wb := "CATAfrGeneralWks", on_resolve_wb := "", ttl_ms := 0) {
         this.matcher := matcher
@@ -42,6 +45,7 @@ class BlindTypingInput {
         this.buffer := ""
         this.matches := []
         this.selected_idx := 1
+        this.scroll_offset := 0
         this.target_hwnd := 0
         this.running := false
         this.status_text := ""
@@ -52,7 +56,11 @@ class BlindTypingInput {
         this._cond_letter := ObjBindMethod(this, "_CondLetter")
         this._cond_buf := ObjBindMethod(this, "_CondBuf")
         this._cond_empty_space := ObjBindMethod(this, "_CondEmptySpace")
+        this._cond_list_mouse := ObjBindMethod(this, "_CondListMouse")
+        this._cond_outside_lbtn := ObjBindMethod(this, "_CondOutsideLbtn")
         this._status_timer := ObjBindMethod(this, "_OnStatusClear")
+        if IsObject(this.renderer) && this.renderer.HasMethod("SetHoverCallback")
+            try this.renderer.SetHoverCallback(ObjBindMethod(this, "_OnHoverItem"))
     }
 
     _CondLetter(*) {
@@ -65,6 +73,27 @@ class BlindTypingInput {
 
     _CondEmptySpace(*) {
         return this._CanEmptySpaceRepeat()
+    }
+
+    _CondListMouse(*) {
+        return this.running && this.IsBuffering() && this._IsCursorOverList()
+    }
+
+    _CondOutsideLbtn(*) {
+        return this.running && this.IsBuffering() && !this._IsCursorOverList()
+    }
+
+    _IsCursorOverList() {
+        if !IsObject(this.renderer)
+            return false
+        if !this.renderer.HasMethod("IsPointInList")
+            return false
+        try {
+            pt := this._GetCursorScreenPos()
+            return this.renderer.IsPointInList(pt.x, pt.y)
+        } catch {
+            return false
+        }
     }
 
     IsBuffering() {
@@ -82,6 +111,7 @@ class BlindTypingInput {
         this.wb_display := display
         if (this.IsBuffering()) {
             this.selected_idx := 1
+            this.scroll_offset := 0
             this._Refresh(true)
         }
     }
@@ -162,8 +192,15 @@ class BlindTypingInput {
         this._TryHotkey("*Tab", ObjBindMethod(this, "_MoveSelection", 1))
         this._TryHotkey("*Down", ObjBindMethod(this, "_MoveSelection", 1))
         this._TryHotkey("*Up", ObjBindMethod(this, "_MoveSelection", -1))
-        this._TryHotkey("~*LButton", ObjBindMethod(this, "Clear", "MOUSE_CLICK"))
         this._TryHotkey("~*RButton", ObjBindMethod(this, "Clear", "MOUSE_CLICK"))
+
+        HotIf(this._cond_list_mouse)
+        this._TryHotkey("*WheelUp", ObjBindMethod(this, "_ScrollList", -1))
+        this._TryHotkey("*WheelDown", ObjBindMethod(this, "_ScrollList", 1))
+        this._TryHotkey("*LButton", ObjBindMethod(this, "_ClickList"))
+
+        HotIf(this._cond_outside_lbtn)
+        this._TryHotkey("~*LButton", ObjBindMethod(this, "Clear", "MOUSE_CLICK"))
 
         HotIf(this._cond_empty_space)
         this._TryHotkey("Space", ObjBindMethod(this, "_Repeat"))
@@ -230,6 +267,7 @@ class BlindTypingInput {
             }
             this.buffer .= ch
             this.selected_idx := 1
+            this.scroll_offset := 0
             this._Refresh()
         } catch {
         }
@@ -244,6 +282,7 @@ class BlindTypingInput {
                 this.Clear("BACKSPACE_EMPTY")
             } else {
                 this.selected_idx := 1
+                this.scroll_offset := 0
                 this._Refresh()
             }
         } catch {
@@ -261,10 +300,63 @@ class BlindTypingInput {
             else if (idx > n)
                 idx := 1
             this.selected_idx := idx
+            ; ensure visible：键盘移动后自动带动滚动视口
+            if (idx < this.scroll_offset + 1)
+                this.scroll_offset := idx - 1
+            else if (idx > this.scroll_offset + 8)
+                this.scroll_offset := idx - 8
+            max_off := Max(0, n - 8)
+            if (this.scroll_offset < 0)
+                this.scroll_offset := 0
+            if (this.scroll_offset > max_off)
+                this.scroll_offset := max_off
             if IsObject(this.renderer) && this.renderer.HasMethod("RenderListSelection")
-                this.renderer.RenderListSelection(this.selected_idx)
+                this.renderer.RenderListSelection(this.selected_idx, this.scroll_offset)
             else
                 this._Refresh(false)
+        } catch {
+        }
+    }
+
+    _ScrollList(delta, *) {
+        try {
+            if (!this.IsBuffering() || this.matches.Length <= 8)
+                return
+            max_off := this.matches.Length - 8
+            next := Max(0, Min(this.scroll_offset + delta, max_off))
+            if (next == this.scroll_offset)
+                return
+            this.scroll_offset := next
+            ; 仅滚动视口，绝不修改 selected_idx
+            if IsObject(this.renderer) && this.renderer.HasMethod("RenderListSelection")
+                this.renderer.RenderListSelection(this.selected_idx, this.scroll_offset)
+        } catch {
+        }
+    }
+
+    _ClickList(*) {
+        try {
+            if (!this.IsBuffering() || !IsObject(this.renderer) || !this.renderer.HasMethod("HitTestListItem"))
+                return
+            pt := this._GetCursorScreenPos()
+            abs_idx := this.renderer.HitTestListItem(pt.x, pt.y)
+            if (abs_idx >= 1 && abs_idx <= this.matches.Length) {
+                this.selected_idx := abs_idx
+                this._Commit()
+            }
+        } catch {
+        }
+    }
+
+    _OnHoverItem(abs_idx) {
+        try {
+            if (!this.IsBuffering() || abs_idx < 1 || abs_idx > this.matches.Length)
+                return
+            if (abs_idx == this.selected_idx)
+                return
+            this.selected_idx := abs_idx
+            if IsObject(this.renderer) && this.renderer.HasMethod("RenderListSelection")
+                this.renderer.RenderListSelection(this.selected_idx, this.scroll_offset)
         } catch {
         }
     }
@@ -349,10 +441,12 @@ class BlindTypingInput {
         try {
             match_us := 0.0
             if (rematch) {
+                this.selected_idx := 1
+                this.scroll_offset := 0
                 t0 := 0
                 if IsObject(this.metrics)
                     t0 := this.metrics.BeginTick()
-                this.matches := this.matcher.Match(this.buffer, this.active_wb, 8)
+                this.matches := this.matcher.Match(this.buffer, this.active_wb, 50)
                 if IsObject(this.metrics)
                     match_us := this.metrics.ElapsedUs(t0)
             }
@@ -383,6 +477,7 @@ class BlindTypingInput {
                 status_text: this.status_text,
                 items: this.matches,
                 selected_idx: this.selected_idx,
+                scroll_offset: this.scroll_offset,
                 click_through: true,
                 work_area: work_area
             }, rect)
@@ -403,6 +498,7 @@ class BlindTypingInput {
         this.buffer := ""
         this.matches := []
         this.selected_idx := 1
+        this.scroll_offset := 0
         this.target_hwnd := 0
         if (this.status_text == "" && IsObject(this.renderer)) {
             try this.renderer.Hide()
@@ -419,15 +515,24 @@ class BlindTypingInput {
                 try Hotkey("+" ch, "Off")
             }
             HotIf(this._cond_buf)
-            for k in ["*Space", "*Enter", "*Backspace", "*Esc", "*Tab", "*Down", "*Up", "~*LButton", "~*RButton"] {
+            for k in ["*Space", "*Enter", "*Backspace", "*Esc", "*Tab", "*Down", "*Up", "~*RButton"] {
                 try Hotkey(k, "Off")
             }
+            HotIf(this._cond_list_mouse)
+            for k in ["*WheelUp", "*WheelDown", "*LButton"] {
+                try Hotkey(k, "Off")
+            }
+            HotIf(this._cond_outside_lbtn)
+            try Hotkey("~*LButton", "Off")
             HotIf(this._cond_empty_space)
             try Hotkey("Space", "Off")
             HotIf()
         } catch {
             try HotIf()
         }
+
+        if IsObject(this.renderer) && this.renderer.HasMethod("SetHoverCallback")
+            try this.renderer.SetHoverCallback("")
 
         try SetTimer(this._status_timer, 0)
 

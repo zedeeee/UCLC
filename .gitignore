@@ -1,4 +1,7 @@
-/test
+/test/*
+!/test/hud-poc/
+/test/hud-poc/local_bifrost.json
+/test/hud-poc/*.dll
 /.vscode
 /log/
 /.claude/

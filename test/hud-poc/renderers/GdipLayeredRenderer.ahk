@@ -497,6 +497,29 @@ class GdipLayeredRenderer {
         return path
     }
 
+    _FillRoundRectGradient(gfx, x, y, w, h, r, argb_top, argb_bottom) {
+        if (w <= 0 || h <= 0)
+            return
+        path := this._CreateRoundRectPath(x, y, w, h, r)
+        if (!path)
+            return
+        rect := Buffer(16, 0)
+        NumPut("Float", x, rect, 0)
+        NumPut("Float", y, rect, 4)
+        NumPut("Float", w, rect, 8)
+        NumPut("Float", h, rect, 12)
+        brush := 0
+        ; LinearGradientModeVertical = 1, WrapModeTileFlipXY = 3（避免边缘 1px 回绕伪影）
+        status := DllCall("gdiplus\GdipCreateLineBrushFromRect", "Ptr", rect.Ptr, "UInt", argb_top, "UInt", argb_bottom, "Int", 1, "Int", 3, "Ptr*", &brush)
+        if (status == 0 && brush) {
+            DllCall("gdiplus\GdipFillPath", "Ptr", gfx, "Ptr", brush, "Ptr", path)
+            DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+        } else {
+            DllCall("gdiplus\GdipFillPath", "Ptr", gfx, "Ptr", this._Brush(argb_top), "Ptr", path)
+        }
+        DllCall("gdiplus\GdipDeletePath", "Ptr", path)
+    }
+
     _FillRoundRect(gfx, x, y, w, h, r, argb) {
         if (w <= 0 || h <= 0)
             return
@@ -566,7 +589,7 @@ class GdipLayeredRenderer {
         return NumGet(bounds, 8, "Float")
     }
 
-    ; ---- 场景绘制 ----
+    ; ---- 场景绘制（CATIA V5 浅薰衣草灰工业风，精确吸色：#F0F0F0 / #DBDBEC / #CFCFE6 / #ADADC1 / #FF7300） ----
 
     _DrawScene(gfx, w, h, scale, status_only, query_buf, items, selected, status_text, mode_tag, active_wb) {
         pad := 10 * scale
@@ -577,95 +600,123 @@ class GdipLayeredRenderer {
         if (panel_w <= 0 || panel_h <= 0)
             return
 
-        ; 软阴影：3 层渐淡半透圆角路径
-        this._FillRoundRect(gfx, panel_x - 6 * scale, panel_y - 6 * scale, panel_w + 12 * scale, panel_h + 12 * scale, 16 * scale, 0x16000000)
-        this._FillRoundRect(gfx, panel_x - 4 * scale, panel_y - 4 * scale, panel_w + 8 * scale, panel_h + 8 * scale, 14 * scale, 0x22000000)
-        this._FillRoundRect(gfx, panel_x - 2 * scale, panel_y - 2 * scale, panel_w + 4 * scale, panel_h + 4 * scale, 12 * scale, 0x30000000)
+        r_panel := 4 * scale
+        border_w := Max(1, scale)
 
-        ; 主底板 + 1px 细描边
-        this._FillRoundRect(gfx, panel_x, panel_y, panel_w, panel_h, 10 * scale, 0xE61E2228)
-        this._StrokeRoundRect(gfx, panel_x, panel_y, panel_w, panel_h, 10 * scale, 0x3DFFFFFF, Max(1, scale))
+        ; 轻薄冷灰阴影（2 层，保持 CATIA 利落工业感）
+        this._FillRoundRect(gfx, panel_x - 3 * scale, panel_y - 2 * scale, panel_w + 6 * scale, panel_h + 6 * scale, r_panel + 3 * scale, 0x1A1E2238)
+        this._FillRoundRect(gfx, panel_x - 1 * scale, panel_y, panel_w + 2 * scale, panel_h + 3 * scale, r_panel + 1 * scale, 0x2A1E2238)
+
+        ; 主底板：CATIA V5 标志性垂直浅薰衣草灰渐变（95% 不透明微透视口）
+        this._FillRoundRectGradient(gfx, panel_x, panel_y, panel_w, panel_h, r_panel, 0xF5F0F0F6, 0xF0C9C9E0)
+        ; 3D 浮雕双边框：内层白高光 + 外层冷灰紫硬边
+        this._StrokeRoundRect(gfx, panel_x + border_w, panel_y + border_w, panel_w - border_w * 2, panel_h - border_w * 2, Max(1, r_panel - border_w), 0xCCFFFFFF, border_w)
+        this._StrokeRoundRect(gfx, panel_x, panel_y, panel_w, panel_h, r_panel, 0xFF7D7D99, border_w)
 
         if (status_only) {
             this._DrawStatusOnly(gfx, panel_x, panel_y, panel_w, panel_h, scale, status_text)
             return
         }
 
-        ; 顶栏
+        ; 顶栏：左侧内凹白底输入框槽 + 右侧工作台与模式徽章
         top_h := 44 * scale
-        this._DrawText(gfx, ">", this._font_prompt, panel_x + 14 * scale, panel_y, 16 * scale, top_h, this._fmt_near, 0xFF3A8EE6)
+        this._FillRoundRectGradient(gfx, panel_x + border_w, panel_y + border_w, panel_w - border_w * 2, top_h - border_w, Max(1, r_panel - border_w), 0xF5F2F2F7, 0xF2DBDBEC)
 
-        buf_x := panel_x + 32 * scale
-        buf_max_w := panel_w - 222 * scale
-        if (buf_max_w < 40 * scale)
-            buf_max_w := 40 * scale
-        this._DrawText(gfx, query_buf, this._font_buffer, buf_x, panel_y, buf_max_w, top_h, this._fmt_near, 0xFFF2F5F8)
-
-        buf_text_w := this._MeasureText(gfx, query_buf, this._font_buffer, this._fmt_near)
-        cursor_x := buf_x + buf_text_w + 1 * scale
-        if (cursor_x > buf_x + buf_max_w - 8 * scale)
-            cursor_x := buf_x + buf_max_w - 8 * scale
-        this._DrawText(gfx, "|", this._font_buffer, cursor_x, panel_y, 12 * scale, top_h, this._fmt_near, 0xFF3A8EE6)
-
-        ; 右侧模式徽章 + 工作台短名
         badge_w := 46 * scale
         badge_h := 20 * scale
         badge_x := panel_x + panel_w - 12 * scale - badge_w
         badge_y := panel_y + (top_h - badge_h) / 2
         is_live := InStr(StrUpper(mode_tag), "LIVE") ? true : false
         if (is_live) {
-            badge_bg := 0x302ECC71
-            badge_fg := 0xFF4BE38D
+            badge_bg := 0xFFE4F7EB
+            badge_bd := 0xFF2E9B5B
+            badge_fg := 0xFF196B3A
             badge_text := "LIVE"
         } else {
-            badge_bg := 0x30D99B26
-            badge_fg := 0xFFF0B94E
+            badge_bg := 0xFFFFF4DC
+            badge_bd := 0xFFD98200
+            badge_fg := 0xFF9C5900
             badge_text := "DRY"
         }
-        this._FillRoundRect(gfx, badge_x, badge_y, badge_w, badge_h, 5 * scale, badge_bg)
+        this._FillRoundRect(gfx, badge_x, badge_y, badge_w, badge_h, 3 * scale, badge_bg)
+        this._StrokeRoundRect(gfx, badge_x, badge_y, badge_w, badge_h, 3 * scale, badge_bd, border_w)
         this._DrawText(gfx, badge_text, this._font_small_bold, badge_x, badge_y, badge_w, badge_h, this._fmt_center, badge_fg)
 
         wb_short := this._ShortWorkbench(active_wb)
-        wb_w := 140 * scale
+        wb_w := 112 * scale
         wb_x := badge_x - wb_w - 8 * scale
-        if (wb_x < buf_x + 120 * scale)
-            wb_x := buf_x + 120 * scale
-        this._DrawText(gfx, wb_short, this._font_small, wb_x, panel_y, wb_w, top_h, this._fmt_far, 0xFF8A94A0)
+        this._DrawText(gfx, wb_short, this._font_small, wb_x, panel_y, wb_w, top_h, this._fmt_far, 0xFF4F556D)
 
-        ; 分隔线
-        sep_h := Max(1, scale)
+        ; 微凹命令输入槽（模拟 CATIA Power-Input 文本框）
+        box_x := panel_x + 10 * scale
+        box_y := panel_y + 8 * scale
+        box_h := top_h - 16 * scale
+        box_w := wb_x - box_x - 8 * scale
+        if (box_w < 120 * scale)
+            box_w := 120 * scale
+        this._FillRoundRect(gfx, box_x, box_y, box_w, box_h, 3 * scale, 0xFFFCFDFF)
+        this._StrokeRoundRect(gfx, box_x, box_y, box_w, box_h, 3 * scale, 0xFF8C8FA8, border_w)
+        ; 顶内侧微阴影强调凹槽感
+        this._FillRect(gfx, box_x + border_w, box_y + border_w, box_w - border_w * 2, border_w, 0x285A5D78)
+
+        this._DrawText(gfx, ">", this._font_prompt, box_x + 8 * scale, box_y, 14 * scale, box_h, this._fmt_near, 0xFFFF7300)
+
+        buf_x := box_x + 24 * scale
+        buf_max_w := box_w - 34 * scale
+        this._DrawText(gfx, query_buf, this._font_buffer, buf_x, box_y, buf_max_w, box_h, this._fmt_near, 0xFF1A2033)
+
+        buf_text_w := this._MeasureText(gfx, query_buf, this._font_buffer, this._fmt_near)
+        cursor_x := buf_x + buf_text_w + 1 * scale
+        if (cursor_x > buf_x + buf_max_w - 6 * scale)
+            cursor_x := buf_x + buf_max_w - 6 * scale
+        this._DrawText(gfx, "|", this._font_buffer, cursor_x, box_y, 10 * scale, box_h, this._fmt_near, 0xFFFF7300)
+
+        ; 经典浮雕双分隔线（深冷灰紫 + 高光白）
         sep_y := panel_y + top_h
-        this._FillRect(gfx, panel_x + 10 * scale, sep_y, panel_w - 20 * scale, sep_h, 0x24FFFFFF)
+        this._FillRect(gfx, panel_x + border_w, sep_y, panel_w - border_w * 2, border_w, 0xFF9F9FB9)
+        this._FillRect(gfx, panel_x + border_w, sep_y + border_w, panel_w - border_w * 2, border_w, 0xF0FFFFFF)
 
-        ; 候选区
-        area_y := sep_y + sep_h
+        ; 候选区（底色承接主渐变 #CFCFE6）
+        area_y := sep_y + border_w * 2
         rows := Min(items.Length, 8)
         area_h := ((rows > 0) ? (rows * 32 + 8) : 34) * scale
         if (rows == 0) {
-            this._DrawText(gfx, "无匹配命令（Esc 清空）", this._font_desc, panel_x, area_y, panel_w, area_h, this._fmt_center, 0xFF7D8896)
+            this._DrawText(gfx, "无匹配命令（Esc 清空）", this._font_desc, panel_x, area_y, panel_w, area_h, this._fmt_center, 0xFF565D75)
         } else {
-            row_x := panel_x + 8 * scale
-            row_w := panel_w - 16 * scale
+            row_x := panel_x + 7 * scale
+            row_w := panel_w - 14 * scale
             idx := 0
             for i, item in items {
                 if (i > rows)
                     break
                 idx := i - 1
                 row_y := area_y + 4 * scale + idx * 32 * scale
-                row_h := 30 * scale
+                row_h := 29 * scale
                 is_sel := (idx == selected)
 
-                if (is_sel)
-                    this._FillRoundRect(gfx, row_x, row_y, row_w, row_h, 6 * scale, 0xCC3A8EE6)
+                if (is_sel) {
+                    ; 经典 CATIA 工业湛蓝渐变高亮 + 左侧亮橙 #FF7300 强调竖条
+                    this._FillRoundRectGradient(gfx, row_x, row_y, row_w, row_h, 3 * scale, 0xFF4277B8, 0xFF2D5994)
+                    this._StrokeRoundRect(gfx, row_x, row_y, row_w, row_h, 3 * scale, 0xFF244A7D, border_w)
+                    this._FillRect(gfx, row_x + border_w, row_y + border_w, 3 * scale, row_h - border_w * 2, 0xFFFF7300)
+                }
 
-                ; 别名徽章
-                ab_x := row_x + 8 * scale
+                ; 别名键帽徽章
+                ab_x := row_x + 9 * scale
                 ab_w := 54 * scale
-                ab_h := 21 * scale
+                ab_h := 20 * scale
                 ab_y := row_y + (row_h - ab_h) / 2
-                ab_bg := is_sel ? 0x38FFFFFF : 0x1CFFFFFF
-                ab_fg := is_sel ? 0xFFFFFFFF : 0xFF7AB8FF
-                this._FillRoundRect(gfx, ab_x, ab_y, ab_w, ab_h, 4 * scale, ab_bg)
+                if (is_sel) {
+                    ab_bg := 0xFFFF7300
+                    ab_bd := 0xFFD95B00
+                    ab_fg := 0xFFFFFFFF
+                } else {
+                    ab_bg := 0xFFF5F6FB
+                    ab_bd := 0xFF9C9FB8
+                    ab_fg := 0xFF245291
+                }
+                this._FillRoundRect(gfx, ab_x, ab_y, ab_w, ab_h, 3 * scale, ab_bg)
+                this._StrokeRoundRect(gfx, ab_x, ab_y, ab_w, ab_h, 3 * scale, ab_bd, border_w)
                 this._DrawText(gfx, String(item.alias), this._font_alias, ab_x, ab_y, ab_w, ab_h, this._fmt_center, ab_fg)
 
                 ; 描述
@@ -674,43 +725,46 @@ class GdipLayeredRenderer {
                 desc_w := right_edge - 220 * scale - desc_x
                 if (desc_w < 80 * scale)
                     desc_w := 80 * scale
-                desc_fg := is_sel ? 0xFFFFFFFF : 0xFFDCE3EA
+                desc_fg := is_sel ? 0xFFFFFFFF : 0xFF1C2233
                 this._DrawText(gfx, String(item.desc), this._font_desc, desc_x, row_y, desc_w, row_h, this._fmt_near, desc_fg)
 
-                ; 右侧：待迁移徽章或命令 ID
+                ; 右侧：待迁移徽章（实底高对比）或命令 ID
                 if (!item.is_ascii) {
                     bw := 62 * scale
-                    bh := 20 * scale
+                    bh := 19 * scale
                     bx := right_edge - bw
                     by := row_y + (row_h - bh) / 2
-                    this._FillRoundRect(gfx, bx, by, bw, bh, 4 * scale, 0x38E06C75)
-                    this._DrawText(gfx, "[待迁移]", this._font_small_bold, bx, by, bw, bh, this._fmt_center, 0xFFF28B93)
+                    this._FillRoundRect(gfx, bx, by, bw, bh, 3 * scale, 0xFFFFEFEF)
+                    this._StrokeRoundRect(gfx, bx, by, bw, bh, 3 * scale, 0xFFD04A4A, border_w)
+                    this._DrawText(gfx, "[待迁移]", this._font_small_bold, bx, by, bw, bh, this._fmt_center, 0xFFB82E2E)
                 } else {
                     cw := 210 * scale
                     cx := right_edge - cw
-                    c_fg := is_sel ? 0xFFD9ECFF : 0xFF7F8B98
+                    c_fg := is_sel ? 0xFFDCEBFF : 0xFF515870
                     this._DrawText(gfx, String(item.cmd_id), this._font_cmdid, cx, row_y, cw, row_h, this._fmt_far, c_fg)
                 }
             }
         }
 
-        ; 底部微栏
+        ; 底部微栏：CATIA 底部沉色 #C0C0D8 + 浮雕顶线
         footer_h := 22 * scale
         footer_y := panel_y + panel_h - footer_h
-        this._FillRect(gfx, panel_x + 1 * scale, footer_y, panel_w - 2 * scale, Max(1, scale), 0x18FFFFFF)
+        this._FillRect(gfx, panel_x + border_w, footer_y, panel_w - border_w * 2, footer_h - border_w, 0xE8C2C2DA)
+        this._FillRect(gfx, panel_x + border_w, footer_y, panel_w - border_w * 2, border_w, 0xFF9F9FB9)
+        this._FillRect(gfx, panel_x + border_w, footer_y + border_w, panel_w - border_w * 2, border_w, 0xCCFFFFFF)
         footer_text := (status_text != "") ? status_text : "Space/Enter 执行 · Tab/↑↓ 选候选 · Esc 清空"
-        this._DrawText(gfx, footer_text, this._font_small, panel_x + 14 * scale, footer_y, panel_w - 28 * scale, footer_h, this._fmt_near, 0xFF7D8896)
+        this._DrawText(gfx, footer_text, this._font_small, panel_x + 12 * scale, footer_y + border_w, panel_w - 24 * scale, footer_h - border_w, this._fmt_near, 0xFF454B63)
     }
 
     _DrawStatusOnly(gfx, panel_x, panel_y, panel_w, panel_h, scale, status_text) {
-        dot_color := 0xFF3A8EE6
-        text_color := 0xFFE8EDF2
+        dot_color := 0xFFFF7300
+        text_color := 0xFF1F2433
         if (InStr(status_text, "Fail-Fast") || InStr(status_text, "待迁移")) {
-            dot_color := 0xFFE06C75
-            text_color := 0xFFE06C75
+            dot_color := 0xFFC93B3B
+            text_color := 0xFFA62626
         } else if (InStr(status_text, "[LIVE]")) {
-            dot_color := 0xFF2ECC71
-            text_color := 0xFF2ECC71
+            dot_color := 0xFF1E824C
+            text_color := 0xFF16613A
         }
 
         dot_r := 4 * scale

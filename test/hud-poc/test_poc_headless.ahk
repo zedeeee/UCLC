@@ -1,6 +1,8 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
+#Include ..\..\Lib\UCLC_Trace.ahk
+#Include ..\..\Lib\CATIA_Connector.ahk
 #Include ..\..\Lib\UCLC_Core.ahk
 #Include ..\..\Lib\HUD\DpiMonitorHelper.ahk
 #Include ..\..\Lib\HUD\GdipLayeredRenderer.ahk

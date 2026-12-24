@@ -258,8 +258,70 @@ class AppSettings {
     static CATIA_Bifrost_Module := ""
     static CATIA_Bifrost_Symbol := ""
 
+    static HUD_Enabled := 1
+    static HUD_FontSize := 12
+    static HUD_InputAlpha := 128
+    static HUD_ListAlpha := 13
+    static HUD_TextHint := 5
+    static hud_index := []
+
     static IsComMode() {
         return this.CATIA_Engine_Mode == "com_standard" || this.CATIA_Engine_Mode == "com_bifrost"
+    }
+
+    static IsHudActive() {
+        return (this.CATIA_Engine_Mode == "com_bifrost" && this.HUD_Enabled)
+    }
+
+    static NormalizeHudConfig(enabled, font_size, input_alpha, list_alpha, text_hint) {
+        en := 1
+        en_str := Trim(String(enabled))
+        if (en_str != "" && RegExMatch(en_str, "^-?\d+$"))
+            en := Integer(en_str) ? 1 : 0
+
+        fs := 12
+        fs_str := Trim(String(font_size))
+        if (fs_str != "" && RegExMatch(fs_str, "^-?\d+$")) {
+            fs := Integer(fs_str)
+            if (fs < 10)
+                fs := 10
+            else if (fs > 18)
+                fs := 18
+        }
+
+        ia := 128
+        ia_str := Trim(String(input_alpha))
+        if (ia_str != "" && RegExMatch(ia_str, "^-?\d+$")) {
+            ia := Integer(ia_str)
+            if (ia < 20)
+                ia := 20
+            else if (ia > 245)
+                ia := 245
+        }
+
+        la := 13
+        la_str := Trim(String(list_alpha))
+        if (la_str != "" && RegExMatch(la_str, "^-?\d+$")) {
+            la := Integer(la_str)
+            if (la < 5)
+                la := 5
+            else if (la > 245)
+                la := 245
+        }
+
+        th := 5
+        th_str := Trim(String(text_hint))
+        if (th_str != "" && RegExMatch(th_str, "^-?\d+$")) {
+            th_val := Integer(th_str)
+            if (th_val == 2 || th_val == 5)
+                th := th_val
+        }
+
+        return {enabled: en, font_size: fs, input_alpha: ia, list_alpha: la, text_hint: th}
+    }
+
+    static GetHudConfig() {
+        return {enabled: this.HUD_Enabled, font_size: this.HUD_FontSize, input_alpha: this.HUD_InputAlpha, list_alpha: this.HUD_ListAlpha, text_hint: this.HUD_TextHint}
     }
 
     static NormalizeEngineMode(mode_val, legacy_use_com := 0) {
@@ -295,14 +357,22 @@ class AppSettings {
     static ResolveComWorkbenchId(com_id, workbench_map) {
         if (com_id == "")
             return ""
-        if (workbench_map.Has(com_id))
-            return com_id
+        if (Type(workbench_map) == "Map") {
+            if (workbench_map.Has(com_id))
+                return com_id
+            for k, _ in workbench_map {
+                if (StrCompare(k, com_id, false) == 0)
+                    return k
+            }
+        }
         for k, mapped in this.com_wb_id_map {
-            if (StrCompare(k, com_id, false) == 0) {
-                if (workbench_map.Has(mapped))
-                    return mapped
-                ; 即便用户未为该工作台配置快捷键，只要合法也返回映射 ID（命中后可回退通用工作台）
+            if (StrCompare(k, com_id, false) == 0)
                 return mapped
+        }
+        if (Type(this.workbench_mapping) == "Map") {
+            for k, _ in this.workbench_mapping {
+                if (StrCompare(k, com_id, false) == 0)
+                    return k
             }
         }
         return ""
@@ -370,6 +440,186 @@ class AppSettings {
             }
         }
         return id
+    }
+
+    static GetWbShortName(wb_id) {
+        id := String(wb_id)
+        name := ""
+        try name := this.GetWbName(id, "Simplified_Chinese")
+        if (name != "" && name != id)
+            return name
+        short := id
+        if (SubStr(short, 1, 6) == "CATAfr")
+            short := SubStr(short, 7)
+        else if (SubStr(short, 1, 6) == "CATAif")
+            short := SubStr(short, 7)
+        else if (SubStr(short, 1, 3) == "CAT")
+            short := SubStr(short, 4)
+        if (short == "")
+            return "通用"
+        if (StrLen(short) > 16)
+            short := SubStr(short, -16)
+        return short
+    }
+
+    static BuildHudIndex() {
+        this.hud_index := []
+        if !IsObject(this.commands_obj)
+            return
+        order := 0
+        for wb, cmdArray in this.commands_obj {
+            if (wb == "_comment" || Type(cmdArray) != "Array")
+                continue
+            wb_str := String(wb)
+            wb_low := StrLower(wb_str)
+            for cmd in cmdArray {
+                if !IsObject(cmd)
+                    continue
+                cmd_id := ""
+                desc := ""
+                cb := ""
+                args := []
+                aliases := []
+                if (cmd is Map) {
+                    if cmd.Has("command")
+                        cmd_id := String(cmd["command"])
+                    if cmd.Has("desc")
+                        desc := String(cmd["desc"])
+                    if cmd.Has("callback")
+                        cb := cmd["callback"]
+                    if (cmd.Has("args") && Type(cmd["args"]) == "Array")
+                        args := cmd["args"]
+                    if (cmd.Has("aliases") && Type(cmd["aliases"]) == "Array")
+                        aliases := cmd["aliases"]
+                } else {
+                    if cmd.HasOwnProp("command")
+                        cmd_id := String(cmd.command)
+                    if cmd.HasOwnProp("desc")
+                        desc := String(cmd.desc)
+                    if cmd.HasOwnProp("callback")
+                        cb := cmd.callback
+                    if (cmd.HasOwnProp("args") && Type(cmd.args) == "Array")
+                        args := cmd.args
+                    if (cmd.HasOwnProp("aliases") && Type(cmd.aliases) == "Array")
+                        aliases := cmd.aliases
+                }
+                if (aliases.Length == 0)
+                    continue
+                is_ascii := RegExMatch(cmd_id, "^[\x21-\x7E]+$") ? true : false
+                for alias in aliases {
+                    alias_str := String(alias)
+                    if (Trim(alias_str) == "")
+                        continue
+                    alias_low := StrLower(alias_str)
+                    entry := {wb: wb_str, alias: alias_str, cmd_id: cmd_id, desc: desc, is_ascii: is_ascii, callback: cb, args: args}
+                    this.hud_index.Push({
+                        wb: wb_str,
+                        wb_low: wb_low,
+                        cmd_id: cmd_id,
+                        cmd_id_low: StrLower(cmd_id),
+                        is_ascii: is_ascii,
+                        alias: alias_str,
+                        alias_low: alias_low,
+                        alias_len: StrLen(alias_low),
+                        desc: desc,
+                        order: order,
+                        entry: entry
+                    })
+                    order += 1
+                }
+            }
+        }
+    }
+
+    static MatchHud(query, active_wb := "CATAfrGeneralWks", max_results := 50) {
+        q := StrLower(Trim(String(query)))
+        if (q == "")
+            return []
+        active_low := StrLower(String(active_wb))
+        general_low := "catafrgeneralwks"
+        candidates := Map()
+        for item in this.hud_index {
+            if (item.wb_low != active_low && item.wb_low != general_low)
+                continue
+            priority := -1
+            if (item.alias_low == q)
+                priority := 0
+            else if (InStr(item.alias_low, q) == 1)
+                priority := 1
+            else if (item.is_ascii && InStr(item.cmd_id_low, q) > 0)
+                priority := 2
+            if (priority < 0)
+                continue
+            key := item.cmd_id_low "|" item.alias_low
+            is_active := (item.wb_low == active_low)
+            cand := {
+                alias: item.alias,
+                cmd_id: item.cmd_id,
+                desc: item.desc,
+                is_ascii: item.is_ascii,
+                entry: item.entry,
+                wb: item.wb,
+                priority: priority,
+                alias_len: item.alias_len,
+                order: item.order
+            }
+            if !candidates.Has(key) {
+                candidates[key] := cand
+                continue
+            }
+            prev := candidates[key]
+            prev_active := (StrLower(prev.wb) == active_low)
+            keep_new := false
+            if (is_active && !prev_active) {
+                keep_new := true
+            } else if (is_active == prev_active) {
+                if (priority < prev.priority)
+                    keep_new := true
+                else if (priority == prev.priority && item.alias_len < prev.alias_len)
+                    keep_new := true
+                else if (priority == prev.priority && item.alias_len == prev.alias_len && item.order < prev.order)
+                    keep_new := true
+            }
+            if keep_new
+                candidates[key] := cand
+        }
+        results := []
+        for _, c in candidates
+            results.Push(c)
+        if (results.Length > 1) {
+            Loop (results.Length - 1) {
+                i := A_Index + 1
+                cur := results[i]
+                cur_active := (StrLower(cur.wb) == active_low) ? 0 : 1
+                j := i - 1
+                while (j >= 1) {
+                    prev := results[j]
+                    prev_active := (StrLower(prev.wb) == active_low) ? 0 : 1
+                    is_greater := false
+                    if (prev.priority != cur.priority)
+                        is_greater := (prev.priority > cur.priority)
+                    else if (prev_active != cur_active)
+                        is_greater := (prev_active > cur_active)
+                    else if (prev.alias_len != cur.alias_len)
+                        is_greater := (prev.alias_len > cur.alias_len)
+                    else
+                        is_greater := (prev.order > cur.order)
+                    if !is_greater
+                        break
+                    results[j + 1] := prev
+                    j -= 1
+                }
+                results[j + 1] := cur
+            }
+        }
+        if (max_results <= 0)
+            return []
+        if (results.Length <= max_results)
+            return results
+        trimmed := []
+        Loop max_results
+            trimmed.Push(results[A_Index])
+        return trimmed
     }
 
     static GetWbIdByUI(name) {
@@ -571,6 +821,8 @@ class AppSettings {
         this.hotkey_obj := Map()
 
         for wb, cmdArray in this.commands_obj {
+            if (wb == "_comment" || Type(cmdArray) != "Array")
+                continue
             this.alias_obj[wb] := Map()
             this.hotkey_obj[wb] := Map()
 
@@ -634,6 +886,21 @@ class AppSettings {
         if IsSet(CATIAConnector)
             CATIAConnector.configure(this.CATIA_Bifrost_Module, this.CATIA_Bifrost_Symbol)
 
+        hud_cfg := (this.config_obj.Has("HUD") && Type(this.config_obj["HUD"]) == "Map")
+            ? this.config_obj["HUD"] : Map()
+        hud_norm := this.NormalizeHudConfig(
+            hud_cfg.Has("Enabled") ? hud_cfg["Enabled"] : 1,
+            hud_cfg.Has("FontSize") ? hud_cfg["FontSize"] : 12,
+            hud_cfg.Has("InputAlpha") ? hud_cfg["InputAlpha"] : 128,
+            hud_cfg.Has("ListAlpha") ? hud_cfg["ListAlpha"] : 13,
+            hud_cfg.Has("TextHint") ? hud_cfg["TextHint"] : 5
+        )
+        this.HUD_Enabled := hud_norm.enabled
+        this.HUD_FontSize := hud_norm.font_size
+        this.HUD_InputAlpha := hud_norm.input_alpha
+        this.HUD_ListAlpha := hud_norm.list_alpha
+        this.HUD_TextHint := hud_norm.text_hint
+
         this.Updater_Enabled := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Enabled") ?
             Integer(this.config_obj["Updater"]["Enabled"]) : 1
         this.Updater_Channel := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Channel") ?
@@ -662,6 +929,7 @@ class AppSettings {
         }
 
         this.current_workbench := ""
+        this.BuildHudIndex()
     }
 
     static SaveUpdaterConfig(key, value) {
@@ -746,6 +1014,7 @@ class AppSettings {
     static FlushCommands() {
         this.StripEmptyCommandKeys(this.commands_obj)
         this._atomic_write(this.commands_json_path, JSON.stringify(this.commands_obj))
+        this.BuildHudIndex()
     }
 
     static SaveConfigDir(new_dir) {
@@ -2159,6 +2428,11 @@ class CommandEngine {
             }
         }
 
+        if (AppSettings.IsComMode() && com_status == -1) {
+            EventFlightRecorder.log("COM_FLOW", "StartCommand 异常 (com_status=-1)，阻断关联回调: " . target_cmd_id)
+            return
+        }
+
         ; 旧接口模式，或 COM 模式未发射 (com_status == 0：非 ASCII 中文命令 / 冷却 / DLL 缺失) 时走 Power-Input 通道
         ; com_status == -1 表示已发射但抛出异常，严禁二次重发导致重入踩踏
         if (com_status == 0) {
@@ -2198,6 +2472,141 @@ class CommandEngine {
                 %callback_func%(params*)
             }
         }
+    }
+
+    static resolve_hud_workbench(target_hwnd := 0) {
+        fallback := {id: "CATAfrGeneralWks", display: AppSettings.GetWbShortName("CATAfrGeneralWks")}
+        com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
+        if (!com_hwnd) {
+            EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别失败：无目标窗口，回退通用工作台")
+            return fallback
+        }
+        try {
+            app := CATIAConnector.get_app_by_hwnd(com_hwnd)
+            if (!app) {
+                EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别失败：get_app_by_hwnd 未连接，回退通用工作台")
+                return fallback
+            }
+            raw_wb := app.GetWorkbenchId()
+            if (raw_wb != "") {
+                mapped := AppSettings.ResolveComWorkbenchId(raw_wb, AppSettings.workbench_list)
+                if (mapped != "")
+                    return {id: mapped, display: AppSettings.GetWbShortName(mapped)}
+                EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别未命中映射表，回退通用工作台: " . raw_wb)
+            } else {
+                EventFlightRecorder.log("COM_FLOW", "HUD GetWorkbenchId 返回空，回退通用工作台")
+            }
+        } catch Error as e {
+            EventFlightRecorder.log("COM_FLOW", "HUD GetWorkbenchId 异常，回退通用工作台: " . e.Message)
+        }
+        return fallback
+    }
+
+    static execute_hud_entry(entry, target_hwnd := 0) {
+        cmd_id := ""
+        if IsObject(entry) {
+            if (entry is Map) {
+                if entry.Has("cmd_id")
+                    cmd_id := entry["cmd_id"]
+            } else if entry.HasOwnProp("cmd_id") {
+                cmd_id := entry.cmd_id
+            }
+        }
+        cmd_id := String(cmd_id)
+        if (cmd_id == "" || !target_hwnd)
+            return {ok: false, code: "INVALID", silent: false, msg: "无法执行命令：目标窗口无效"}
+        if !RegExMatch(cmd_id, "^[\x21-\x7E]+$")
+            return {ok: false, code: "NON_ASCII", silent: false, msg: "这条命令需要先迁移为 Command ID"}
+
+        wb := this.resolve_hud_workbench(target_hwnd).id
+        is_gsd := (wb == "CATShapeDesignWorkbenchWkb" || wb == "CATLogicalShapeDesignWorkbench")
+        is_general_hdr := is_gsd && AppSettings.IsGeneralHeader(cmd_id)
+        target_cmd_id := cmd_id
+        if (is_gsd && !is_general_hdr) {
+            gsd_instance := ""
+            try gsd_instance := CATIAInstance.get_instance(target_hwnd)
+            if (gsd_instance && gsd_instance.hdr_cache.Has(cmd_id))
+                target_cmd_id := gsd_instance.hdr_cache[cmd_id]
+            else
+                target_cmd_id := AppSettings.ResolveGsdHeader(cmd_id)
+        }
+
+        callback_func := ""
+        callback_args := []
+        if IsObject(entry) {
+            if (entry is Map) {
+                if entry.Has("callback")
+                    callback_func := entry["callback"]
+                if entry.Has("args")
+                    callback_args := entry["args"]
+            } else {
+                if entry.HasOwnProp("callback")
+                    callback_func := entry.callback
+                if entry.HasOwnProp("args")
+                    callback_args := entry.args
+            }
+        }
+        if (callback_func == "" && IsObject(entry)) {
+            nested_entry := ""
+            if (entry is Map) {
+                if entry.Has("entry")
+                    nested_entry := entry["entry"]
+            } else if entry.HasOwnProp("entry") {
+                nested_entry := entry.entry
+            }
+            if IsObject(nested_entry) {
+                if (nested_entry is Map) {
+                    if nested_entry.Has("callback")
+                        callback_func := nested_entry["callback"]
+                    if nested_entry.Has("args")
+                        callback_args := nested_entry["args"]
+                } else {
+                    if nested_entry.HasOwnProp("callback")
+                        callback_func := nested_entry.callback
+                    if nested_entry.HasOwnProp("args")
+                        callback_args := nested_entry.args
+                }
+            }
+        }
+        callback_func := String(callback_func)
+
+        com_status := 0
+        try {
+            com_status := CATIAConnector.start_command(target_hwnd, target_cmd_id, true)
+        } catch Error as e {
+            EventFlightRecorder.log("HUD", "StartCommand 异常: " . target_cmd_id . " | " . e.Message)
+            return {ok: false, code: "COM_ERR", silent: false, msg: "命令执行失败，请检查 CATIA 状态"}
+        }
+
+        if (com_status == 1) {
+            if (callback_func != "") {
+                params := []
+                if (Type(callback_args) == "Array") {
+                    for arg in callback_args
+                        params.Push(arg)
+                }
+                if HasMethod(Utilities, callback_func) {
+                    Utilities.%callback_func%(params*)
+                } else if IsSet(%callback_func%) {
+                    %callback_func%(params*)
+                }
+            }
+            EventFlightRecorder.log("HUD", "执行成功: " . target_cmd_id . " (wb=" . wb . ")")
+            return {ok: true, code: "OK", silent: true, msg: ""}
+        }
+        if (com_status == 0) {
+            err := ""
+            try err := CATIAConnector.get_last_error("com_bifrost")
+            EventFlightRecorder.log("HUD", "接口未就绪: " . target_cmd_id . (err != "" ? " | " . err : ""))
+            msg := (err != "") ? ("CATIA 接口未就绪：" . err) : "CATIA 接口未就绪，请检查 Bifrost 连接"
+            return {ok: false, code: "NOT_READY", silent: false, msg: msg}
+        }
+        EventFlightRecorder.log("HUD", "StartCommand 异常 (com_status=-1): " . target_cmd_id)
+        return {ok: false, code: "COM_ERR", silent: false, msg: "命令执行失败，请检查 CATIA 状态"}
+    }
+
+    static repeat_last_hud(target_hwnd := 0) {
+        return this.execute_hud_entry({cmd_id: "CATAfrRedoOrRepeatHdr", callback: "", args: []}, target_hwnd)
     }
 
     static register_command(ThisHotkey) {
@@ -2312,6 +2721,17 @@ class Utilities {
 class WinEventHook {
     static hook_ptr := 0
     static cb_ptr := 0
+    static foreground_listeners := []
+
+    static AddForegroundListener(fn) {
+        if !IsObject(fn)
+            return
+        for existing in this.foreground_listeners {
+            if (existing == fn)
+                return
+        }
+        this.foreground_listeners.Push(fn)
+    }
 
     static Start() {
         if (this.hook_ptr)
@@ -2364,6 +2784,10 @@ class WinEventHook {
             if catia_window_class {
                 exe_name := WinGetProcessName(hwnd)
                 GroupAdd("GroupCATIA", "ahk_class " catia_window_class " ahk_exe " exe_name)
+            }
+
+            for fn in this.foreground_listeners {
+                try fn.Call(hwnd)
             }
 
             if (AppSettings.AutoIME_Enabled && WinActive("ahk_group group_autoime")) {

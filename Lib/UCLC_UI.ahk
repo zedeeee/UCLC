@@ -2,6 +2,7 @@
 
 #Include "UCLC_Core.ahk"
 #Include "UCLC_System.ahk"
+#Include "UCLC_PEFactoryFinder.ahk"
 
 ;-==== [ 原模块: tray_menu.ahk ] ====-
 showProjectHomepage_cb(*) {
@@ -2602,6 +2603,8 @@ class SettingsController {
         dlg.Add("Text", "x20 y122 w380", "工厂符号名 (Factory Symbol):")
         edit_sym := dlg.Add("Edit", "x20 y142 w380 h24", AppSettings.CATIA_Bifrost_Symbol)
 
+        btn_scan := dlg.Add("Button", "x20 y182 w110 h28", "查找参数...")
+        btn_scan.ToolTip := "从本机运行中的程序或文件夹中只读查找候选模块名与符号名"
         btn_save := dlg.Add("Button", "x220 y182 w85 h28 Default", "保存")
         btn_cancel := dlg.Add("Button", "x315 y182 w85 h28", "取消")
 
@@ -2637,6 +2640,10 @@ class SettingsController {
             }
         }
 
+        btn_scan.OnEvent("Click", (*) => (
+            insts := CATIAConnector.enumerate_catia_instances(),
+            this.OnOpenPEFactoryFinderModal(dlg, edit_mod, edit_sym, insts.Length > 0 ? insts[1].pid : 0)
+        ))
         btn_save.OnEvent("Click", on_save)
         btn_cancel.OnEvent("Click", close_modal)
         dlg.OnEvent("Close", close_modal)
@@ -2644,6 +2651,348 @@ class SettingsController {
 
         dlg.Show("w420 h226")
         edit_mod.Focus()
+    }
+
+    OnOpenPEFactoryFinderModal(parent_dlg, edit_mod, edit_sym, preferred_pid := 0) {
+        dlg := Gui("+Owner" . parent_dlg.Hwnd . " -MinimizeBox -MaximizeBox", "查找连接参数")
+        parent_dlg.Opt("+Disabled")
+        dlg.SetFont("s9", "Microsoft YaHei UI")
+
+        ; 顶部引导语：关联上一层参数配置窗口
+        dlg.Add("Text", "x16 y12 w788 h18 c555555", "从本机查找「目标模块名」与「工厂符号名」，选中后自动填回「Bifrost 桥接参数配置」。")
+
+        ; 条件区统一 3 列垂直对齐网格：标签 x16 | 输入 x118..702 | 操作按钮 x710..804
+        ; 同行控件统一 y 与 h24（Text 加 +0x200 垂直居中，Radio 显式 h24 与输入框中线对齐）
+        ; 两个 Radio 必须连续创建以归入同一 Win32 互斥组（紧随其后的控件加 Group 收尾）
+        rad_pid := dlg.Add("Radio", "x16 y40 w96 h24 Group Checked", "运行中的程序")
+        rad_offline := dlg.Add("Radio", "x16 y74 w96 h24", "本地文件夹")
+
+        ddl_proc := dlg.Add("DropDownList", "x118 y40 w486 Group Choose0")
+        edit_pid := dlg.Add("Edit", "x612 y40 w90 h24 Number", "")
+        edit_pid.ToolTip := "当前选中程序的进程号 (PID)，也可手动输入"
+        btn_refresh := dlg.Add("Button", "x710 y40 w94 h24", "刷新")
+
+        edit_dir := dlg.Add("Edit", "x118 y74 w584 h24", "")
+        btn_browse := dlg.Add("Button", "x710 y74 w94 h24", "浏览...")
+
+        dlg.Add("Text", "x34 y108 w78 h24 +0x200", "筛选词")
+        edit_kw := dlg.Add("Edit", "x118 y108 w160 h24", "Application")
+        edit_kw.ToolTip := "按接口类型名筛选，留空显示全部兼容项（默认通用词 Application）"
+        dlg.Add("Text", "x294 y108 w94 h24 +0x200", "组件名 (可选)")
+        edit_progid := dlg.Add("Edit", "x394 y108 w308 h24", "")
+        edit_progid.ToolTip := "仅离线模式可用：填写系统组件注册名 (ProgID)，未选文件夹时可自动定位"
+        btn_scan := dlg.Add("Button", "x710 y108 w94 h24 Default", "开始扫描")
+
+        ; 细灰分隔线（SS_ETCHEDHORZ）划分条件区与结果区
+        dlg.Add("Text", "x16 y146 w788 h1 0x10")
+
+        status_txt := dlg.Add("Text", "x16 y156 w788 h18 c444444", "点击「开始扫描」，从所选程序或文件夹中只读查找候选参数。")
+
+        lv := dlg.Add("ListView", "x16 y180 w788 h220 Grid -Multi", ["模块名", "接口类型", "符号名"])
+        lv.ModifyCol(1, 135)
+        lv.ModifyCol(2, 135)
+        lv.ModifyCol(3, 510)
+
+        dlg.Add("Text", "x16 y416 w466 h18 cB00020", "扫描本身仅只读；点「测试选中项」会在目标进程内调用所选符号。")
+
+        btn_test := dlg.Add("Button", "x490 y410 w104 h28", "测试选中项")
+        btn_apply := dlg.Add("Button", "x602 y410 w100 h28", "填入并关闭")
+        btn_close := dlg.Add("Button", "x710 y410 w94 h28", "取消")
+
+        proc_list := []
+        last_candidates := []
+        scanning := false
+        closed := false
+
+        sync_source_state(*) {
+            use_pid := (rad_pid.Value == 1)
+            ddl_proc.Enabled := use_pid && !scanning
+            btn_refresh.Enabled := use_pid && !scanning
+            edit_pid.Enabled := use_pid && !scanning
+            edit_dir.Enabled := !use_pid && !scanning
+            btn_browse.Enabled := !use_pid && !scanning
+            edit_progid.Enabled := !use_pid && !scanning
+            btn_test.Enabled := !scanning && last_candidates.Length > 0
+        }
+
+        populate_procs(*) {
+            keep_pid := preferred_pid
+            cur_pid_str := Trim(edit_pid.Value)
+            if (cur_pid_str != "") {
+                try keep_pid := Integer(cur_pid_str)
+            }
+            proc_list := PEFactoryFinder.ListCandidateProcesses()
+            items := []
+            selected_idx := 0
+            for idx, p in proc_list {
+                short_title := StrLen(p.title) > 36 ? SubStr(p.title, 1, 36) . "..." : p.title
+                items.Push(Format("{} [{}] - {}", p.exe_name != "" ? p.exe_name : "PID", p.pid, short_title))
+                if (keep_pid > 0 && p.pid == keep_pid && selected_idx == 0)
+                    selected_idx := idx
+            }
+            ddl_proc.Delete()
+            if (items.Length > 0)
+                ddl_proc.Add(items)
+            if (selected_idx > 0) {
+                ddl_proc.Choose(selected_idx)
+                edit_pid.Value := String(proc_list[selected_idx].pid)
+            }
+        }
+
+        on_proc_change(*) {
+            idx := ddl_proc.Value
+            if (idx >= 1 && idx <= proc_list.Length)
+                edit_pid.Value := String(proc_list[idx].pid)
+        }
+
+        on_browse(*) {
+            picked := DirSelect(edit_dir.Value, 0, "选择要查找的本地文件夹")
+            if (picked != "")
+                edit_dir.Value := picked
+        }
+
+        close_modal(*) {
+            if (closed || scanning)
+                return
+            closed := true
+            parent_dlg.Opt("-Disabled")
+            dlg.Destroy()
+            WinActivate(parent_dlg.Hwnd)
+        }
+
+        apply_selected(*) {
+            if (scanning)
+                return
+            row := lv.GetNext(0)
+            if (!row || row > last_candidates.Length) {
+                this.ShowModalMsgBox("请先在列表中选中一行结果。", "查找连接参数", 48, dlg.Hwnd)
+                return
+            }
+            cand := last_candidates[row]
+            if (cand.abi_group != "hresult_outptr") {
+                this.ShowModalMsgBox("所选结果不兼容当前接口，无法填入。", "查找连接参数", 48, dlg.Hwnd)
+                return
+            }
+            edit_mod.Value := cand.module
+            edit_sym.Value := cand.symbol
+            close_modal()
+        }
+
+        on_scan(*) {
+            if (scanning)
+                return
+            opts := {
+                pid: 0,
+                exe_path: "",
+                dir: "",
+                progid: "",
+                keyword: Trim(edit_kw.Value),
+                include_incompatible: false
+            }
+            if (rad_pid.Value == 1) {
+                pid_str := Trim(edit_pid.Value)
+                if (pid_str == "") {
+                    this.ShowModalMsgBox("请选择运行中的程序或填写进程号。", "查找连接参数", 48, dlg.Hwnd)
+                    edit_pid.Focus()
+                    return
+                }
+                try opts.pid := Integer(pid_str)
+                if (opts.pid <= 0) {
+                    this.ShowModalMsgBox("进程号必须为正整数。", "查找连接参数", 48, dlg.Hwnd)
+                    edit_pid.Focus()
+                    return
+                }
+            } else {
+                opts.dir := Trim(edit_dir.Value)
+                opts.progid := Trim(edit_progid.Value)
+                if (opts.dir == "" && opts.progid == "") {
+                    this.ShowModalMsgBox("请选择本地文件夹，或填写可选的组件名 (ProgID)。", "查找连接参数", 48, dlg.Hwnd)
+                    edit_dir.Focus()
+                    return
+                }
+            }
+
+            scanning := true
+            btn_scan.Enabled := false
+            btn_apply.Enabled := false
+            btn_close.Enabled := false
+            sync_source_state()
+            lv.Delete()
+            last_candidates := []
+            status_txt.Value := "正在只读查找，请稍候..."
+            Sleep(-1)
+
+            res := ""
+            try {
+                res := PEFactoryFinder.Scan(opts, (idx, total, dll_name) => (
+                    status_txt.Value := Format("正在检查 ({}/{})：{}", idx, total, dll_name),
+                    Sleep(-1)
+                ))
+            } finally {
+                scanning := false
+                btn_scan.Enabled := true
+                btn_apply.Enabled := true
+                btn_close.Enabled := true
+                sync_source_state()
+            }
+
+            if !IsObject(res) || !res.ok {
+                err_msg := IsObject(res) ? res.err : "扫描异常"
+                status_txt.Value := "查找失败：" . err_msg
+                this.ShowModalMsgBox("查找失败：" . err_msg, "查找连接参数", 48, dlg.Hwnd)
+                return
+            }
+
+            last_candidates := res.candidates
+            lv.Opt("-Redraw")
+            for c in last_candidates {
+                lv.Add(, c.module, c.out_type, c.symbol)
+            }
+            lv.Opt("+Redraw")
+
+            scope_label := (res.scope == "loaded_module") ? "当前程序" : "本地文件夹"
+            sec_str := Format("{:.2f}", res.elapsed_ms / 1000.0)
+            summary := Format("已查找{} · 检查 {} 个文件（跳过 {} 个），共 {} 项，找到 {} 个结果 · 耗时 {} 秒",
+                scope_label, res.dll_count, res.read_errors, res.export_total, last_candidates.Length, sec_str)
+            if (res.keyword_source == "rot_gettypeinfo")
+                summary .= " · 已自动识别类型: " . res.keyword_used
+            status_txt.Value := summary
+            sync_source_state()
+        }
+
+        on_test_selected(*) {
+            if (scanning)
+                return
+            if (A_PtrSize != 8) {
+                this.ShowModalMsgBox("测试连接需要 64 位运行环境。", "测试选中项", 48, dlg.Hwnd)
+                return
+            }
+            row := lv.GetNext(0)
+            if (!row || row > last_candidates.Length) {
+                this.ShowModalMsgBox("请先在列表中选中要测试的一行结果。", "测试选中项", 48, dlg.Hwnd)
+                return
+            }
+            cand := last_candidates[row]
+            if (cand.abi_group != "hresult_outptr") {
+                this.ShowModalMsgBox("所选结果不兼容，无法测试。", "测试选中项", 48, dlg.Hwnd)
+                return
+            }
+            dll_path := CATIAConnector._resolve_dll_path()
+            if (dll_path == "") {
+                this.ShowModalMsgBox("未找到 Bifrost64.dll，无法执行测试。", "测试选中项", 48, dlg.Hwnd)
+                return
+            }
+            instances := CATIAConnector.enumerate_catia_instances()
+            if (instances.Length == 0) {
+                this.ShowModalMsgBox("未检测到运行中的目标实例。", "测试选中项", 48, dlg.Hwnd)
+                return
+            }
+
+            warn := Format("即将尝试用以下参数连接程序（共 {} 个实例）：`n`n模块：{}`n符号：{}`n`n如果不匹配，可能导致程序异常或闪退。请先保存重要文件，是否继续？",
+                instances.Length, cand.module, cand.symbol)
+            if (this.ShowModalMsgBox(warn, "确认测试选中项", "YesNo Icon? Default2", dlg.Hwnd) != "Yes")
+                return
+
+            scanning := true
+            btn_scan.Enabled := false
+            btn_apply.Enabled := false
+            btn_close.Enabled := false
+            sync_source_state()
+            status_txt.Value := Format("正在测试 {}（共 {} 个实例）...", cand.module, instances.Length)
+            Sleep(-1)
+
+            res := ""
+            try {
+                res := this._run_bifrost_instances_test(cand.module, cand.symbol, true, dlg.Hwnd, instances)
+            } finally {
+                scanning := false
+                btn_scan.Enabled := true
+                btn_apply.Enabled := true
+                btn_close.Enabled := true
+                sync_source_state()
+            }
+            if IsObject(res)
+                status_txt.Value := Format("测试完成：成功 {} / {} 个实例", res.ok_count, res.total)
+        }
+
+        rad_pid.OnEvent("Click", sync_source_state)
+        rad_offline.OnEvent("Click", sync_source_state)
+        btn_refresh.OnEvent("Click", populate_procs)
+        ddl_proc.OnEvent("Change", on_proc_change)
+        btn_browse.OnEvent("Click", on_browse)
+        btn_scan.OnEvent("Click", on_scan)
+        btn_test.OnEvent("Click", on_test_selected)
+        btn_apply.OnEvent("Click", apply_selected)
+        lv.OnEvent("DoubleClick", apply_selected)
+        btn_close.OnEvent("Click", close_modal)
+        dlg.OnEvent("Close", close_modal)
+        dlg.OnEvent("Escape", close_modal)
+
+        populate_procs()
+        sync_source_state()
+        dlg.Show("w820 h452")
+    }
+
+    _run_bifrost_instances_test(module_name := "", factory_symbol := "", use_temp_bridge := false, owner_hwnd := 0, instances := "") {
+        ver := CATIAConnector.get_bifrost_version()
+        ver_header := "模式：Bifrost（多实例）`nBifrost DLL 版本：" . (ver != "" ? "v" . ver : "未知") . "`n"
+        if (!use_temp_bridge) {
+            if (!CATIAConnector.has_bifrost_config()) {
+                this.ShowModalMsgBox(ver_header . "`n尚未配置 Bifrost 目标参数，请先点击【配置参数...】完成填写。", "CATIA 通信接口测试（Bifrost）", 48, owner_hwnd)
+                return { ok_count: 0, total: 0 }
+            }
+            if !CATIAConnector.is_available("com_bifrost") {
+                this.ShowModalMsgBox(ver_header . "`nBifrost 组件未就绪：" . CATIAConnector.get_last_error("com_bifrost"), "CATIA 通信接口测试（Bifrost）", 48, owner_hwnd)
+                return { ok_count: 0, total: 0 }
+            }
+        }
+
+        if !IsObject(instances)
+            instances := CATIAConnector.enumerate_catia_instances()
+        if (instances.Length == 0) {
+            this.ShowModalMsgBox(ver_header . "`n未检测到运行中的 CATIA 实例。", "CATIA 通信接口测试（Bifrost）", 48, owner_hwnd)
+            return { ok_count: 0, total: 0 }
+        }
+
+        bridge := ""
+        app := ""
+        ok_count := 0
+        lines := ver_header . "检测到 " . instances.Length . " 个 CATIA 实例：`n"
+        try {
+            if (use_temp_bridge) {
+                dll_path := CATIAConnector._resolve_dll_path()
+                if (dll_path == "") {
+                    this.ShowModalMsgBox(ver_header . "`n未找到 Bifrost64.dll。", "CATIA 通信接口测试（Bifrost）", 48, owner_hwnd)
+                    return { ok_count: 0, total: instances.Length }
+                }
+                bridge := BifrostBridge(dll_path, module_name, factory_symbol, BifrostBridge.FLAG_BORROWED_PTR, 1500, 0)
+            }
+            for inst in instances {
+                app := use_temp_bridge ? bridge.get_by_hwnd(inst.hwnd, 1500) : CATIAConnector.get_app_by_hwnd(inst.hwnd, 0, "com_bifrost")
+                if (!app) {
+                    err_txt := use_temp_bridge ? bridge.get_last_error() : CATIAConnector.get_last_error("com_bifrost")
+                    lines .= Format("`n• PID {}：连接失败（{}）", inst.pid, err_txt)
+                    continue
+                }
+                ok_count++
+                wb := ""
+                doc := "<无活动文档>"
+                try wb := app.GetWorkbenchId()
+                try doc := app.ActiveDocument.Name
+                lines .= Format("`n• PID {}：[Bifrost] 已连通 | 工作台={} | 文档={}", inst.pid, wb != "" ? wb : "-", doc)
+                app := ""
+            }
+        } catch Error as e {
+            lines .= "`n• 测试异常：" . e.Message
+        } finally {
+            ; 先释放 COM 代理再释放临时 BifrostBridge，防止提前卸载 DLL
+            app := ""
+            bridge := ""
+        }
+        if (use_temp_bridge)
+            lines .= "`n`n提示：本次测试未保存配置；如需使用，请点「填入并关闭」并回上一窗口保存。"
+        this.ShowModalMsgBox(lines, "CATIA 通信接口测试（Bifrost）", 64, owner_hwnd)
+        return { ok_count: ok_count, total: instances.Length }
     }
 
     OnTestCatiaCom(*) {
@@ -2678,37 +3027,7 @@ class SettingsController {
         }
 
         ; 模式 3：Bifrost（多实例）
-        ver := CATIAConnector.get_bifrost_version()
-        ver_header := "模式：Bifrost（多实例）`nBifrost DLL 版本：" . (ver != "" ? "v" . ver : "未知") . "`n"
-        if (!CATIAConnector.has_bifrost_config()) {
-            this.ShowModalMsgBox(ver_header . "`n尚未配置 Bifrost 目标参数，请先点击【配置参数...】完成填写。", "CATIA 通信接口测试（Bifrost）", 48)
-            return
-        }
-        if !CATIAConnector.is_available("com_bifrost") {
-            this.ShowModalMsgBox(ver_header . "`nBifrost 组件未就绪：" . CATIAConnector.get_last_error("com_bifrost"), "CATIA 通信接口测试（Bifrost）", 48)
-            return
-        }
-
-        instances := CATIAConnector.enumerate_catia_instances()
-        if (instances.Length == 0) {
-            this.ShowModalMsgBox(ver_header . "`n未检测到运行中的 CATIA 实例。", "CATIA 通信接口测试（Bifrost）", 48)
-            return
-        }
-
-        lines := ver_header . "检测到 " . instances.Length . " 个 CATIA 实例：`n"
-        for inst in instances {
-            app := CATIAConnector.get_app_by_hwnd(inst.hwnd, 0, "com_bifrost")
-            if (!app) {
-                lines .= Format("`n• PID {}：连接失败（{}）", inst.pid, CATIAConnector.get_last_error("com_bifrost"))
-                continue
-            }
-            wb := ""
-            doc := "<无活动文档>"
-            try wb := app.GetWorkbenchId()
-            try doc := app.ActiveDocument.Name
-            lines .= Format("`n• PID {}：[Bifrost] 已连通 | 工作台={} | 文档={}", inst.pid, wb != "" ? wb : "-", doc)
-        }
-        this.ShowModalMsgBox(lines, "CATIA 通信接口测试（Bifrost）", 64)
+        this._run_bifrost_instances_test()
     }
 
     OnToggleAutoIME(*) {

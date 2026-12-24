@@ -16,6 +16,7 @@ try ProcessSetPriority("High")
 #Include Lib\UCLC_System.ahk
 #Include Lib\UCLC_WinWheel.ahk
 #Include Lib\CATIA_Connector.ahk
+#Include Lib\UCLC_PEFactoryFinder.ahk
 #Include Lib\UCLC_Core.ahk
 #Include Lib\UCLC_UI.ahk
 #Include Lib\UCLC_Updater.ahk

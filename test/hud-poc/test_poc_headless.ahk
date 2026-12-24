@@ -457,6 +457,39 @@ TestListScrollAndClick() {
         _check(st.selected_idx == 1 && st.scroll_offset == 0,
             "ListScroll: 初始 selected=1 scroll=0", "sel=" . st.selected_idx . ", scroll=" . st.scroll_offset)
 
+        ; 0) 双窗联合包围盒与同步透明度联动（空闲 128/13 <-> 悬停 245/245；状态卡 245）
+        meta_init := renderer.GetMeta()
+        _check(meta_init.input_cur_alpha == 128 && meta_init.list_cur_alpha == 13,
+            "HudFade: 双窗空闲初态 128/13", "in=" . meta_init.input_cur_alpha . ", list=" . meta_init.list_cur_alpha)
+        rects_u := renderer.GetWindowRects()
+        gap_y := rects_u.input.y + rects_u.input.h + 2
+        _check(renderer._IsPointInHudUnion(rects_u.input.x + 20, gap_y, 4) == true,
+            "HudFade: 联合包围盒覆盖 4px 缝隙", "y=" . gap_y)
+        _check(renderer._IsPointInHudUnion(rects_u.input.x - 50, rects_u.input.y, 4) == false,
+            "HudFade: 联合包围盒排除外部", "x=" . (rects_u.input.x - 50))
+        renderer._is_hovered := true
+        renderer._StartFadeTo(true)
+        renderer._anim_start_tick := A_TickCount - 75
+        renderer._StepFade()
+        _check(renderer._input_cur_alpha > 128 && renderer._input_cur_alpha < 245
+            && renderer._cur_alpha > 13 && renderer._cur_alpha < 245,
+            "HudFade: 悬停过渡中途双窗同步推进", "in=" . renderer._input_cur_alpha . ", list=" . renderer._cur_alpha)
+        renderer._anim_start_tick := A_TickCount - 200
+        renderer._StepFade()
+        _check(renderer._input_cur_alpha == 245 && renderer._cur_alpha == 245 && !renderer._anim_timer_active,
+            "HudFade: 悬停完成双窗统一 245 且停表", "in=" . renderer._input_cur_alpha . ", list=" . renderer._cur_alpha . ", anim=" . renderer._anim_timer_active)
+        renderer._is_hovered := false
+        renderer._StartFadeTo(false)
+        renderer._anim_start_tick := A_TickCount - 200
+        renderer._StepFade()
+        _check(renderer._input_cur_alpha == 128 && renderer._cur_alpha == 13 && !renderer._anim_timer_active,
+            "HudFade: 移出完成双窗回落 128/13 且停表", "in=" . renderer._input_cur_alpha . ", list=" . renderer._cur_alpha)
+        renderer.RenderStatusOnly("无法连接到当前 CATIA 窗口", anchor200)
+        _check(renderer._input_cur_alpha == 245,
+            "HudFade: 错误/状态短闪保持 245 高清", "in=" . renderer._input_cur_alpha)
+        renderer.Render(_MakeRenderState("k", items15, 1, "DRY", 1.0, 0), anchor200)
+        st := renderer._last_list_state
+
         ; 1) 滚轮下滚 2 格：仅 scroll_offset 变，selected_idx 不变，输入框零重绘
         in_cnt0 := renderer.input_render_count
         li_cnt0 := renderer.list_render_count

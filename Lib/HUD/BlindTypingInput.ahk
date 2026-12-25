@@ -926,10 +926,37 @@ class _HudAppSettingsMatcher {
 class HudRuntime {
     static _controller := ""
     static _renderer := ""
+    static _preview_renderer := ""
     static _explicit_hotkeys := ""
 
     static IsRunning() {
         return IsObject(this._controller)
+    }
+
+    static ShowPreview(cfg, state, anchor_rect := "", force_hover := false) {
+        try {
+            if !IsObject(this._preview_renderer) {
+                this._preview_renderer := GdipLayeredRenderer(cfg)
+                this._preview_renderer.SetPreviewHover(force_hover, false)
+            } else {
+                this._preview_renderer.SetPreviewHover(force_hover, false)
+                this._preview_renderer.ApplyAppearance(cfg)
+            }
+            this._preview_renderer.Render(state, anchor_rect)
+            return true
+        } catch as e {
+            this._LogError("show_preview", e)
+            this.HidePreview()
+            return false
+        }
+    }
+
+    static HidePreview() {
+        if IsObject(this._preview_renderer) {
+            try this._preview_renderer.Hide()
+            try this._preview_renderer.Destroy()
+        }
+        this._preview_renderer := ""
     }
 
     static SetExplicitHotkeys(hk_map) {
@@ -1018,6 +1045,7 @@ class HudRuntime {
             }
         }
         this._renderer := ""
+        this.HidePreview()
     }
 
     static Shutdown() {

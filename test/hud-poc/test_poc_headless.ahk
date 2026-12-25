@@ -293,6 +293,38 @@ TestCommandIndex() {
         "NormalizeHudConfig: 区间内原样保留",
         "font=" . n_mid.font_size . ", input=" . n_mid.input_transparency . ", list=" . n_mid.list_transparency . ", hover=" . n_mid.hover_transparency . ", hint=" . n_mid.text_hint)
 
+    ; NormalizeHudDockMode 与 10 参 NormalizeHudConfig bottom 配置
+    dock_cases := [
+        { raw: "bottom", exp: "bottom" },
+        { raw: "BOTTOM ", exp: "bottom" },
+        { raw: "cursor", exp: "cursor" },
+        { raw: "invalid", exp: "cursor" }
+    ]
+    for c in dock_cases {
+        got := AppSettings.NormalizeHudDockMode(c.raw)
+        _check(got == c.exp, "NormalizeHudDockMode: [" . c.raw . "] -> " . c.exp, "got=[" . got . "]")
+    }
+    n_bot_def := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 5, "bottom", 90, 200, 10)
+    _check(n_bot_def.dock_mode == "bottom" && n_bot_def.bottom_input_transparency == 90 && n_bot_def.bottom_list_transparency == 200 && n_bot_def.bottom_hover_transparency == 10,
+        "NormalizeHudConfig: 10 参 bottom 默认值保留 (bottom/90/200/10)",
+        "dock=" . n_bot_def.dock_mode . ", bi=" . n_bot_def.bottom_input_transparency . ", bl=" . n_bot_def.bottom_list_transparency . ", bh=" . n_bot_def.bottom_hover_transparency)
+    n_bot_lo := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 5, "bottom", -5, -5, -5)
+    _check(n_bot_lo.bottom_input_transparency == 0 && n_bot_lo.bottom_list_transparency == 0 && n_bot_lo.bottom_hover_transparency == 0,
+        "NormalizeHudConfig: bottom 下界 clamp (-5 -> 0)",
+        "bi=" . n_bot_lo.bottom_input_transparency . ", bl=" . n_bot_lo.bottom_list_transparency . ", bh=" . n_bot_lo.bottom_hover_transparency)
+    n_bot_hi := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 5, "bottom", 999, 999, 999)
+    _check(n_bot_hi.bottom_input_transparency == 255 && n_bot_hi.bottom_list_transparency == 255 && n_bot_hi.bottom_hover_transparency == 255,
+        "NormalizeHudConfig: bottom 上界 clamp (999 -> 255)",
+        "bi=" . n_bot_hi.bottom_input_transparency . ", bl=" . n_bot_hi.bottom_list_transparency . ", bh=" . n_bot_hi.bottom_hover_transparency)
+    n_bot_hov := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 5, "bottom", 80, 50, 120)
+    _check(n_bot_hov.bottom_hover_transparency == 50 && n_bot_hov.input_transparency == 127 && n_bot_hov.list_transparency == 242 && n_bot_hov.hover_transparency == 0,
+        "NormalizeHudConfig: bottom hover 独立受 min(bottom_input,bottom_list) 约束且 cursor 不变 (min(80,50)=50)",
+        "bh=" . n_bot_hov.bottom_hover_transparency . ", input=" . n_bot_hov.input_transparency . ", list=" . n_bot_hov.list_transparency . ", hover=" . n_bot_hov.hover_transparency)
+    n_legacy := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 5)
+    _check(n_legacy.dock_mode == "cursor" && n_legacy.bottom_input_transparency == 90 && n_legacy.bottom_list_transparency == 200 && n_legacy.bottom_hover_transparency == 10,
+        "NormalizeHudConfig: 6 参兼容返回 cursor 与 bottom 90/200/10",
+        "dock=" . n_legacy.dock_mode . ", bi=" . n_legacy.bottom_input_transparency . ", bl=" . n_legacy.bottom_list_transparency . ", bh=" . n_legacy.bottom_hover_transparency)
+
     ; IsHudActive：仅 com_bifrost && HUD_Enabled 为真
     old_mode := AppSettings.CATIA_Engine_Mode
     old_hud := AppSettings.HUD_Enabled
@@ -331,6 +363,39 @@ TestDpi() {
     wa144 := { left: 0, top: 0, right: 2880, bottom: 1620, dpi: 144, scale: 1.5 }
     r3 := DpiMonitorHelper.ComputeHudRect(100, 100, 400, 300, 16, 20, wa144)
     _check(Abs(r3.w - 600) <= 1 && Abs(r3.h - 450) <= 1, "Dpi: 144dpi 宽高按 1.5x 缩放", "w=" . r3.w . ", h=" . r3.h . ", scale=" . r3.scale)
+
+    ; ComputeBottomAnchorFromBounds: 1920x1080@96dpi 居中 640x38 底部锚点
+    b1 := DpiMonitorHelper.ComputeBottomAnchorFromBounds({ left: 0, right: 1920, bottom: 1000 }, wa96)
+    _check(b1.w == 640 && b1.h == 38 && b1.x == 640 && b1.y == 962 && b1.anchor_bottom == 1000,
+        "Dpi: ComputeBottomAnchorFromBounds 1920x1080 96dpi -> 640x38 @ 640,962 bottom=1000",
+        "w=" . b1.w . ", h=" . b1.h . ", x=" . b1.x . ", y=" . b1.y . ", bottom=" . b1.anchor_bottom)
+
+    ; 窄视口按 bounds_w - 24 收缩并居中
+    b2 := DpiMonitorHelper.ComputeBottomAnchorFromBounds({ left: 100, right: 600, bottom: 900 }, wa96)
+    _check(b2.w == 476 && b2.x == 112,
+        "Dpi: ComputeBottomAnchorFromBounds 窄视口 clamp 至 500-24=476 且居中 x=112",
+        "w=" . b2.w . ", x=" . b2.x . ", y=" . b2.y)
+
+    ; 任务栏 work_area.bottom 约束
+    wa_task := { left: 0, top: 0, right: 1920, bottom: 1040, dpi: 96, scale: 1.0 }
+    b3 := DpiMonitorHelper.ComputeBottomAnchorFromBounds({ left: 0, right: 1920, bottom: 1080 }, wa_task)
+    _check(b3.anchor_bottom == 1040 && b3.y == 1002,
+        "Dpi: ComputeBottomAnchorFromBounds 受 work_area.bottom 约束 (1040 / y=1002)",
+        "anchor_bottom=" . b3.anchor_bottom . ", y=" . b3.y . ", h=" . b3.h)
+
+    ; 144dpi (scale 1.5)
+    b4 := DpiMonitorHelper.ComputeBottomAnchorFromBounds({ left: 0, right: 2880, bottom: 1500 }, wa144)
+    _check(b4.w == 960 && b4.h == 57 && b4.y == 1443,
+        "Dpi: ComputeBottomAnchorFromBounds 144dpi 1.5x -> 960x57 y=1443",
+        "w=" . b4.w . ", h=" . b4.h . ", y=" . b4.y)
+
+    ; ComputeCatiaBottomAnchor：无论 CATIA 是否运行均不得回退 cursor
+    cat_res := DpiMonitorHelper.ComputeCatiaBottomAnchor(0, 640, 38, wa96)
+    cat_wa := cat_res.work_area
+    cat_in_wa := IsObject(cat_wa) && cat_res.x >= cat_wa.left && cat_res.y >= cat_wa.top && (cat_res.x + cat_res.w <= cat_wa.right) && (cat_res.y + cat_res.h <= cat_wa.bottom)
+    _check(cat_res.source != "" && cat_res.dock_mode == "bottom" && cat_in_wa,
+        "Dpi: ComputeCatiaBottomAnchor 始终 bottom 且落在 work_area 内",
+        "source=" . cat_res.source . ", dock=" . cat_res.dock_mode . ", rect=" . cat_res.x . "," . cat_res.y . "," . cat_res.w . "," . cat_res.h)
 }
 
 TestFocusGuard() {
@@ -456,10 +521,17 @@ TestRenderer() {
         _check(rects1.input.x == rects0.input.x && rects1.input.y == rects0.input.y && rects1.list.x == rects0.list.x && rects1.list.y == rects0.list.y,
             "Renderer: Tab 快路径锚点锁定",
             "in0=" . rects0.input.x . "," . rects0.input.y . " in1=" . rects1.input.x . "," . rects1.input.y . " li0=" . rects0.list.x . "," . rects0.list.y . " li1=" . rects1.list.x . "," . rects1.list.y)
-        _check(meta1.in_render_count == in_cnt0, "Renderer: Tab 快路径输入框零重绘",
+        _check(meta1.in_render_count == in_cnt0 + 1, "Renderer: Tab 切换同步刷新输入框内联预览",
             "before=" . in_cnt0 . ", after=" . meta1.in_render_count)
+        _check(IsObject(renderer._last_input_scene) && IsObject(renderer._last_input_scene.selected_item) && renderer._last_input_scene.selected_item.cmd_id == items_tab[2].cmd_id,
+            "Renderer: Tab 切换同步更新 _last_input_scene.selected_item",
+            "got=" . (IsObject(renderer._last_input_scene) && IsObject(renderer._last_input_scene.selected_item) ? renderer._last_input_scene.selected_item.cmd_id : "") . ", exp=" . items_tab[2].cmd_id)
         _check(meta1.list_render_count == li_cnt0 + 1, "Renderer: Tab 快路径列表仅重绘 1 次",
             "before=" . li_cnt0 . ", after=" . meta1.list_render_count)
+        renderer.RenderListSelection(2, 0)
+        meta1_same := renderer.GetMeta()
+        _check(meta1_same.in_render_count == meta1.in_render_count, "Renderer: 选中项未变时输入框零重绘",
+            "before=" . meta1.in_render_count . ", after=" . meta1_same.in_render_count)
 
         ; ---- 底边上翻 ----
         anchor_bottom := { x: 200, y: 1020, work_area: wa96, scale: 1.0 }
@@ -787,6 +859,133 @@ TestListScrollAndClick() {
     }
 }
 
+TestBottomDock() {
+    _out("=== [7] Bottom Dock HUD ===")
+    DpiMonitorHelper.EnablePerMonitorV2()
+    renderer := ""
+    destroyed := false
+    try {
+        wa96 := { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96, scale: 1.0 }
+        anchor_bot := { x: 640, y: 962, w: 640, h: 38, scale: 1.0, work_area: wa96 }
+        items15 := _MakeItems15()
+        renderer := GdipLayeredRenderer({ dock_mode: "bottom", input_alpha: 128, list_alpha: 13, hover_alpha: 255, bottom_input_alpha: 165, bottom_list_alpha: 55, bottom_hover_alpha: 245 })
+
+        meta := renderer.GetMeta()
+        _check(meta.dock_mode == "bottom", "BottomDock: GetMeta().dock_mode == bottom", "dock_mode=" . meta.dock_mode)
+        _check(meta.input_alpha == 165 && meta.list_idle_alpha == 55 && meta.list_hover_alpha == 245,
+            "BottomDock: GetMeta bottom 双组 alpha == 165/55/245",
+            "input=" . meta.input_alpha . ", idle=" . meta.list_idle_alpha . ", hover=" . meta.list_hover_alpha)
+
+        lm := renderer.GetLayoutMetrics()
+        _check(lm.dock_mode == "bottom" && lm.logical_width == 640 && lm.input_gap == 0 && lm.input_height == 38,
+            "BottomDock: 布局指标 bottom / width=640 / gap=0 / input_h=38",
+            "dock=" . lm.dock_mode . ", width=" . lm.logical_width . ", gap=" . lm.input_gap . ", input_h=" . lm.input_height)
+
+        renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 0), anchor_bot)
+        rects := renderer.GetWindowRects()
+        _check(rects.input.w == 640 && rects.input.h == 38,
+            "BottomDock: 输入框窗口 640x38", "w=" . rects.input.w . ", h=" . rects.input.h)
+        _check(rects.list.y + rects.list.h == rects.input.y && rects.list.w == 640,
+            "BottomDock: 列表零间隙向上展开 (list.y+list.h == input.y)",
+            "list_y=" . rects.list.y . ", list_h=" . rects.list.h . ", input_y=" . rects.input.y . ", list_w=" . rects.list.w)
+
+        ; 仅 bottom alpha 热更新应跳过 GDI+ 重绘
+        meta_pa0 := renderer.GetMeta()
+        in_cnt_pa := meta_pa0.in_render_count
+        li_cnt_pa := meta_pa0.list_render_count
+        ok_pa := renderer.ApplyAppearance({ bottom_input_alpha: 150, bottom_list_alpha: 60, bottom_hover_alpha: 240 })
+        meta_pa1 := renderer.GetMeta()
+        _check(ok_pa && meta_pa1.in_render_count == in_cnt_pa && meta_pa1.list_render_count == li_cnt_pa,
+            "BottomDock: 纯 bottom alpha 更新跳过 GDI+ 重绘",
+            "in=" . in_cnt_pa . "->" . meta_pa1.in_render_count . ", list=" . li_cnt_pa . "->" . meta_pa1.list_render_count)
+        ok_pa_back := renderer.ApplyAppearance({ bottom_input_alpha: 165, bottom_list_alpha: 55, bottom_hover_alpha: 245 })
+        meta_pa2 := renderer.GetMeta()
+        _check(ok_pa_back && meta_pa2.in_render_count == in_cnt_pa && meta_pa2.list_render_count == li_cnt_pa,
+            "BottomDock: 恢复 bottom alpha 仍跳过 GDI+ 重绘",
+            "in=" . in_cnt_pa . "->" . meta_pa2.in_render_count . ", list=" . li_cnt_pa . "->" . meta_pa2.list_render_count)
+
+        ; Bottom 模式选中项变化同步刷新 Window A 内联预览；同选中项滚轮输入框零重绘
+        meta_rs0 := renderer.GetMeta()
+        renderer.RenderListSelection(2, 0)
+        meta_rs1 := renderer.GetMeta()
+        _check(IsObject(renderer._last_input_scene) && IsObject(renderer._last_input_scene.selected_item) && renderer._last_input_scene.selected_item.alias == "K2",
+            "BottomDock: 选中项变化刷新输入框内联预览 K2",
+            "alias=" . (IsObject(renderer._last_input_scene) && IsObject(renderer._last_input_scene.selected_item) ? renderer._last_input_scene.selected_item.alias : ""))
+        _check(meta_rs1.in_render_count == meta_rs0.in_render_count + 1,
+            "BottomDock: 选中项变化输入框重绘 1 次",
+            "before=" . meta_rs0.in_render_count . ", after=" . meta_rs1.in_render_count)
+        renderer.RenderListSelection(2, 2)
+        meta_rs2 := renderer.GetMeta()
+        _check(meta_rs2.in_render_count == meta_rs1.in_render_count,
+            "BottomDock: 同选中项滚轮输入框零重绘",
+            "before=" . meta_rs1.in_render_count . ", after=" . meta_rs2.in_render_count)
+
+        ; Bottom 模式 HitTestListItem：顶部微栏返回 0，底部向上编号
+        renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 3), anchor_bot)
+        rects3 := renderer.GetWindowRects()
+        lm3 := renderer.GetLayoutMetrics()
+        hit_bar := renderer.HitTestListItem(rects3.list.x + 50, rects3.list.y + Round(lm3.list_bottom_bar_h / 2))
+        _check(hit_bar == 0, "BottomDock: 顶部微栏 HitTest -> 0", "hit=" . hit_bar)
+        y_row0 := rects3.list.y + rects3.list.h - lm3.list_top_pad - Round(lm3.row_h_rest / 2)
+        hit_row0 := renderer.HitTestListItem(rects3.list.x + 50, y_row0)
+        _check(hit_row0 == 4, "BottomDock: HitTest 底端第 1 行 -> 4 (off+1)", "hit=" . hit_row0 . ", y=" . y_row0)
+        y_row1 := rects3.list.y + rects3.list.h - lm3.list_top_pad - lm3.row_h_first - Round(lm3.row_h_rest / 2)
+        hit_row1 := renderer.HitTestListItem(rects3.list.x + 50, y_row1)
+        _check(hit_row1 == 5, "BottomDock: HitTest 底端第 2 行 -> 5 (off+2)", "hit=" . hit_row1 . ", y=" . y_row1)
+
+        ; 状态短闪保持底部 640x38 与 hover_alpha 245
+        renderer.RenderStatusOnly("已发送", anchor_bot)
+        rects_st := renderer.GetWindowRects()
+        as_st := renderer.GetAlphaState()
+        _check(rects_st.input.w == 640 && rects_st.input.h == 38 && rects_st.input.y == 962 && as_st.input_cur_alpha == 245,
+            "BottomDock: StatusFlash 保持 640x38 @ y=962 且 alpha=245",
+            "w=" . rects_st.input.w . ", h=" . rects_st.input.h . ", y=" . rects_st.input.y . ", alpha=" . as_st.input_cur_alpha)
+
+        ; 切回 cursor 恢复 cursor alpha 与 480/4 布局
+        ok_cur := renderer.ApplyAppearance({ dock_mode: "cursor" })
+        meta_cur := renderer.GetMeta()
+        lm_cur := renderer.GetLayoutMetrics()
+        _check(ok_cur && meta_cur.dock_mode == "cursor" && meta_cur.input_alpha == 128 && meta_cur.list_idle_alpha == 13 && meta_cur.list_hover_alpha == 255 && lm_cur.input_gap == 4 && lm_cur.logical_width == 480,
+            "BottomDock: 切回 cursor 恢复 128/13/255 与 width=480/gap=4",
+            "dock=" . meta_cur.dock_mode . ", input=" . meta_cur.input_alpha . ", idle=" . meta_cur.list_idle_alpha . ", hover=" . meta_cur.list_hover_alpha . ", gap=" . lm_cur.input_gap . ", width=" . lm_cur.logical_width)
+
+        ; 切回 bottom 后验证 BlindTypingInput 底部翻转方向与 Tab +1
+        ok_bot := renderer.ApplyAppearance({ dock_mode: "bottom" })
+        meta_bot := renderer.GetMeta()
+        _check(ok_bot && meta_bot.dock_mode == "bottom" && meta_bot.input_alpha == 165 && meta_bot.list_idle_alpha == 55 && meta_bot.list_hover_alpha == 245,
+            "BottomDock: 切回 bottom 恢复 165/55/245",
+            "dock=" . meta_bot.dock_mode . ", input=" . meta_bot.input_alpha . ", idle=" . meta_bot.list_idle_alpha . ", hover=" . meta_bot.list_hover_alpha)
+        renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 0), anchor_bot)
+        bt := BlindTypingInput("", renderer, "", "")
+        bt.buffer := "k"
+        bt.matches := items15
+        bt.selected_idx := 1
+        bt.scroll_offset := 0
+        bt._MoveSelectionVertical(-1)
+        _check(bt.selected_idx == 2, "BottomDock: BlindTypingVertical(-1) Up -> idx 2", "sel=" . bt.selected_idx)
+        bt._MoveSelectionVertical(1)
+        _check(bt.selected_idx == 1, "BottomDock: BlindTypingVertical(1) Down -> idx 1", "sel=" . bt.selected_idx)
+        bt._ScrollListVertical(-1)
+        _check(bt.scroll_offset == 1, "BottomDock: BlindTypingVertical(-1) WheelUp -> scroll 1", "scroll=" . bt.scroll_offset)
+        bt._ScrollListVertical(1)
+        _check(bt.scroll_offset == 0, "BottomDock: BlindTypingVertical(1) WheelDown -> scroll 0", "scroll=" . bt.scroll_offset)
+        bt._MoveSelection(1)
+        _check(bt.selected_idx == 2, "BottomDock: BlindTyping Tab 仍为 +1 -> idx 2", "sel=" . bt.selected_idx)
+
+        renderer.Hide()
+        renderer.Destroy()
+        destroyed := true
+        _check(true, "BottomDock: Renderer Destroy 无崩溃")
+    } catch as e {
+        _check(false, "BottomDock: 流程", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    } finally {
+        if (!destroyed && renderer != "" && IsObject(renderer)) {
+            try renderer.Hide()
+            try renderer.Destroy()
+        }
+    }
+}
+
 main() {
     _out("[INFO] UCLC HUD headless self-test")
     try {
@@ -818,6 +1017,11 @@ main() {
         TestListScrollAndClick()
     } catch as e {
         _check(false, "TestListScrollAndClick 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
+    }
+    try {
+        TestBottomDock()
+    } catch as e {
+        _check(false, "TestBottomDock 未捕获异常", e.Message . " @ " . e.File . ":" . e.Line . " what=" . e.What)
     }
 
     _out("[SUMMARY] PASS=" . g_passed . " FAIL=" . g_errors.Length)

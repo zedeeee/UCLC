@@ -264,6 +264,10 @@ class AppSettings {
     static HUD_ListTransparency := 242
     static HUD_HoverTransparency := 0
     static HUD_TextHint := 5
+    static HUD_DockMode := "cursor" ; "cursor" | "bottom"
+    static HUD_BottomInputTransparency := 90
+    static HUD_BottomListTransparency := 200
+    static HUD_BottomHoverTransparency := 10
     static hud_index := []
 
     static IsComMode() {
@@ -274,7 +278,14 @@ class AppSettings {
         return (this.CATIA_Engine_Mode == "com_bifrost" && this.HUD_Enabled)
     }
 
-    static NormalizeHudConfig(enabled, font_size, input_transparency, list_transparency, hover_transparency, text_hint) {
+    static NormalizeHudDockMode(dock_mode) {
+        m := StrLower(Trim(String(dock_mode)))
+        if (m == "bottom")
+            return "bottom"
+        return "cursor"
+    }
+
+    static NormalizeHudConfig(enabled, font_size, input_transparency, list_transparency, hover_transparency, text_hint, dock_mode := "cursor", bottom_input_transparency := 90, bottom_list_transparency := 200, bottom_hover_transparency := 10) {
         en := 1
         en_str := Trim(String(enabled))
         if (en_str != "" && RegExMatch(en_str, "^-?\d+$"))
@@ -329,7 +340,40 @@ class AppSettings {
                 th := th_val
         }
 
-        return {enabled: en, font_size: fs, input_transparency: it, list_transparency: lt, hover_transparency: ht, text_hint: th}
+        dm := this.NormalizeHudDockMode(dock_mode)
+
+        bit := 90
+        bit_str := Trim(String(bottom_input_transparency))
+        if (bit_str != "" && RegExMatch(bit_str, "^-?\d+$")) {
+            bit := Integer(bit_str)
+            if (bit < 0)
+                bit := 0
+            else if (bit > 255)
+                bit := 255
+        }
+
+        blt := 200
+        blt_str := Trim(String(bottom_list_transparency))
+        if (blt_str != "" && RegExMatch(blt_str, "^-?\d+$")) {
+            blt := Integer(blt_str)
+            if (blt < 0)
+                blt := 0
+            else if (blt > 255)
+                blt := 255
+        }
+
+        bht := 10
+        bht_str := Trim(String(bottom_hover_transparency))
+        if (bht_str != "" && RegExMatch(bht_str, "^-?\d+$")) {
+            bht := Integer(bht_str)
+            if (bht < 0)
+                bht := 0
+            else if (bht > 255)
+                bht := 255
+        }
+        bht := Min(bht, bit, blt)
+
+        return {enabled: en, font_size: fs, input_transparency: it, list_transparency: lt, hover_transparency: ht, text_hint: th, dock_mode: dm, bottom_input_transparency: bit, bottom_list_transparency: blt, bottom_hover_transparency: bht}
     }
 
     static GetHudConfig() {
@@ -342,7 +386,14 @@ class AppSettings {
             input_alpha: 255 - this.HUD_InputTransparency,
             list_alpha: 255 - this.HUD_ListTransparency,
             hover_alpha: 255 - this.HUD_HoverTransparency,
-            text_hint: this.HUD_TextHint
+            text_hint: this.HUD_TextHint,
+            dock_mode: this.HUD_DockMode,
+            bottom_input_transparency: this.HUD_BottomInputTransparency,
+            bottom_list_transparency: this.HUD_BottomListTransparency,
+            bottom_hover_transparency: this.HUD_BottomHoverTransparency,
+            bottom_input_alpha: 255 - this.HUD_BottomInputTransparency,
+            bottom_list_alpha: 255 - this.HUD_BottomListTransparency,
+            bottom_hover_alpha: 255 - this.HUD_BottomHoverTransparency
         }
     }
 
@@ -910,7 +961,11 @@ class AppSettings {
             hud_cfg.Has("InputTransparency") ? hud_cfg["InputTransparency"] : 127,
             hud_cfg.Has("ListTransparency") ? hud_cfg["ListTransparency"] : 242,
             hud_cfg.Has("HoverTransparency") ? hud_cfg["HoverTransparency"] : 0,
-            hud_cfg.Has("TextHint") ? hud_cfg["TextHint"] : 5
+            hud_cfg.Has("TextHint") ? hud_cfg["TextHint"] : 5,
+            hud_cfg.Has("DockMode") ? hud_cfg["DockMode"] : "cursor",
+            hud_cfg.Has("BottomInputTransparency") ? hud_cfg["BottomInputTransparency"] : 90,
+            hud_cfg.Has("BottomListTransparency") ? hud_cfg["BottomListTransparency"] : 200,
+            hud_cfg.Has("BottomHoverTransparency") ? hud_cfg["BottomHoverTransparency"] : 10
         )
         this.HUD_Enabled := hud_norm.enabled
         this.HUD_FontSize := hud_norm.font_size
@@ -918,6 +973,10 @@ class AppSettings {
         this.HUD_ListTransparency := hud_norm.list_transparency
         this.HUD_HoverTransparency := hud_norm.hover_transparency
         this.HUD_TextHint := hud_norm.text_hint
+        this.HUD_DockMode := hud_norm.dock_mode
+        this.HUD_BottomInputTransparency := hud_norm.bottom_input_transparency
+        this.HUD_BottomListTransparency := hud_norm.bottom_list_transparency
+        this.HUD_BottomHoverTransparency := hud_norm.bottom_hover_transparency
 
         this.Updater_Enabled := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Enabled") ?
             Integer(this.config_obj["Updater"]["Enabled"]) : 1

@@ -403,7 +403,11 @@ TestFocusGuard() {
     cases := [
         { state: { in_catia_group: false, is_dialog: false, ctrl_class: "" }, allow: false, reason: "NOT_CATIA", label: "非 CATIA 前台" },
         { state: { in_catia_group: true, is_dialog: true, ctrl_class: "" }, allow: false, reason: "DIALOG", label: "CATIA 对话框" },
-        { state: { in_catia_group: true, is_dialog: false, ctrl_class: "" }, allow: true, reason: "VIEWPORT_OK", label: "CATIA 视口" }
+        { state: { in_catia_group: true, is_dialog: false, ctrl_class: "" }, allow: true, reason: "VIEWPORT_OK", label: "CATIA 视口" },
+        { state: { in_catia_group: true, is_dialog: false, fg_class: "#32770", ctrl_class: "" }, allow: false, reason: "DIALOG", label: "fg_class=#32770 视为对话框" },
+        { state: { in_catia_group: true, is_dialog: false, fg_class: "afx:main", is_enabled: false, owner_hwnd: 0, ctrl_class: "" }, allow: false, reason: "DIALOG", label: "前台窗口禁用视为对话框" },
+        { state: { in_catia_group: true, is_dialog: false, fg_class: "afx:main", is_enabled: true, owner_hwnd: 12345, ctrl_class: "" }, allow: false, reason: "DIALOG", label: "owned 窗口视为对话框" },
+        { state: { in_catia_group: true, is_dialog: false, fg_class: "afx:main", is_enabled: true, owner_hwnd: 0, ctrl_class: "" }, allow: true, reason: "VIEWPORT_OK", label: "正常主视口" }
     ]
     for c in cases {
         res := ""
@@ -427,6 +431,30 @@ TestFocusGuard() {
         }
         _check(res.allow == false && res.reason == "EDIT_CTRL", "HudFocusGuard: EDIT_CTRL (" . cls . ")",
             "allow=" . res.allow . ", reason=" . res.reason . ", ctrl=" . res.ctrl_class)
+    }
+    main_gui := ""
+    owned_gui := ""
+    try {
+        main_gui := Gui("+ToolWindow", "HudFocusGuardTestMain")
+        owned_gui := Gui("+ToolWindow +Owner" main_gui.Hwnd, "HudFocusGuardTestOwned")
+        _check(HudFocusGuard._IsForegroundBlockedDialog(main_gui.Hwnd, "afx:main") == false,
+            "HudFocusGuard: 主窗口启用且无 owner -> 不拦截（存在 owned 窗口时）")
+        _check(HudFocusGuard._IsForegroundBlockedDialog(owned_gui.Hwnd, "afx:owned") == true,
+            "HudFocusGuard: owned 窗口 -> 拦截")
+        _check(HudFocusGuard._IsForegroundBlockedDialog(main_gui.Hwnd, "#32770") == true,
+            "HudFocusGuard: fg_class=#32770 -> 拦截")
+        DllCall("EnableWindow", "Ptr", main_gui.Hwnd, "Int", 0)
+        _check(HudFocusGuard._IsForegroundBlockedDialog(main_gui.Hwnd, "afx:main") == true,
+            "HudFocusGuard: 禁用主窗口 -> 拦截")
+    } catch as e {
+        _check(false, "HudFocusGuard: Win32 HWND 断言", e.Message . " @ " . e.File . ":" . e.Line)
+    } finally {
+        if IsObject(main_gui)
+            try DllCall("EnableWindow", "Ptr", main_gui.Hwnd, "Int", 1)
+        if IsObject(owned_gui)
+            try owned_gui.Destroy()
+        if IsObject(main_gui)
+            try main_gui.Destroy()
     }
 }
 

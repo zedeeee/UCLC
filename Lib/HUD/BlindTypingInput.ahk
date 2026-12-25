@@ -7,12 +7,21 @@ class HudFocusGuard {
         if IsObject(mock_state) {
             in_catia := false
             is_dialog := false
+            fg_class := ""
+            is_enabled := true
+            owner_hwnd := 0
             ctrl_class := ""
             if (mock_state is Map) {
                 if mock_state.Has("in_catia_group")
                     in_catia := mock_state["in_catia_group"] ? true : false
                 if mock_state.Has("is_dialog")
                     is_dialog := mock_state["is_dialog"] ? true : false
+                if mock_state.Has("fg_class")
+                    fg_class := StrLower(String(mock_state["fg_class"]))
+                if mock_state.Has("is_enabled")
+                    is_enabled := mock_state["is_enabled"] ? true : false
+                if mock_state.Has("owner_hwnd")
+                    owner_hwnd := mock_state["owner_hwnd"]
                 if mock_state.Has("ctrl_class")
                     ctrl_class := StrLower(String(mock_state["ctrl_class"]))
             } else {
@@ -20,16 +29,24 @@ class HudFocusGuard {
                     in_catia := mock_state.in_catia_group ? true : false
                 if mock_state.HasProp("is_dialog")
                     is_dialog := mock_state.is_dialog ? true : false
+                if mock_state.HasProp("fg_class")
+                    fg_class := StrLower(String(mock_state.fg_class))
+                if mock_state.HasProp("is_enabled")
+                    is_enabled := mock_state.is_enabled ? true : false
+                if mock_state.HasProp("owner_hwnd")
+                    owner_hwnd := mock_state.owner_hwnd
                 if mock_state.HasProp("ctrl_class")
                     ctrl_class := StrLower(String(mock_state.ctrl_class))
             }
+            if (!is_dialog && (fg_class == "#32770" || !is_enabled || owner_hwnd != 0))
+                is_dialog := true
             if (!in_catia)
-                return { allow: false, reason: "NOT_CATIA", fg_hwnd: fg_hwnd, fg_class: "", ctrl_class: ctrl_class }
+                return { allow: false, reason: "NOT_CATIA", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
             if (is_dialog)
-                return { allow: false, reason: "DIALOG", fg_hwnd: fg_hwnd, fg_class: "", ctrl_class: ctrl_class }
+                return { allow: false, reason: "DIALOG", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
             if (this._IsEditControlClass(ctrl_class))
-                return { allow: false, reason: "EDIT_CTRL", fg_hwnd: fg_hwnd, fg_class: "", ctrl_class: ctrl_class }
-            return { allow: true, reason: "VIEWPORT_OK", fg_hwnd: fg_hwnd, fg_class: "", ctrl_class: ctrl_class }
+                return { allow: false, reason: "EDIT_CTRL", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
+            return { allow: true, reason: "VIEWPORT_OK", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
         }
 
         fg_class := ""
@@ -50,17 +67,7 @@ class HudFocusGuard {
         }
 
         try fg_class := StrLower(WinGetClass("ahk_id " fg_hwnd))
-        is_dialog := false
-        if (fg_class == "#32770")
-            is_dialog := true
-        if (!is_dialog && IsSet(CATIAInstance)) {
-            try {
-                if (CATIAInstance.is_catia_dialog_context())
-                    is_dialog := true
-            } catch {
-            }
-        }
-        if (is_dialog)
+        if (this._IsForegroundBlockedDialog(fg_hwnd, fg_class))
             return { allow: false, reason: "DIALOG", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
 
         ctrl_hwnd := 0
@@ -80,6 +87,18 @@ class HudFocusGuard {
         if (this._IsEditControlClass(ctrl_class))
             return { allow: false, reason: "EDIT_CTRL", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
         return { allow: true, reason: "VIEWPORT_OK", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
+    }
+
+    static _IsForegroundBlockedDialog(fg_hwnd, fg_class := "") {
+        if (StrLower(String(fg_class)) == "#32770")
+            return true
+        if (fg_hwnd && DllCall("IsWindow", "Ptr", fg_hwnd, "Int")) {
+            if (!DllCall("IsWindowEnabled", "Ptr", fg_hwnd, "Int"))
+                return true
+            if (DllCall("GetWindow", "Ptr", fg_hwnd, "UInt", 4, "Ptr") != 0) ; GW_OWNER = 4
+                return true
+        }
+        return false
     }
 
     static _IsEditControlClass(ctrl_class) {

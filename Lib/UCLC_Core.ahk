@@ -364,17 +364,7 @@ class AppSettings {
     static workbench_mapping := Map()
     static general_headers := Map()
     static gsd_headers := Map()
-    static com_wb_id_map := Map(
-        "PrtCfg",                  "CATPcfPartWkb",
-        "Assembly",                "CATAifAssemblyWkb",
-        "CATShapeDesignWorkbench", "CATShapeDesignWorkbenchWkb",
-        "CATSketcherWorkbench",    "CATSKUCS0WKSWks",
-        "Drw",                     "CATDrwDrwWkb",
-        "CATSheetMetalDesign",     "CATSmdSheetMetalDesignWkb",
-        "CATGenerativeSheetMetal", "CATSmdSheetMetalDesignWkb",
-        "FreeStyle",               "CATFstFreeStyleWkb",
-        "DMU",                     "CATDmuDMUNavigatorWkb"
-    )
+    static com_wb_id_map := Map()
 
     static ResolveComWorkbenchId(com_id, workbench_map) {
         if (com_id == "")
@@ -407,11 +397,15 @@ class AppSettings {
                 text := FileRead(mapping_file, "UTF-8")
                 parsed := JSON.parse(text)
                 this.workbench_mapping := parsed.Has("mapping") ? parsed["mapping"] : parsed
+                this.com_wb_id_map := (parsed.Has("com_id_map") && Type(parsed["com_id_map"]) == "Map")
+                    ? parsed["com_id_map"] : Map()
             } catch {
                 this.workbench_mapping := Map()
+                this.com_wb_id_map := Map()
             }
         } else {
             this.workbench_mapping := Map()
+            this.com_wb_id_map := Map()
         }
     }
 
@@ -2516,7 +2510,21 @@ class CommandEngine {
                 mapped := AppSettings.ResolveComWorkbenchId(raw_wb, AppSettings.workbench_list)
                 if (mapped != "")
                     return {id: mapped, display: AppSettings.GetWbShortName(mapped)}
-                EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别未命中映射表，回退通用工作台: " . raw_wb)
+                EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别未命中映射表，回退 WebBrowser: " . raw_wb)
+                try {
+                    wb_ctrl := ControlGetHwnd("WebBrowser", "ahk_id " . com_hwnd)
+                    for button in WinGetControls(wb_ctrl) {
+                        button_name := ControlGetText(button, wb_ctrl)
+                        if (button_name == "")
+                            continue
+                        id := AppSettings.GetWbIdByUI(button_name)
+                        if (id != "" && (AppSettings.workbench_list.Has(id) || AppSettings.workbench_mapping.Has(id)))
+                            return {id: id, display: AppSettings.GetWbShortName(id)}
+                    }
+                    EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 未命中工作台，回退通用工作台: " . raw_wb)
+                } catch Error as wb_err {
+                    EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 回退异常，回退通用工作台: " . wb_err.Message)
+                }
             } else {
                 EventFlightRecorder.log("COM_FLOW", "HUD GetWorkbenchId 返回空，回退通用工作台")
             }

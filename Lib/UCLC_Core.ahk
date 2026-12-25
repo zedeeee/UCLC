@@ -260,8 +260,9 @@ class AppSettings {
 
     static HUD_Enabled := 1
     static HUD_FontSize := 12
-    static HUD_InputAlpha := 128
-    static HUD_ListAlpha := 13
+    static HUD_InputTransparency := 127
+    static HUD_ListTransparency := 242
+    static HUD_HoverTransparency := 0
     static HUD_TextHint := 5
     static hud_index := []
 
@@ -273,7 +274,7 @@ class AppSettings {
         return (this.CATIA_Engine_Mode == "com_bifrost" && this.HUD_Enabled)
     }
 
-    static NormalizeHudConfig(enabled, font_size, input_alpha, list_alpha, text_hint) {
+    static NormalizeHudConfig(enabled, font_size, input_transparency, list_transparency, hover_transparency, text_hint) {
         en := 1
         en_str := Trim(String(enabled))
         if (en_str != "" && RegExMatch(en_str, "^-?\d+$"))
@@ -289,25 +290,36 @@ class AppSettings {
                 fs := 18
         }
 
-        ia := 128
-        ia_str := Trim(String(input_alpha))
-        if (ia_str != "" && RegExMatch(ia_str, "^-?\d+$")) {
-            ia := Integer(ia_str)
-            if (ia < 20)
-                ia := 20
-            else if (ia > 245)
-                ia := 245
+        it := 127
+        it_str := Trim(String(input_transparency))
+        if (it_str != "" && RegExMatch(it_str, "^-?\d+$")) {
+            it := Integer(it_str)
+            if (it < 0)
+                it := 0
+            else if (it > 255)
+                it := 255
         }
 
-        la := 13
-        la_str := Trim(String(list_alpha))
-        if (la_str != "" && RegExMatch(la_str, "^-?\d+$")) {
-            la := Integer(la_str)
-            if (la < 5)
-                la := 5
-            else if (la > 245)
-                la := 245
+        lt := 242
+        lt_str := Trim(String(list_transparency))
+        if (lt_str != "" && RegExMatch(lt_str, "^-?\d+$")) {
+            lt := Integer(lt_str)
+            if (lt < 0)
+                lt := 0
+            else if (lt > 255)
+                lt := 255
         }
+
+        ht := 0
+        ht_str := Trim(String(hover_transparency))
+        if (ht_str != "" && RegExMatch(ht_str, "^-?\d+$")) {
+            ht := Integer(ht_str)
+            if (ht < 0)
+                ht := 0
+            else if (ht > 255)
+                ht := 255
+        }
+        ht := Min(ht, it, lt)
 
         th := 5
         th_str := Trim(String(text_hint))
@@ -317,11 +329,21 @@ class AppSettings {
                 th := th_val
         }
 
-        return {enabled: en, font_size: fs, input_alpha: ia, list_alpha: la, text_hint: th}
+        return {enabled: en, font_size: fs, input_transparency: it, list_transparency: lt, hover_transparency: ht, text_hint: th}
     }
 
     static GetHudConfig() {
-        return {enabled: this.HUD_Enabled, font_size: this.HUD_FontSize, input_alpha: this.HUD_InputAlpha, list_alpha: this.HUD_ListAlpha, text_hint: this.HUD_TextHint}
+        return {
+            enabled: this.HUD_Enabled,
+            font_size: this.HUD_FontSize,
+            input_transparency: this.HUD_InputTransparency,
+            list_transparency: this.HUD_ListTransparency,
+            hover_transparency: this.HUD_HoverTransparency,
+            input_alpha: 255 - this.HUD_InputTransparency,
+            list_alpha: 255 - this.HUD_ListTransparency,
+            hover_alpha: 255 - this.HUD_HoverTransparency,
+            text_hint: this.HUD_TextHint
+        }
     }
 
     static NormalizeEngineMode(mode_val, legacy_use_com := 0) {
@@ -891,14 +913,16 @@ class AppSettings {
         hud_norm := this.NormalizeHudConfig(
             hud_cfg.Has("Enabled") ? hud_cfg["Enabled"] : 1,
             hud_cfg.Has("FontSize") ? hud_cfg["FontSize"] : 12,
-            hud_cfg.Has("InputAlpha") ? hud_cfg["InputAlpha"] : 128,
-            hud_cfg.Has("ListAlpha") ? hud_cfg["ListAlpha"] : 13,
+            hud_cfg.Has("InputTransparency") ? hud_cfg["InputTransparency"] : 127,
+            hud_cfg.Has("ListTransparency") ? hud_cfg["ListTransparency"] : 242,
+            hud_cfg.Has("HoverTransparency") ? hud_cfg["HoverTransparency"] : 0,
             hud_cfg.Has("TextHint") ? hud_cfg["TextHint"] : 5
         )
         this.HUD_Enabled := hud_norm.enabled
         this.HUD_FontSize := hud_norm.font_size
-        this.HUD_InputAlpha := hud_norm.input_alpha
-        this.HUD_ListAlpha := hud_norm.list_alpha
+        this.HUD_InputTransparency := hud_norm.input_transparency
+        this.HUD_ListTransparency := hud_norm.list_transparency
+        this.HUD_HoverTransparency := hud_norm.hover_transparency
         this.HUD_TextHint := hud_norm.text_hint
 
         this.Updater_Enabled := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Enabled") ?

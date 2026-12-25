@@ -60,6 +60,8 @@ class _GdipRuntime {
 
 class GdipLayeredRenderer {
     static LOGICAL_WIDTH := 480
+    static BOTTOM_LOGICAL_WIDTH := 640
+    static BOTTOM_INPUT_HEIGHT := 38
     static VISIBLE_ROWS := 8
     static ROW_H_FIRST := 23
     static ROW_H_REST := 21
@@ -109,6 +111,15 @@ class GdipLayeredRenderer {
         this._last_rect := ""
         this._last_scale := 1.0
         this._last_input_scene := ""
+
+        this._dock_mode := "cursor"
+        this._cursor_input_alpha := 128
+        this._cursor_alpha_idle := 13
+        this._cursor_alpha_hover := 255
+        this._bottom_input_alpha := 165 ; 255 - 90
+        this._bottom_alpha_idle := 55   ; 255 - 200
+        this._bottom_alpha_hover := 245 ; 255 - 10
+        this._last_dwm_mode := ""
 
         ; 输入框默认不透明 alpha 128（对应透明度 127）；列表默认 13（对应透明度 242）；移入联合包围盒 (+4px) 双窗同步升至 hover_alpha（默认 255）
         this._input_alpha := 128
@@ -190,10 +201,7 @@ class GdipLayeredRenderer {
         }
 
         this.SetClickThrough(true)
-        r_in := this._InitDwmAttributes(this.input_hwnd)
-        this.dwm_corner_hr := r_in.corner
-        this.dwm_border_hr := r_in.border
-        this._InitDwmAttributes(this.list_hwnd)
+        this._ApplyDwmMode(this._dock_mode == "bottom")
 
         this._ApplyInputAlpha()
         this._ApplyListAlpha(this._alpha_idle)
@@ -213,21 +221,24 @@ class GdipLayeredRenderer {
         try _GdipRuntime.Release()
     }
 
-    _InitDwmAttributes(hwnd) {
+    _InitDwmAttributes(hwnd, is_bottom := false) {
+        is_bottom := is_bottom ? true : false
         corner_hr := -1
         border_hr := -1
         try {
-            ; DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 (Win11 8 DIP 原生圆角 + 阴影)
+            ; DWMWA_WINDOW_CORNER_PREFERENCE = 33
+            ; cursor: DWMWCP_ROUND = 2 (Win11 8 DIP 原生圆角 + 阴影)；bottom: DWMWCP_DONOTROUND = 1
             pref := Buffer(4, 0)
-            NumPut("Int", 2, pref, 0)
+            NumPut("Int", is_bottom ? 1 : 2, pref, 0)
             corner_hr := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 33, "Ptr", pref.Ptr, "UInt", 4, "Int")
         } catch {
             corner_hr := -1
         }
         try {
-            ; DWMWA_BORDER_COLOR = 34, COLORREF = 0x00BBGGRR (#7D7D99 冷灰紫)
+            ; DWMWA_BORDER_COLOR = 34
+            ; cursor: COLORREF = 0x00BBGGRR (#7D7D99 冷灰紫)；bottom: DWMWA_COLOR_NONE = 0xFFFFFFFE（关闭 DWM 1px 边框，避免与 GDI+ 边框叠成 2px 接缝）
             bd := Buffer(4, 0)
-            NumPut("UInt", 0x00997D7D, bd, 0)
+            NumPut("UInt", is_bottom ? 0xFFFFFFFE : 0x00997D7D, bd, 0)
             border_hr := DllCall("dwmapi\DwmSetWindowAttribute", "Ptr", hwnd, "UInt", 34, "Ptr", bd.Ptr, "UInt", 4, "Int")
         } catch {
             border_hr := -1
@@ -235,9 +246,26 @@ class GdipLayeredRenderer {
         return { corner: corner_hr, border: border_hr }
     }
 
+    _ApplyDwmMode(is_bottom) {
+        is_bottom := is_bottom ? true : false
+        r_in := { corner: -1, border: -1 }
+        if (this.input_hwnd)
+            r_in := this._InitDwmAttributes(this.input_hwnd, is_bottom)
+        this.dwm_corner_hr := r_in.corner
+        this.dwm_border_hr := r_in.border
+        if (this.list_hwnd)
+            this._InitDwmAttributes(this.list_hwnd, is_bottom)
+        this._last_dwm_mode := is_bottom ? "bottom" : "cursor"
+    }
+
+    _NormalizeDockMode(mode) {
+        return (StrLower(Trim(String(mode))) == "bottom") ? "bottom" : "cursor"
+    }
+
     GetMeta() {
         return {
             name: "GDI+ DWM-Dual",
+            dock_mode: this._dock_mode,
             input_hwnd: this.input_hwnd,
             list_hwnd: this.list_hwnd,
             hwnd: this.hwnd,
@@ -254,13 +282,15 @@ class GdipLayeredRenderer {
 
     GetLayoutMetrics() {
         return {
-            logical_width: GdipLayeredRenderer.LOGICAL_WIDTH,
+            dock_mode: this._dock_mode,
+            logical_width: (this._dock_mode == "bottom") ? GdipLayeredRenderer.BOTTOM_LOGICAL_WIDTH : GdipLayeredRenderer.LOGICAL_WIDTH,
             visible_rows: GdipLayeredRenderer.VISIBLE_ROWS,
             row_h_first: GdipLayeredRenderer.ROW_H_FIRST,
             row_h_rest: GdipLayeredRenderer.ROW_H_REST,
             list_top_pad: GdipLayeredRenderer.LIST_TOP_PAD,
             list_bottom_bar_h: GdipLayeredRenderer.LIST_BOTTOM_BAR_H,
-            input_gap: GdipLayeredRenderer.INPUT_GAP,
+            input_gap: (this._dock_mode == "bottom") ? 0 : GdipLayeredRenderer.INPUT_GAP,
+            input_height: this.ComputeInputLogicalHeight(false),
             font_scale: this._font_size / 12.0,
             input_alpha: this._input_alpha,
             list_idle_alpha: this._alpha_idle,
@@ -344,37 +374,75 @@ class GdipLayeredRenderer {
             return false
 
         font_size := this._font_size
-        input_alpha := this._input_alpha
-        list_alpha := this._alpha_idle
-        hover_alpha := this._alpha_hover
         text_hint := this._text_hint
+        dock_mode := this._dock_mode
+        cursor_input_alpha := this._cursor_input_alpha
+        cursor_alpha_idle := this._cursor_alpha_idle
+        cursor_alpha_hover := this._cursor_alpha_hover
+        bottom_input_alpha := this._bottom_input_alpha
+        bottom_alpha_idle := this._bottom_alpha_idle
+        bottom_alpha_hover := this._bottom_alpha_hover
 
         v := this._CfgGet(cfg, "font_size", "")
         if (v != "" && IsNumber(v))
             font_size := Max(10, Min(18, Integer(Round(v))))
+        v := this._CfgGet(cfg, "dock_mode", "")
+        if (Trim(String(v)) != "")
+            dock_mode := this._NormalizeDockMode(v)
         v := this._CfgGet(cfg, "input_alpha", "")
         if (v != "" && IsNumber(v))
-            input_alpha := Max(0, Min(255, Integer(Round(v))))
+            cursor_input_alpha := Max(0, Min(255, Integer(Round(v))))
         v := this._CfgGet(cfg, "list_alpha", "")
         if (v != "" && IsNumber(v))
-            list_alpha := Max(0, Min(255, Integer(Round(v))))
+            cursor_alpha_idle := Max(0, Min(255, Integer(Round(v))))
         v := this._CfgGet(cfg, "hover_alpha", "")
         if (v != "" && IsNumber(v))
-            hover_alpha := Max(0, Min(255, Integer(Round(v))))
+            cursor_alpha_hover := Max(0, Min(255, Integer(Round(v))))
+        v := this._CfgGet(cfg, "bottom_input_alpha", "")
+        if (v != "" && IsNumber(v))
+            bottom_input_alpha := Max(0, Min(255, Integer(Round(v))))
+        v := this._CfgGet(cfg, "bottom_list_alpha", "")
+        if (v != "" && IsNumber(v))
+            bottom_alpha_idle := Max(0, Min(255, Integer(Round(v))))
+        v := this._CfgGet(cfg, "bottom_hover_alpha", "")
+        if (v != "" && IsNumber(v))
+            bottom_alpha_hover := Max(0, Min(255, Integer(Round(v))))
         v := this._CfgGet(cfg, "text_hint", "")
         if (v != "" && IsNumber(v))
             text_hint := (Integer(v) == 2) ? 2 : 5
 
         font_changed := (font_size != this._font_size)
         hint_changed := (text_hint != this._text_hint)
+        dock_changed := (dock_mode != this._dock_mode)
         this._font_size := font_size
-        this._input_alpha := input_alpha
-        this._alpha_idle := list_alpha
-        this._alpha_hover := hover_alpha
         this._text_hint := text_hint
+        this._dock_mode := dock_mode
+        this._cursor_input_alpha := cursor_input_alpha
+        this._cursor_alpha_idle := cursor_alpha_idle
+        this._cursor_alpha_hover := cursor_alpha_hover
+        this._bottom_input_alpha := bottom_input_alpha
+        this._bottom_alpha_idle := bottom_alpha_idle
+        this._bottom_alpha_hover := bottom_alpha_hover
+
+        ; 活动 alpha 镜像随 dock_mode 切换
+        if (this._dock_mode == "bottom") {
+            this._input_alpha := this._bottom_input_alpha
+            this._alpha_idle := this._bottom_alpha_idle
+            this._alpha_hover := this._bottom_alpha_hover
+        } else {
+            this._input_alpha := this._cursor_input_alpha
+            this._alpha_idle := this._cursor_alpha_idle
+            this._alpha_hover := this._cursor_alpha_hover
+        }
+
+        if (dock_changed && this._last_dwm_mode != this._dock_mode && this.input_hwnd)
+            this._ApplyDwmMode(this._dock_mode == "bottom")
 
         if (font_changed)
             this._ReleaseResources()
+
+        if (dock_changed && IsObject(this._last_list_state))
+            this._last_list_state.dock_mode := this._dock_mode
 
         if (this._visible) {
             this._StopAnimTimer()
@@ -389,7 +457,7 @@ class GdipLayeredRenderer {
                 this._ApplyInputAlpha(this._input_alpha)
                 this._ApplyListAlpha(this._alpha_idle)
             }
-            if (font_changed || hint_changed)
+            if (font_changed || hint_changed || dock_changed)
                 this._RedrawVisibleFromCache()
         }
         return true
@@ -466,6 +534,24 @@ class GdipLayeredRenderer {
             off := 0
         if (off > max_off)
             off := max_off
+        is_bottom := (st.HasProp("dock_mode") && st.dock_mode == "bottom")
+        if (is_bottom) {
+            ; 翻转列表：从列表窗底部向上计算行号，排除顶部微栏
+            rel_y := (screen_y - top) / scale
+            if (rel_y < GdipLayeredRenderer.LIST_BOTTOM_BAR_H)
+                return 0
+            from_bottom := (st.h / scale) - GdipLayeredRenderer.LIST_TOP_PAD - rel_y
+            if (from_bottom < 0)
+                return 0
+            row_float := from_bottom / GdipLayeredRenderer.ROW_H_FIRST
+            row_idx := Integer(Floor(row_float))
+            if (row_idx < 0 || row_idx >= vis)
+                return 0
+            in_row := from_bottom - row_idx * GdipLayeredRenderer.ROW_H_FIRST
+            if (in_row < 0 || in_row > GdipLayeredRenderer.ROW_H_REST)
+                return 0
+            return off + row_idx + 1
+        }
         footer_top := top + st.h - GdipLayeredRenderer.LIST_BOTTOM_BAR_H * scale
         if (screen_y >= footer_top)
             return 0
@@ -489,6 +575,8 @@ class GdipLayeredRenderer {
     ; ---- 逻辑尺寸 ----
 
     ComputeInputLogicalHeight(status_only := false) {
+        if (this._dock_mode == "bottom")
+            return GdipLayeredRenderer.BOTTOM_INPUT_HEIGHT
         return status_only ? 34 : 36
     }
 
@@ -502,7 +590,8 @@ class GdipLayeredRenderer {
     ComputeLogicalHeight(item_count, status_only := false) {
         if (status_only)
             return this.ComputeInputLogicalHeight(true)
-        return this.ComputeInputLogicalHeight(false) + GdipLayeredRenderer.INPUT_GAP + this.ComputeListLogicalHeight(item_count)
+        gap := (this._dock_mode == "bottom") ? 0 : GdipLayeredRenderer.INPUT_GAP
+        return this.ComputeInputLogicalHeight(false) + gap + this.ComputeListLogicalHeight(item_count)
     }
 
     SetClickThrough(enable := true) {
@@ -929,12 +1018,6 @@ class GdipLayeredRenderer {
         if (!(scale > 0))
             scale := 1.0
 
-        in_w := Round(GdipLayeredRenderer.LOGICAL_WIDTH * scale)
-        in_h := Round(this.ComputeInputLogicalHeight(false) * scale)
-        list_w := in_w
-        list_h := Round(this.ComputeListLogicalHeight(items.Length) * scale)
-        gap := Round(GdipLayeredRenderer.INPUT_GAP * scale)
-
         wa_left := 0
         wa_top := 0
         wa_right := A_ScreenWidth
@@ -950,25 +1033,50 @@ class GdipLayeredRenderer {
                 wa_bottom := wa.bottom
         }
 
+        is_bottom := (this._dock_mode == "bottom")
+        in_h := Round(this.ComputeInputLogicalHeight(false) * scale)
+        if (is_bottom) {
+            if (IsObject(anchor_rect) && anchor_rect.HasProp("w") && anchor_rect.w > 0) {
+                in_w := Round(anchor_rect.w)
+            } else {
+                wa_w := Max(1, wa_right - wa_left)
+                in_w := Min(Round(GdipLayeredRenderer.BOTTOM_LOGICAL_WIDTH * scale), Max(1, wa_w - Round(24 * scale)))
+            }
+        } else {
+            in_w := Round(GdipLayeredRenderer.LOGICAL_WIDTH * scale)
+        }
+        list_w := in_w
+        list_h := Round(this.ComputeListLogicalHeight(items.Length) * scale)
+        gap := is_bottom ? 0 : Round(GdipLayeredRenderer.INPUT_GAP * scale)
+
         in_x := Round(anchor_x)
         in_y := Round(anchor_y)
         in_x := Max(wa_left, Min(in_x, Max(wa_left, wa_right - in_w)))
+        if (is_bottom)
+            in_y := Max(wa_top, Min(in_y, Max(wa_top, wa_bottom - in_h)))
 
         list_x := in_x
-        list_y := in_y + in_h + gap
-        ; 底边上翻：仅列表上翻，输入框锚定不动
-        if (list_y + list_h > wa_bottom)
-            list_y := in_y - gap - list_h
-        list_y := Max(wa_top, Min(list_y, Max(wa_top, wa_bottom - list_h)))
+        if (is_bottom) {
+            ; 底部停靠：候选列表始终紧贴输入栏上方展开，零间隙
+            list_y := in_y - list_h
+            list_y := Max(wa_top, Min(list_y, Max(wa_top, wa_bottom - list_h)))
+        } else {
+            list_y := in_y + in_h + gap
+            ; 底边上翻：仅列表上翻，输入框锚定不动
+            if (list_y + list_h > wa_bottom)
+                list_y := in_y - gap - list_h
+            list_y := Max(wa_top, Min(list_y, Max(wa_top, wa_bottom - list_h)))
+        }
 
         this._last_scale := scale
         this._last_state := state
         this._last_rect := { x: in_x, y: in_y, w: in_w, h: in_h, scale: scale }
+        sel_item := this._ResolveSelectedItem(items, selected_idx)
 
         ; ---- Window A：输入框胶囊（空闲 alpha 由 input_alpha 配置，默认 128；悬停同步升至 hover_alpha） ----
         if (!only_list) {
             was_in_visible := this._input_visible
-            this._PaintInputSlot(in_w, in_h, scale, false, query_buf, status_text, wb_display, active_wb)
+            this._PaintInputSlot(in_w, in_h, scale, false, query_buf, status_text, wb_display, active_wb, sel_item)
             this._SetSlotWindow(this.input_hwnd, this._last_in_rect, in_x, in_y, in_w, in_h, was_in_visible)
             if (!was_in_visible)
                 this._ApplyInputAlpha((this._is_hovered || this._preview_hover_forced) ? this._alpha_hover : this._input_alpha)
@@ -986,7 +1094,8 @@ class GdipLayeredRenderer {
             status_text: status_text,
             scale: scale,
             w: list_w,
-            h: list_h
+            h: list_h,
+            dock_mode: this._dock_mode
         }
         was_list_visible := this._list_visible
         if (!was_list_visible) {
@@ -1006,7 +1115,7 @@ class GdipLayeredRenderer {
             this._last_hover_pt := { x: pt0.x, y: pt0.y }
             this._last_hover_abs := 0
         }
-        this._PaintListSlot(list_w, list_h, scale, items, selected_idx, status_text, scroll_offset, total_count)
+        this._PaintListSlot(list_w, list_h, scale, items, selected_idx, status_text, scroll_offset, total_count, is_bottom)
         this._SetSlotWindow(this.list_hwnd, this._last_list_rect, list_x, list_y, list_w, list_h, was_list_visible)
         if (!was_list_visible)
             this._StartHoverTimer()
@@ -1033,6 +1142,7 @@ class GdipLayeredRenderer {
             idx := 1
         if (idx > n)
             idx := n
+        prev_sel := st.selected_idx
         st.selected_idx := idx
         if (scroll_offset != -1) {
             off := Integer(scroll_offset)
@@ -1048,9 +1158,18 @@ class GdipLayeredRenderer {
             cur_off := st.scroll_offset
         if (!this._dib_list.hdc)
             return
-        this._PaintListSlot(st.w, st.h, st.scale, items, idx, st.status_text, cur_off, st.total_count)
+        st_is_bottom := (st.HasProp("dock_mode") && st.dock_mode == "bottom")
+        this._PaintListSlot(st.w, st.h, st.scale, items, idx, st.status_text, cur_off, st.total_count, st_is_bottom)
         this._BlitSlot(this.list_hwnd, this._dib_list)
         this.list_render_count += 1
+
+        if (idx != prev_sel && this._input_visible && this.input_hwnd && IsObject(this._last_input_scene) && IsObject(this._last_in_rect) && this._last_in_rect.w > 0 && this._last_in_rect.h > 0) {
+            sc := this._last_input_scene
+            sel_item := this._ResolveSelectedItem(items, idx)
+            this._PaintInputSlot(this._last_in_rect.w, this._last_in_rect.h, this._last_scale, sc.status_only, sc.query_buf, sc.status_text, sc.wb_display, sc.active_wb, sel_item)
+            this._BlitSlot(this.input_hwnd, this._dib_in)
+            this.input_render_count += 1
+        }
     }
 
     RenderStatusOnly(text, anchor_rect := "") {
@@ -1113,8 +1232,6 @@ class GdipLayeredRenderer {
         if (!(scale > 0))
             scale := 1.0
 
-        in_w := Round(GdipLayeredRenderer.LOGICAL_WIDTH * scale)
-        in_h := Round(this.ComputeInputLogicalHeight(true) * scale)
         wa_left := 0
         wa_top := 0
         wa_right := A_ScreenWidth
@@ -1128,6 +1245,18 @@ class GdipLayeredRenderer {
                 wa_right := wa.right
             if wa.HasProp("bottom")
                 wa_bottom := wa.bottom
+        }
+        is_bottom := (this._dock_mode == "bottom")
+        in_h := Round(this.ComputeInputLogicalHeight(true) * scale)
+        if (is_bottom) {
+            if (IsObject(anchor_rect) && anchor_rect.HasProp("w") && anchor_rect.w > 0) {
+                in_w := Round(anchor_rect.w)
+            } else {
+                wa_w := Max(1, wa_right - wa_left)
+                in_w := Min(Round(GdipLayeredRenderer.BOTTOM_LOGICAL_WIDTH * scale), Max(1, wa_w - Round(24 * scale)))
+            }
+        } else {
+            in_w := Round(GdipLayeredRenderer.LOGICAL_WIDTH * scale)
         }
         in_x := Round(anchor_x)
         in_y := Round(anchor_y)
@@ -1155,7 +1284,8 @@ class GdipLayeredRenderer {
         st := this._last_list_state
         if (!this._dib_list.hdc)
             return
-        this._PaintListSlot(st.w, st.h, st.scale, st.items, st.selected_idx, st.status_text, st.scroll_offset, st.total_count)
+        st_is_bottom := (st.HasProp("dock_mode") && st.dock_mode == "bottom")
+        this._PaintListSlot(st.w, st.h, st.scale, st.items, st.selected_idx, st.status_text, st.scroll_offset, st.total_count, st_is_bottom)
         this._BlitSlot(this.list_hwnd, this._dib_list)
         this.list_render_count += 1
     }
@@ -1165,13 +1295,15 @@ class GdipLayeredRenderer {
             return
         if (this._input_visible && this.input_hwnd && IsObject(this._last_input_scene) && IsObject(this._last_in_rect) && this._last_in_rect.w > 0 && this._last_in_rect.h > 0) {
             sc := this._last_input_scene
-            this._PaintInputSlot(this._last_in_rect.w, this._last_in_rect.h, this._last_scale, sc.status_only, sc.query_buf, sc.status_text, sc.wb_display, sc.active_wb)
+            sel_item := sc.HasProp("selected_item") ? sc.selected_item : ""
+            this._PaintInputSlot(this._last_in_rect.w, this._last_in_rect.h, this._last_scale, sc.status_only, sc.query_buf, sc.status_text, sc.wb_display, sc.active_wb, sel_item)
             this._BlitSlot(this.input_hwnd, this._dib_in)
             this.input_render_count += 1
         }
         if (this._list_visible && this.list_hwnd && IsObject(this._last_list_state) && this._dib_list.hdc) {
             st := this._last_list_state
-            this._PaintListSlot(st.w, st.h, st.scale, st.items, st.selected_idx, st.status_text, st.scroll_offset, st.total_count)
+            st_is_bottom := (st.HasProp("dock_mode") && st.dock_mode == "bottom")
+            this._PaintListSlot(st.w, st.h, st.scale, st.items, st.selected_idx, st.status_text, st.scroll_offset, st.total_count, st_is_bottom)
             this._BlitSlot(this.list_hwnd, this._dib_list)
             this.list_render_count += 1
         }
@@ -1231,7 +1363,7 @@ class GdipLayeredRenderer {
         slot.h := 0
     }
 
-    _PaintInputSlot(w, h, scale, status_only, query_buf, status_text, wb_display, active_wb) {
+    _PaintInputSlot(w, h, scale, status_only, query_buf, status_text, wb_display, active_wb, selected_item := "") {
         this._EnsureResources(scale)
         this._EnsureDibSlot(this._dib_in, w, h)
         this._last_input_scene := {
@@ -1239,7 +1371,8 @@ class GdipLayeredRenderer {
             query_buf: query_buf,
             status_text: status_text,
             wb_display: wb_display,
-            active_wb: active_wb
+            active_wb: active_wb,
+            selected_item: selected_item
         }
 
         pBmp := 0
@@ -1261,14 +1394,17 @@ class GdipLayeredRenderer {
             if (status_only)
                 this._DrawStatusScene(pGfx, w, h, scale, status_text)
             else
-                this._DrawInputScene(pGfx, w, h, scale, query_buf, wb_display, active_wb)
+                this._DrawInputScene(pGfx, w, h, scale, query_buf, wb_display, active_wb, selected_item)
         } finally {
             DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
             DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
         }
     }
 
-    _PaintListSlot(w, h, scale, items, selected_idx, status_text, scroll_offset := 0, total_count := -1) {
+    _PaintListSlot(w, h, scale, items, selected_idx, status_text, scroll_offset := 0, total_count := -1, is_bottom := "") {
+        if (is_bottom == "")
+            is_bottom := (this._dock_mode == "bottom")
+        is_bottom := is_bottom ? true : false
         this._EnsureResources(scale)
         this._EnsureDibSlot(this._dib_list, w, h)
 
@@ -1288,7 +1424,7 @@ class GdipLayeredRenderer {
         DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", pGfx, "Int", this._text_hint)
 
         try {
-            this._DrawListScene(pGfx, w, h, scale, items, selected_idx, status_text, scroll_offset, total_count)
+            this._DrawListScene(pGfx, w, h, scale, items, selected_idx, status_text, scroll_offset, total_count, is_bottom)
         } finally {
             DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
             DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
@@ -1564,11 +1700,64 @@ class GdipLayeredRenderer {
 
     ; ---- 场景绘制 ----
 
-    _DrawInputScene(gfx, w, h, scale, query_buf, wb_display, active_wb) {
-        border_w := Max(1, scale)
+    ; CATIA V5 原生工具栏底衬（顶部 #E3E3E3 / 2px 高光白 / 上斜坡白->#CFCFE6 / 下斜坡 #CFCFE6->#A1A1B3 / 底部 #4D4C4D）
+    _DrawNativeToolbarBar(gfx, x, y, w, h, scale, draw_left_sep := false, draw_borders := true) {
+        if (w <= 0 || h <= 0)
+            return
+        b := Max(1, Round(scale))
+        iy := draw_borders ? y + b : y
+        ih := draw_borders ? Max(1, h - b * 2) : h
 
-        ; 满幅 CATIA V5 浅薰衣草灰垂直渐变；Window A 整窗 alpha 由 input_alpha 控制（默认 128，可经 ApplyAppearance 配置）
-        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF4F4F9, 0xFFDBDBEC)
+        ; 先铺平底色，避免极小高度下渐变刷产生 1px 环绕接缝
+        this._FillRect(gfx, x, iy, w, ih, 0xFFCFCFE6)
+
+        ; 顶部 2px 高光白带
+        hl_h := Min(ih, Max(1, Round(2 * scale)))
+        this._FillRect(gfx, x, iy, w, hl_h, 0xFFFFFFFF)
+
+        ; 上部光泽斜坡：白 -> 浅薰衣草灰（约 25%）
+        top_y := iy + hl_h
+        top_ramp_h := Max(1, Round(ih * 0.25))
+        if (top_y + top_ramp_h > iy + ih)
+            top_ramp_h := Max(0, iy + ih - top_y)
+        if (top_ramp_h > 0)
+            this._FillRectGradient(gfx, x, top_y, w, top_ramp_h, 0xFFFFFFFF, 0xFFCFCFE6)
+
+        ; 下部阴影斜坡：浅薰衣草灰 -> 灰紫（约 22%）
+        bot_ramp_h := Min(ih, Max(1, Round(ih * 0.22)))
+        this._FillRectGradient(gfx, x, iy + ih - bot_ramp_h, w, bot_ramp_h, 0xFFCFCFE6, 0xFFA1A1B3)
+
+        if (draw_borders) {
+            ; 左右 1px 侧边（位于顶/底边框之间）
+            this._FillRect(gfx, x, iy, b, ih, 0xFFE3E3E3)
+            this._FillRect(gfx, x + w - b, iy, b, ih, 0xFFA1A1B3)
+
+            ; 顶/底 1px 边框
+            this._FillRect(gfx, x, y, w, b, 0xFFE3E3E3)
+            this._FillRect(gfx, x, y + h - b, w, b, 0xFF4D4C4D)
+        }
+
+        if (draw_left_sep) {
+            ; 2px 垂直蚀刻分隔线（左深右亮）
+            sx := x + Round(6 * scale)
+            sy := y + Round(5 * scale)
+            sh := Max(2, h - Round(10 * scale))
+            this._FillRect(gfx, sx, sy, b, sh, 0xFF8C8CA3)
+            this._FillRect(gfx, sx + b, sy, b, sh, 0xFFFFFFFF)
+        }
+    }
+
+    _DrawInputScene(gfx, w, h, scale, query_buf, wb_display, active_wb, selected_item := "") {
+        border_w := Max(1, scale)
+        is_bottom := (this._dock_mode == "bottom")
+
+        if (is_bottom) {
+            ; 底部停靠：CATIA V5 原生工具栏底衬 + 左侧 2px 蚀刻分隔线
+            this._DrawNativeToolbarBar(gfx, 0, 0, w, h, scale, true)
+        } else {
+            ; 满幅 CATIA V5 原生工具栏底衬（无边框，圆角与描边由 DWM 负责）
+            this._DrawNativeToolbarBar(gfx, 0, 0, w, h, scale, false, false)
+        }
 
         right_edge := w - 10 * scale
         wb_text := this._ResolveWbDisplay(wb_display, active_wb)
@@ -1578,7 +1767,7 @@ class GdipLayeredRenderer {
         this._DrawText(gfx, wb_text, this._font_desc, wb_x, 0, wb_w, h, this._fmt_far, 0xFF4F556D)
 
         ; 微凹白底输入槽（复刻 CATIA Power-Input 文本框）
-        box_x := 8 * scale
+        box_x := is_bottom ? 14 * scale : 8 * scale
         box_y := 6 * scale
         box_h := h - 12 * scale
         box_w := wb_x - box_x - 6 * scale
@@ -1601,21 +1790,68 @@ class GdipLayeredRenderer {
         if (cursor_x > buf_x + buf_max_w - 6 * scale)
             cursor_x := buf_x + buf_max_w - 6 * scale
         this._DrawText(gfx, "|", this._font_buffer, cursor_x, box_y, 10 * scale, box_h, this._fmt_near, 0xFFFF7300)
+
+        if (query_buf != "") {
+            hint_left := cursor_x + 12 * scale
+            hint_right := box_x + box_w - 8 * scale
+            avail_w := hint_right - hint_left
+            if (avail_w >= 28 * scale) {
+                if (!IsObject(selected_item)) {
+                    this._DrawText(gfx, "— 无匹配", this._font_desc, hint_left, box_y, avail_w, box_h, this._fmt_near, 0xFF8C93A8)
+                } else {
+                    desc := String(this._StateGet(selected_item, "desc", ""))
+                    cmd_id := String(this._StateGet(selected_item, "cmd_id", ""))
+                    is_ascii := this._StateGet(selected_item, "is_ascii", true) ? true : false
+                    right_used := 0
+                    if (avail_w >= 110 * scale) {
+                        if (!is_ascii) {
+                            tag := "[待迁移]"
+                            tw := Ceil(this._MeasureText(gfx, tag, this._font_small_bold, this._fmt_near)) + 2 * scale
+                            cw := Min(tw, avail_w * 0.45)
+                            this._DrawText(gfx, tag, this._font_small_bold, hint_right - cw, box_y, cw, box_h, this._fmt_far, 0xFFB82E2E)
+                            right_used := cw + 10 * scale
+                        } else if (cmd_id != "") {
+                            tw := Ceil(this._MeasureText(gfx, cmd_id, this._font_cmdid, this._fmt_near)) + 2 * scale
+                            cw := Min(tw, avail_w * 0.55)
+                            this._DrawText(gfx, cmd_id, this._font_cmdid, hint_right - cw, box_y, cw, box_h, this._fmt_far, 0xFF7B829B)
+                            right_used := cw + 10 * scale
+                        }
+                    }
+                    desc_w := avail_w - right_used
+                    if (desc != "" && desc_w >= 20 * scale) {
+                        desc_fg := is_ascii ? 0xFF6B728A : 0xFFB84A4A
+                        this._DrawText(gfx, "— " . desc, this._font_desc, hint_left, box_y, desc_w, box_h, this._fmt_near, desc_fg)
+                    }
+                }
+            }
+        }
     }
 
-    _DrawListScene(gfx, w, h, scale, items, selected_idx, status_text, scroll_offset := 0, total_count := -1) {
+    _DrawListScene(gfx, w, h, scale, items, selected_idx, status_text, scroll_offset := 0, total_count := -1, is_bottom := false) {
         border_w := Max(1, scale)
+        bar_h := 0
 
-        ; 满幅 CATIA V5 浅薰衣草灰垂直渐变
-        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF0F0F6, 0xFFC9C9E0)
+        if (is_bottom) {
+            ; 底部停靠：顶部微栏使用 CATIA V5 原生工具栏底衬
+            bar_h := GdipLayeredRenderer.LIST_BOTTOM_BAR_H * scale
+            this._DrawNativeToolbarBar(gfx, 0, 0, w, bar_h, scale, false)
+            ; 主列表区渐变 + 左右 1px 边框（底边由 Window A 顶部高光自然衔接）
+            area_h_px := Max(1, h - bar_h)
+            this._FillRectGradient(gfx, 0, bar_h, w, area_h_px, 0xFFF0F0F6, 0xFFC9C9E0)
+            this._FillRect(gfx, 0, bar_h, border_w, area_h_px, 0xFF9F9FB9)
+            this._FillRect(gfx, w - border_w, bar_h, border_w, area_h_px, 0xFF9F9FB9)
+        } else {
+            ; 满幅 CATIA V5 浅薰衣草灰垂直渐变
+            this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF0F0F6, 0xFFC9C9E0)
+        }
 
         total := (items is Array) ? items.Length : 0
         display_total := (total_count > total) ? total_count : total
         vis := Min(total, GdipLayeredRenderer.VISIBLE_ROWS)
         max_off := Max(0, total - GdipLayeredRenderer.VISIBLE_ROWS)
         off := Max(0, Min(Integer(scroll_offset), max_off))
-        area_y := 0
-        area_h := ((vis > 0) ? (vis * GdipLayeredRenderer.ROW_H_FIRST + GdipLayeredRenderer.LIST_TOP_PAD * 2) : 26) * scale
+        area_y := is_bottom ? bar_h : 0
+        area_h := is_bottom ? (h - bar_h) : (((vis > 0) ? (vis * GdipLayeredRenderer.ROW_H_FIRST + GdipLayeredRenderer.LIST_TOP_PAD * 2) : 26) * scale)
         if (vis == 0) {
             this._DrawText(gfx, "无匹配命令（Esc 清空）", this._font_desc, 0, area_y, w, area_h, this._fmt_center, 0xFF565D75)
         } else {
@@ -1628,7 +1864,10 @@ class GdipLayeredRenderer {
                 row_idx := A_Index - 1
                 abs_idx := off + row_idx + 1
                 item := items[abs_idx]
-                row_y := area_y + GdipLayeredRenderer.LIST_TOP_PAD * scale + row_idx * GdipLayeredRenderer.ROW_H_FIRST * scale
+                if (is_bottom)
+                    row_y := area_y + area_h - GdipLayeredRenderer.LIST_TOP_PAD * scale - row_idx * GdipLayeredRenderer.ROW_H_FIRST * scale - GdipLayeredRenderer.ROW_H_REST * scale
+                else
+                    row_y := area_y + GdipLayeredRenderer.LIST_TOP_PAD * scale + row_idx * GdipLayeredRenderer.ROW_H_FIRST * scale
                 row_h := GdipLayeredRenderer.ROW_H_REST * scale
                 is_sel := (abs_idx == selected_idx)
 
@@ -1694,20 +1933,51 @@ class GdipLayeredRenderer {
             if (display_total > GdipLayeredRenderer.VISIBLE_ROWS) {
                 track_x := w - 6 * scale
                 track_w := 3 * scale
-                track_y := 4 * scale
+                track_y := is_bottom ? (area_y + 4 * scale) : (4 * scale)
                 track_h := area_h - 8 * scale
                 if (track_h > 0) {
                     this._FillRoundRect(gfx, track_x, track_y, track_w, track_h, 1.5 * scale, 0x387D7D99)
                     thumb_h := Max(14 * scale, track_h * vis / display_total)
                     if (thumb_h > track_h)
                         thumb_h := track_h
-                    thumb_y := track_y
-                    if (max_off > 0)
-                        thumb_y := track_y + (track_h - thumb_h) * (off / max_off)
+                    if (is_bottom) {
+                        ; 翻转列表：off 增大时滑块上移
+                        if (max_off > 0)
+                            thumb_y := track_y + (track_h - thumb_h) * (1.0 - off / max_off)
+                        else
+                            thumb_y := track_y + (track_h - thumb_h)
+                    } else {
+                        thumb_y := track_y
+                        if (max_off > 0)
+                            thumb_y := track_y + (track_h - thumb_h) * (off / max_off)
+                    }
                     thumb_color := this._is_hovered ? 0xD83566A6 : 0xA85F6B8A
                     this._FillRoundRect(gfx, track_x, thumb_y, track_w, thumb_h, 1.5 * scale, thumb_color)
                 }
             }
+        }
+
+        footer_text := (status_text != "") ? status_text : "滚轮滚动 · 单击/Enter 执行 · Esc 清空"
+        if (is_bottom) {
+            ; 顶部微栏：CATIA 原生工具栏底衬 + 提示文字/计数
+            bar_b := Max(1, Round(scale))
+            text_y := bar_b
+            text_h := Max(1, bar_h - bar_b * 2)
+            left_right_edge := w - 10 * scale
+            if (display_total > GdipLayeredRenderer.VISIBLE_ROWS) {
+                cur_num := Max(1, Min(Integer(selected_idx), total))
+                count_label := Format("{1}/{2}", cur_num, display_total)
+                cnt_tw := this._MeasureText(gfx, count_label, this._font_small_bold, this._fmt_near)
+                cnt_w := Ceil(cnt_tw) + 8 * scale
+                cnt_x := w - 10 * scale - cnt_w
+                this._DrawText(gfx, count_label, this._font_small_bold, cnt_x, text_y, cnt_w, text_h, this._fmt_far, 0xFF4F556D)
+                left_right_edge := cnt_x - 6 * scale
+            }
+            left_w := left_right_edge - 10 * scale
+            if (left_w < 40 * scale)
+                left_w := 40 * scale
+            this._DrawText(gfx, footer_text, this._font_small, 10 * scale, text_y, left_w, text_h, this._fmt_near, 0xFF3E445C)
+            return
         }
 
         ; 底部微栏（LIST_BOTTOM_BAR_H DIP）
@@ -1716,7 +1986,6 @@ class GdipLayeredRenderer {
         this._FillRect(gfx, 0, footer_y, w, footer_h, 0xFFC2C2DA)
         this._FillRect(gfx, 0, footer_y, w, border_w, 0xFF9F9FB9)
         this._FillRect(gfx, 0, footer_y + border_w, w, border_w, 0xCCFFFFFF)
-        footer_text := (status_text != "") ? status_text : "滚轮滚动 · 单击/Enter 执行 · Esc 清空"
         left_right_edge := w - 10 * scale
         if (display_total > GdipLayeredRenderer.VISIBLE_ROWS) {
             cur_num := Max(1, Min(Integer(selected_idx), total))
@@ -1734,7 +2003,11 @@ class GdipLayeredRenderer {
     }
 
     _DrawStatusScene(gfx, w, h, scale, status_text) {
-        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF4F4F9, 0xFFDBDBEC)
+        is_bottom := (this._dock_mode == "bottom")
+        if (is_bottom)
+            this._DrawNativeToolbarBar(gfx, 0, 0, w, h, scale, true)
+        else
+            this._DrawNativeToolbarBar(gfx, 0, 0, w, h, scale, false, false)
 
         text := String(status_text)
         dot_color := 0xFFFF7300
@@ -1747,14 +2020,22 @@ class GdipLayeredRenderer {
             text_color := 0xFF16613A
         }
 
+        ; 底部模式下右移约 6*scale，避开左侧 2px 蚀刻分隔线
+        shift_x := is_bottom ? 6 * scale : 0
         dot_r := 3.5 * scale
-        dot_cx := 14 * scale
+        dot_cx := 14 * scale + shift_x
         dot_cy := h / 2
         this._FillEllipse(gfx, dot_cx - dot_r, dot_cy - dot_r, dot_r * 2, dot_r * 2, dot_color)
-        this._DrawText(gfx, text, this._font_status, 26 * scale, 0, w - 36 * scale, h, this._fmt_near, text_color)
+        this._DrawText(gfx, text, this._font_status, 26 * scale + shift_x, 0, w - 36 * scale - shift_x, h, this._fmt_near, text_color)
     }
 
     ; ---- 辅助 ----
+
+    _ResolveSelectedItem(items, selected_idx) {
+        if ((items is Array) && items.Length >= 1 && selected_idx >= 1 && selected_idx <= items.Length)
+            return items[selected_idx]
+        return ""
+    }
 
     _ResolveWbDisplay(wb_display, active_wb) {
         d := Trim(String(wb_display))

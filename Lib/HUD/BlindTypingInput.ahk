@@ -108,6 +108,7 @@ class BlindTypingInput {
     running := false
     status_text := ""
     _anchor_rect := ""
+    _dock_mode := "cursor"
     _focus_guard := ""
     _explicit_hk_set := ""
     _bound_hotkeys := []
@@ -184,6 +185,22 @@ class BlindTypingInput {
         this.running := false
         this.status_text := ""
         this._anchor_rect := ""
+        this._dock_mode := "cursor"
+        if IsObject(this.renderer) && this.renderer.HasMethod("GetMeta") {
+            try {
+                meta := this.renderer.GetMeta()
+                if IsObject(meta) {
+                    dm := ""
+                    if (meta is Map) {
+                        if meta.Has("dock_mode")
+                            dm := meta["dock_mode"]
+                    } else if meta.HasProp("dock_mode") {
+                        dm := meta.dock_mode
+                    }
+                    this._dock_mode := (StrLower(Trim(String(dm))) == "bottom") ? "bottom" : "cursor"
+                }
+            }
+        }
         this._explicit_hk_set := Map()
         this._bound_hotkeys := []
         this._wb_cache := Map()
@@ -312,11 +329,10 @@ class BlindTypingInput {
                         scale: anchor_rect.HasProp("scale") ? anchor_rect.scale : wa.scale,
                         work_area: wa
                     }
+                    if anchor_rect.HasProp("logical_w")
+                        rect.logical_w := anchor_rect.logical_w
                 } else {
-                    pt := this._GetCursorScreenPos()
-                    wa := DpiMonitorHelper.GetWorkAreaAtPoint(pt.x, pt.y)
-                    rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, logical_w, 34, 16, 20, wa)
-                    rect.work_area := wa
+                    rect := this._ComputeAnchor(this.target_hwnd ? this.target_hwnd : WinExist("A"), this._IsBottomDock() ? GdipLayeredRenderer.BOTTOM_INPUT_HEIGHT : 34)
                 }
                 if (this.renderer.HasMethod("RenderStatusOnly")) {
                     this.renderer.RenderStatusOnly(text, rect)
@@ -327,8 +343,13 @@ class BlindTypingInput {
                             logical_h := this.renderer.ComputeLogicalHeight(0, true)
                     }
                     status_wa := rect.work_area
-                    r2 := DpiMonitorHelper.ComputeHudRect(rect.x, rect.y, logical_w, logical_h, 0, 0, status_wa)
-                    r2.work_area := status_wa
+                    r2 := ""
+                    if (this._IsBottomDock()) {
+                        r2 := rect
+                    } else {
+                        r2 := DpiMonitorHelper.ComputeHudRect(rect.x, rect.y, logical_w, logical_h, 0, 0, status_wa)
+                        r2.work_area := status_wa
+                    }
                     this.renderer.Render({
                         query: "",
                         active_wb: this.active_wb,
@@ -399,13 +420,13 @@ class BlindTypingInput {
             this._TryHotkey("*Backspace", ObjBindMethod(this, "_Backspace"), this._cond_buf)
             this._TryHotkey("*Esc", ObjBindMethod(this, "Clear", "ESC"), this._cond_buf)
             this._TryHotkey("*Tab", ObjBindMethod(this, "_MoveSelection", 1), this._cond_buf)
-            this._TryHotkey("*Down", ObjBindMethod(this, "_MoveSelection", 1), this._cond_buf)
-            this._TryHotkey("*Up", ObjBindMethod(this, "_MoveSelection", -1), this._cond_buf)
+            this._TryHotkey("*Down", ObjBindMethod(this, "_MoveSelectionVertical", 1), this._cond_buf)
+            this._TryHotkey("*Up", ObjBindMethod(this, "_MoveSelectionVertical", -1), this._cond_buf)
             this._TryHotkey("~*RButton", ObjBindMethod(this, "Clear", "MOUSE_CLICK"), this._cond_buf)
 
             HotIf(this._cond_list_mouse)
-            this._TryHotkey("*WheelUp", ObjBindMethod(this, "_ScrollList", -1), this._cond_list_mouse)
-            this._TryHotkey("*WheelDown", ObjBindMethod(this, "_ScrollList", 1), this._cond_list_mouse)
+            this._TryHotkey("*WheelUp", ObjBindMethod(this, "_ScrollListVertical", -1), this._cond_list_mouse)
+            this._TryHotkey("*WheelDown", ObjBindMethod(this, "_ScrollListVertical", 1), this._cond_list_mouse)
             this._TryHotkey("*LButton", ObjBindMethod(this, "_ClickList"), this._cond_list_mouse)
 
             HotIf(this._cond_outside_lbtn)
@@ -595,10 +616,7 @@ class BlindTypingInput {
                 target := res.fg_hwnd
                 this.target_hwnd := target
                 this._ResolveWbForFirstChar(target)
-                pt := this._GetCursorScreenPos()
-                wa := DpiMonitorHelper.GetWorkAreaAtPoint(pt.x, pt.y)
-                rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, this._GetLogicalWidth(), 36, 16, 20, wa)
-                rect.work_area := wa
+                rect := this._ComputeAnchor(target, 36)
                 this._anchor_rect := rect
             }
             this.buffer .= ch
@@ -625,6 +643,16 @@ class BlindTypingInput {
         } catch as e {
             this._LogError("backspace", e)
         }
+    }
+
+    _MoveSelectionVertical(screen_dir, *) {
+        delta := this._IsBottomDock() ? -screen_dir : screen_dir
+        this._MoveSelection(delta)
+    }
+
+    _ScrollListVertical(screen_dir, *) {
+        delta := this._IsBottomDock() ? -screen_dir : screen_dir
+        this._ScrollList(delta)
     }
 
     _MoveSelection(delta, *) {
@@ -789,7 +817,26 @@ class BlindTypingInput {
     }
 
     _GetLogicalWidth() {
+        if (this._IsBottomDock())
+            return DpiMonitorHelper.BOTTOM_LOGICAL_WIDTH
         return GdipLayeredRenderer.LOGICAL_WIDTH
+    }
+
+    _IsBottomDock() {
+        return this._dock_mode == "bottom"
+    }
+
+    _ComputeAnchor(target_hwnd := 0, logical_h := 36) {
+        if (this._IsBottomDock()) {
+            bw := DpiMonitorHelper.BOTTOM_LOGICAL_WIDTH
+            bh := GdipLayeredRenderer.BOTTOM_INPUT_HEIGHT
+            return DpiMonitorHelper.ComputeCatiaBottomAnchor(target_hwnd, bw, bh)
+        }
+        pt := this._GetCursorScreenPos()
+        wa := DpiMonitorHelper.GetWorkAreaAtPoint(pt.x, pt.y)
+        rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, this._GetLogicalWidth(), logical_h, 16, 20, wa)
+        rect.work_area := wa
+        return rect
     }
 
     _GetCursorScreenPos() {
@@ -839,12 +886,8 @@ class BlindTypingInput {
                 }
             }
             rect := this._anchor_rect
-            if !IsObject(rect) {
-                pt := this._GetCursorScreenPos()
-                wa := DpiMonitorHelper.GetWorkAreaAtPoint(pt.x, pt.y)
-                rect := DpiMonitorHelper.ComputeHudRect(pt.x, pt.y, this._GetLogicalWidth(), logical_h, 16, 20, wa)
-                rect.work_area := wa
-            }
+            if !IsObject(rect)
+                rect := this._ComputeAnchor(this.target_hwnd, logical_h)
             work_area := (IsObject(rect) && rect.HasProp("work_area")) ? rect.work_area : ""
 
             if IsObject(this.renderer) && this.renderer.HasMethod("Render") {
@@ -882,6 +925,21 @@ class BlindTypingInput {
     }
 
     ApplyAppearance(cfg) {
+        if IsObject(cfg) {
+            dm := ""
+            has_dm := false
+            if (cfg is Map) {
+                if cfg.Has("dock_mode") {
+                    dm := cfg["dock_mode"]
+                    has_dm := true
+                }
+            } else if cfg.HasProp("dock_mode") {
+                dm := cfg.dock_mode
+                has_dm := true
+            }
+            if (has_dm)
+                this._dock_mode := (StrLower(Trim(String(dm))) == "bottom") ? "bottom" : "cursor"
+        }
         if IsObject(this.renderer) && this.renderer.HasMethod("ApplyAppearance")
             return this.renderer.ApplyAppearance(cfg)
         return false
@@ -981,13 +1039,11 @@ class HudRuntime {
         }
 
         if IsObject(this._controller) {
-            if IsObject(this._renderer) {
-                try {
-                    if this._renderer.HasMethod("ApplyAppearance")
-                        this._renderer.ApplyAppearance(AppSettings.GetHudConfig())
-                } catch as e {
-                    this._LogError("apply_appearance", e)
-                }
+            try {
+                if this._controller.HasMethod("ApplyAppearance")
+                    this._controller.ApplyAppearance(AppSettings.GetHudConfig())
+            } catch as e {
+                this._LogError("apply_appearance", e)
             }
             try {
                 this._controller.UpdateExplicitHotkeys(this._explicit_hotkeys)

@@ -605,18 +605,21 @@ class SettingsModel {
             if (IsObject(hudSettings)) {
                 hs_enabled := 1
                 hs_font_size := 12
-                hs_input_alpha := 128
-                hs_list_alpha := 13
+                hs_input_t := 127
+                hs_list_t := 242
+                hs_hover_t := 0
                 hs_text_hint := 5
                 if (hudSettings is Map) {
                     if hudSettings.Has("enabled")
                         hs_enabled := hudSettings["enabled"]
                     if hudSettings.Has("font_size")
                         hs_font_size := hudSettings["font_size"]
-                    if hudSettings.Has("input_alpha")
-                        hs_input_alpha := hudSettings["input_alpha"]
-                    if hudSettings.Has("list_alpha")
-                        hs_list_alpha := hudSettings["list_alpha"]
+                    if hudSettings.Has("input_transparency")
+                        hs_input_t := hudSettings["input_transparency"]
+                    if hudSettings.Has("list_transparency")
+                        hs_list_t := hudSettings["list_transparency"]
+                    if hudSettings.Has("hover_transparency")
+                        hs_hover_t := hudSettings["hover_transparency"]
                     if hudSettings.Has("text_hint")
                         hs_text_hint := hudSettings["text_hint"]
                 } else {
@@ -624,25 +627,33 @@ class SettingsModel {
                         hs_enabled := hudSettings.enabled
                     if hudSettings.HasOwnProp("font_size")
                         hs_font_size := hudSettings.font_size
-                    if hudSettings.HasOwnProp("input_alpha")
-                        hs_input_alpha := hudSettings.input_alpha
-                    if hudSettings.HasOwnProp("list_alpha")
-                        hs_list_alpha := hudSettings.list_alpha
+                    if hudSettings.HasOwnProp("input_transparency")
+                        hs_input_t := hudSettings.input_transparency
+                    if hudSettings.HasOwnProp("list_transparency")
+                        hs_list_t := hudSettings.list_transparency
+                    if hudSettings.HasOwnProp("hover_transparency")
+                        hs_hover_t := hudSettings.hover_transparency
                     if hudSettings.HasOwnProp("text_hint")
                         hs_text_hint := hudSettings.text_hint
                 }
-                hud_norm := AppSettings.NormalizeHudConfig(hs_enabled, hs_font_size, hs_input_alpha, hs_list_alpha, hs_text_hint)
+                hud_norm := AppSettings.NormalizeHudConfig(hs_enabled, hs_font_size, hs_input_t, hs_list_t, hs_hover_t, hs_text_hint)
                 if (!AppSettings.config_obj.Has("HUD") || Type(AppSettings.config_obj["HUD"]) != "Map")
                     AppSettings.config_obj["HUD"] := Map()
                 AppSettings.config_obj["HUD"]["Enabled"] := String(hud_norm.enabled)
                 AppSettings.config_obj["HUD"]["FontSize"] := String(hud_norm.font_size)
-                AppSettings.config_obj["HUD"]["InputAlpha"] := String(hud_norm.input_alpha)
-                AppSettings.config_obj["HUD"]["ListAlpha"] := String(hud_norm.list_alpha)
+                AppSettings.config_obj["HUD"]["InputTransparency"] := String(hud_norm.input_transparency)
+                AppSettings.config_obj["HUD"]["ListTransparency"] := String(hud_norm.list_transparency)
+                AppSettings.config_obj["HUD"]["HoverTransparency"] := String(hud_norm.hover_transparency)
                 AppSettings.config_obj["HUD"]["TextHint"] := String(hud_norm.text_hint)
+                if AppSettings.config_obj["HUD"].Has("InputAlpha")
+                    AppSettings.config_obj["HUD"].Delete("InputAlpha")
+                if AppSettings.config_obj["HUD"].Has("ListAlpha")
+                    AppSettings.config_obj["HUD"].Delete("ListAlpha")
                 AppSettings.HUD_Enabled := hud_norm.enabled
                 AppSettings.HUD_FontSize := hud_norm.font_size
-                AppSettings.HUD_InputAlpha := hud_norm.input_alpha
-                AppSettings.HUD_ListAlpha := hud_norm.list_alpha
+                AppSettings.HUD_InputTransparency := hud_norm.input_transparency
+                AppSettings.HUD_ListTransparency := hud_norm.list_transparency
+                AppSettings.HUD_HoverTransparency := hud_norm.hover_transparency
                 AppSettings.HUD_TextHint := hud_norm.text_hint
             }
 
@@ -971,16 +982,40 @@ class SettingsView extends Gui {
         c6_editFont := this.Edit_HudFontSize := this.Add("Edit", "x300 y160 w60 h23 Number", "")
         c6_updown := this.Add("UpDown", "Range10-18")
         c6_lblPt := this.Add("Text", "x366 y164 w30 c666666", "pt")
-        c6_lblInput := this.Add("Text", "x225 y198 w80", "输入框透明:")
-        c6_sldInput := this.Slider_HudInputAlpha := this.Add("Slider", "x305 y194 w155 h26 Range20-245 ToolTip")
-        c6_txtInput := this.Txt_HudInputAlphaVal := this.Add("Text", "x465 y198 w48 c666666", Round(AppSettings.HUD_InputAlpha / 255 * 100) . "%")
-        c6_lblList := this.Add("Text", "x225 y232 w80", "列表透明度:")
-        c6_sldList := this.Slider_HudListAlpha := this.Add("Slider", "x305 y228 w155 h26 Range5-245 ToolTip")
-        c6_txtList := this.Txt_HudListAlphaVal := this.Add("Text", "x465 y232 w48 c666666", Round(AppSettings.HUD_ListAlpha / 255 * 100) . "%")
-        c6_lblHint := this.Add("Text", "x225 y268 w70", "渲染模式:")
-        c6_ddlHint := this.Ddl_HudTextHint := this.Add("DropDownList", "x300 y264 w195 Choose1", ["清晰抗锯齿 (ClearType)", "无抗锯齿 (NoAA)"])
-        c6_inactive := this.Txt_HudInactiveTip := this.Add("Text", "x225 y304 w290 h36 c888888", AppSettings.CATIA_Engine_Mode == "com_bifrost" ? "当前配置保存后立即生效。" : "当前通信接口非 Bifrost，HUD 开关暂不生效；切换到 Bifrost 后自动启用。")
-        this.int_panes[6].Push(c6_chk, c6_desc, c6_div, c6_lblFont, c6_editFont, c6_updown, c6_lblPt, c6_lblInput, c6_sldInput, c6_txtInput, c6_lblList, c6_sldList, c6_txtList, c6_lblHint, c6_ddlHint, c6_inactive)
+        c6_lblHint := this.Add("Text", "x225 y196 w70", "渲染模式:")
+        c6_ddlHint := this.Ddl_HudTextHint := this.Add("DropDownList", "x300 y192 w195 Choose1", ["抗锯齿", "无抗锯齿"])
+        c6_div2 := this.Add("Text", "x225 y228 w290 h1 0x10")
+        ; 透明度区块：单字独立 Text 控件像素级分散对齐（首字 x225，末字 x279，冒号 x295）
+        c6_in1 := this.Add("Text", "x225 y244 w14", "输")
+        c6_in2 := this.Add("Text", "x252 y244 w14", "入")
+        c6_in3 := this.Add("Text", "x279 y244 w14", "框")
+        c6_inCol := this.Add("Text", "x295 y244 w8", ":")
+        c6_sldInput := this.Slider_HudInputTransparency := this.Add("Slider", "x305 y240 w170 h26 Range0-255 AltSubmit ToolTip")
+        c6_txtInput := this.Txt_HudInputTransparencyVal := this.Add("Edit", "x480 y244 w35 h18 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_InputTransparency))
+        c6_txtInput.ToolTip := "点击直接输入 0~255 精确透明度值"
+        c6_li1 := this.Add("Text", "x225 y276 w14", "列")
+        c6_li2 := this.Add("Text", "x279 y276 w14", "表")
+        c6_liCol := this.Add("Text", "x295 y276 w8", ":")
+        c6_sldList := this.Slider_HudListTransparency := this.Add("Slider", "x305 y272 w170 h26 Range0-255 AltSubmit ToolTip")
+        c6_txtList := this.Txt_HudListTransparencyVal := this.Add("Edit", "x480 y276 w35 h18 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_ListTransparency))
+        c6_txtList.ToolTip := "点击直接输入 0~255 精确透明度值"
+        c6_hv1 := this.Add("Text", "x225 y308 w14", "鼠")
+        c6_hv2 := this.Add("Text", "x243 y308 w14", "标")
+        c6_hv3 := this.Add("Text", "x261 y308 w14", "悬")
+        c6_hv4 := this.Add("Text", "x279 y308 w14", "浮")
+        c6_hvCol := this.Add("Text", "x295 y308 w8", ":")
+        c6_sldHover := this.Slider_HudHoverTransparency := this.Add("Slider", "x305 y304 w170 h26 Range0-255 AltSubmit ToolTip")
+        c6_txtHover := this.Txt_HudHoverTransparencyVal := this.Add("Edit", "x480 y308 w35 h18 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_HoverTransparency))
+        c6_txtHover.ToolTip := "点击直接输入 0~255 精确透明度值（不可高于输入框与列表的最小值）"
+        c6_inactive := this.Txt_HudInactiveTip := this.Add("Text", "x225 y342 w290 h34 c888888", AppSettings.CATIA_Engine_Mode == "com_bifrost" ? "" : "当前通信接口非 Bifrost，HUD 开关暂不生效；切换到 Bifrost 后自动启用。")
+        this.int_panes[6].Push(
+            c6_chk, c6_desc, c6_div, c6_lblFont, c6_editFont, c6_updown, c6_lblPt,
+            c6_lblHint, c6_ddlHint, c6_div2,
+            c6_in1, c6_in2, c6_in3, c6_inCol, c6_sldInput, c6_txtInput,
+            c6_li1, c6_li2, c6_liCol, c6_sldList, c6_txtList,
+            c6_hv1, c6_hv2, c6_hv3, c6_hv4, c6_hvCol, c6_sldHover, c6_txtHover,
+            c6_inactive
+        )
 
         this.SwitchIntegrationPane(1)
         this.btn_saveIntegration := this.Add("Button", "x385 y385 w145 h30 Default", "保存集成设置")
@@ -1155,6 +1190,11 @@ class SettingsController {
     __New(model, view) {
         this.model := model
         this.view := view
+        this._hud_ui_loading := false
+        this._hud_transparency_syncing := false
+        this._hud_preview_hover := false
+        this._hover_slider_cb := 0
+        this._hover_slider_hwnd := 0
         this.BindEvents()
 
         this.tv_map := Map()
@@ -1190,6 +1230,24 @@ class SettingsController {
     }
 
     OnKeyDown(wParam, lParam, msg, hwnd) {
+        if (wParam == 0x0D && this.is_valid()) {
+            if (hwnd == this.view.Edit_HudFontSize.Hwnd) {
+                this.OnHudAppearanceChange()
+                return 0
+            }
+            if (hwnd == this.view.Txt_HudInputTransparencyVal.Hwnd) {
+                this.OnHudTransparencyEditCommit("input")
+                return 0
+            }
+            if (hwnd == this.view.Txt_HudListTransparencyVal.Hwnd) {
+                this.OnHudTransparencyEditCommit("list")
+                return 0
+            }
+            if (hwnd == this.view.Txt_HudHoverTransparencyVal.Hwnd) {
+                this.OnHudTransparencyEditCommit("hover")
+                return 0
+            }
+        }
         if (wParam == 0x2E && this.HasProp("view") && this.view && this.view.tv_alias && hwnd == this.view.tv_alias.Hwnd) {
             selected_item := this.view.tv_alias.GetSelection()
             if (selected_item && this.tv_map.Has(selected_item) && this.tv_map[selected_item].type == "Item") {
@@ -1245,6 +1303,7 @@ class SettingsController {
         this.view.Edit_EverythingHotkey.OnEvent("Focus", ObjBindMethod(this, "OnEverythingHotkeyFocus"))
         this.view.Edit_EverythingHotkey.OnEvent("LoseFocus", ObjBindMethod(this, "OnEverythingHotkeyLoseFocus"))
 
+        this.view.tabs.OnEvent("Change", ObjBindMethod(this, "OnTabChange"))
         this.view.lb_integration.OnEvent("Change", ObjBindMethod(this, "OnIntegrationSelect"))
         this.view.Chk_AutoIME.OnEvent("Click", ObjBindMethod(this, "OnToggleAutoIME"))
         this.view.Btn_ManageIME.OnEvent("Click", ObjBindMethod(this, "OnOpenImeRulesModal"))
@@ -1253,8 +1312,19 @@ class SettingsController {
         this.view.Rad_CatiaBifrost.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
         this.view.Btn_ConfigBifrost.OnEvent("Click", ObjBindMethod(this, "OnOpenBifrostConfigModal"))
         this.view.Btn_TestCatiaCom.OnEvent("Click", ObjBindMethod(this, "OnTestCatiaCom"))
-        this.view.Slider_HudInputAlpha.OnEvent("Change", ObjBindMethod(this, "OnHudAlphaChange"))
-        this.view.Slider_HudListAlpha.OnEvent("Change", ObjBindMethod(this, "OnHudAlphaChange"))
+        this.view.Chk_HudEnabled.OnEvent("Click", ObjBindMethod(this, "OnHudEnabledClick"))
+        this.view.Edit_HudFontSize.OnEvent("Change", ObjBindMethod(this, "OnHudAppearanceChange"))
+        this.view.Ddl_HudTextHint.OnEvent("Change", ObjBindMethod(this, "OnHudAppearanceChange"))
+        this.view.Slider_HudInputTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "input"))
+        this.view.Slider_HudListTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "list"))
+        this.view.Slider_HudHoverTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "hover"))
+        this.view.Txt_HudInputTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "input"))
+        this.view.Txt_HudListTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "list"))
+        this.view.Txt_HudHoverTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "hover"))
+        this.view.Txt_HudInputTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "input"))
+        this.view.Txt_HudListTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "list"))
+        this.view.Txt_HudHoverTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "hover"))
+        this._InstallHoverSliderClamp()
 
         this.view.Btn_OpenCmdLib.OnEvent("Click", ObjBindMethod(this, "OnOpenCmdLibraryModal"))
 
@@ -1309,13 +1379,21 @@ class SettingsController {
         this.view.Rad_CatiaStdCOM.Value := (mode == "com_standard") ? 1 : 0
         this.view.Rad_CatiaBifrost.Value := (mode == "com_bifrost") ? 1 : 0
         this.view.Chk_CatiaComWb.Value := AppSettings.CATIA_COM_Workbench ? 1 : 0
-        this.view.Chk_HudEnabled.Value := AppSettings.HUD_Enabled ? 1 : 0
-        this.view.Edit_HudFontSize.Value := String(AppSettings.HUD_FontSize)
-        this.view.Slider_HudInputAlpha.Value := AppSettings.HUD_InputAlpha
-        this.view.Slider_HudListAlpha.Value := AppSettings.HUD_ListAlpha
-        this.view.Txt_HudInputAlphaVal.Text := Round(this.view.Slider_HudInputAlpha.Value / 255 * 100) . "%"
-        this.view.Txt_HudListAlphaVal.Text := Round(this.view.Slider_HudListAlpha.Value / 255 * 100) . "%"
-        this.view.Ddl_HudTextHint.Choose(AppSettings.HUD_TextHint == 2 ? 2 : 1)
+        this._hud_ui_loading := true
+        try {
+            this.view.Chk_HudEnabled.Value := AppSettings.HUD_Enabled ? 1 : 0
+            this.view.Edit_HudFontSize.Value := String(AppSettings.HUD_FontSize)
+            this.view.Slider_HudInputTransparency.Value := AppSettings.HUD_InputTransparency
+            this.view.Slider_HudListTransparency.Value := AppSettings.HUD_ListTransparency
+            this.view.Slider_HudHoverTransparency.Value := AppSettings.HUD_HoverTransparency
+            this.view.Txt_HudInputTransparencyVal.Value := String(AppSettings.HUD_InputTransparency)
+            this.view.Txt_HudListTransparencyVal.Value := String(AppSettings.HUD_ListTransparency)
+            this.view.Txt_HudHoverTransparencyVal.Value := String(AppSettings.HUD_HoverTransparency)
+            this.view.Ddl_HudTextHint.Choose(AppSettings.HUD_TextHint == 2 ? 2 : 1)
+            this._hud_preview_hover := false
+        } finally {
+            this._hud_ui_loading := false
+        }
         this.OnToggleCatiaEngine()
 
         this.OnToggleAutoIME()
@@ -1373,6 +1451,8 @@ class SettingsController {
     }
 
     _release_all() {
+        this._HideHudPreview()
+        this._RemoveHoverSliderClamp()
         ; --- 1. 注销全局消息钩子 ---
         if this.HasProp("OnLButtonDownBound") && this.OnLButtonDownBound {
             OnMessage(0x0201, this.OnLButtonDownBound, 0)
@@ -2609,15 +2689,348 @@ class SettingsController {
         }
     }
 
-    OnHudAlphaChange(*) {
-        this.view.Txt_HudInputAlphaVal.Text := Round(this.view.Slider_HudInputAlpha.Value / 255 * 100) . "%"
-        this.view.Txt_HudListAlphaVal.Text := Round(this.view.Slider_HudListAlpha.Value / 255 * 100) . "%"
+    _IsHudPaneActive() {
+        return this.is_valid() && this.view.tabs.Value == 2 && this.view.lb_integration.Value == 6
+    }
+
+    _HideHudPreview() {
+        if IsSet(HudRuntime)
+            try HudRuntime.HidePreview()
+        this._hud_preview_hover := false
+    }
+
+    _ComputeHudPreviewAnchor() {
+        prev := DetectHiddenWindows(false)
+        target_rect := ""
+        try {
+            for hwnd in WinGetList("ahk_exe CNEXT.exe") {
+                try {
+                    if !DllCall("IsWindowVisible", "Ptr", hwnd)
+                        continue
+                    if (WinGetMinMax(hwnd) == -1)
+                        continue
+                    title := WinGetTitle(hwnd)
+                    if !InStr(title, "CATIA")
+                        continue
+                    wx := 0, wy := 0, ww := 0, wh := 0
+                    WinGetPos(&wx, &wy, &ww, &wh, hwnd)
+                    if (ww > 0 && wh > 0) {
+                        target_rect := { x: wx, y: wy, w: ww, h: wh }
+                        break
+                    }
+                } catch {
+                    continue
+                }
+            }
+        } finally {
+            DetectHiddenWindows(prev)
+        }
+
+        if !IsObject(target_rect) {
+            sx := 0, sy := 0, sw := 0, sh := 0
+            if (this.is_valid())
+                WinGetPos(&sx, &sy, &sw, &sh, this.view.Hwnd)
+            fb_cx := (sw > 0) ? Round(sx + sw / 2) : Round(A_ScreenWidth / 2)
+            fb_cy := (sh > 0) ? Round(sy + sh / 2) : Round(A_ScreenHeight / 2)
+            fb_wa := DpiMonitorHelper.GetWorkAreaAtPoint(fb_cx, fb_cy)
+            target_rect := { x: fb_wa.left, y: fb_wa.top, w: fb_wa.right - fb_wa.left, h: fb_wa.bottom - fb_wa.top }
+        }
+
+        cx := Round(target_rect.x + target_rect.w / 2)
+        cy := Round(target_rect.y + target_rect.h / 2)
+        wa := DpiMonitorHelper.GetWorkAreaAtPoint(cx, cy)
+        scale := (IsObject(wa) && wa.scale > 0) ? wa.scale : 1.0
+        logical_w := GdipLayeredRenderer.LOGICAL_WIDTH
+        logical_h := 36 + GdipLayeredRenderer.INPUT_GAP + (8 * GdipLayeredRenderer.ROW_H_FIRST + GdipLayeredRenderer.LIST_TOP_PAD * 2 + GdipLayeredRenderer.LIST_BOTTOM_BAR_H)
+        total_w := Round(logical_w * scale)
+        total_h := Round(logical_h * scale)
+        ax := Max(wa.left, Min(Round(cx - total_w / 2), Max(wa.left, wa.right - total_w)))
+        ay := Max(wa.top, Min(Round(cy - total_h / 2), Max(wa.top, wa.bottom - total_h)))
+        return { x: ax, y: ay, scale: scale, work_area: wa }
+    }
+
+    _BuildHudPreviewState() {
+        items := [{ alias: "L", desc: "直线", cmd_id: "CATLineHdr", is_ascii: true }, { alias: "P", desc: "点", cmd_id: "CATPointHdr", is_ascii: true }, { alias: "SK", desc: "草图", cmd_id: "CATSketcherHdr", is_ascii: true }, { alias: "PAD", desc: "凸台", cmd_id: "CATPrtPadHdr", is_ascii: true }, { alias: "PK", desc: "凹槽", cmd_id: "CATPrtPocketHdr", is_ascii: true }, { alias: "F", desc: "沿指定轴移动", cmd_id: "CATAifDirectManipulationHdr", is_ascii: true }, { alias: "GZ", desc: "等轴测视图", cmd_id: "CATAfrIsoViewHdr", is_ascii: true }, { alias: "M", desc: "测量间距", cmd_id: "CATMeasureBetweenHdr", is_ascii: false }
+        ]
+        return {
+            query: "p",
+            items: items,
+            selected_idx: 1,
+            scroll_offset: 0,
+            total_count: 8,
+            active_wb: "CATPrtWkb",
+            active_wb_display: "PartDesign",
+            status_text: "预览模式 · 保存后正式生效",
+            click_through: true
+        }
+    }
+
+    _UpdateHudPreview() {
+        if (!this._IsHudPaneActive() || !this.view.Chk_HudEnabled.Value || !IsSet(HudRuntime))
+            return
+        norm := AppSettings.NormalizeHudConfig(
+            1,
+            this.view.Edit_HudFontSize.Value,
+            this.view.Slider_HudInputTransparency.Value,
+            this.view.Slider_HudListTransparency.Value,
+            this.view.Slider_HudHoverTransparency.Value,
+            this.view.Ddl_HudTextHint.Value == 2 ? 2 : 5
+        )
+        cfg := {
+            font_size: norm.font_size,
+            input_alpha: 255 - norm.input_transparency,
+            list_alpha: 255 - norm.list_transparency,
+            hover_alpha: 255 - norm.hover_transparency,
+            text_hint: norm.text_hint
+        }
+        anchor := this._ComputeHudPreviewAnchor()
+        state := this._BuildHudPreviewState()
+        HudRuntime.ShowPreview(cfg, state, anchor, this._hud_preview_hover)
+    }
+
+    _InstallHoverSliderClamp() {
+        if (!this.HasProp("view") || !this.view || !this.view.HasProp("Slider_HudHoverTransparency"))
+            return
+        hwnd := this.view.Slider_HudHoverTransparency.Hwnd
+        if (!hwnd || this._hover_slider_cb)
+            return
+        cb := CallbackCreate(ObjBindMethod(this, "_HoverSliderSubclassProc"), "", 6)
+        if (!cb)
+            return
+        if DllCall("comctl32\SetWindowSubclass", "Ptr", hwnd, "Ptr", cb, "UPtr", 1, "UPtr", 0, "Int") {
+            this._hover_slider_cb := cb
+            this._hover_slider_hwnd := hwnd
+        } else {
+            CallbackFree(cb)
+        }
+    }
+
+    _RemoveHoverSliderClamp() {
+        hwnd := this.HasProp("_hover_slider_hwnd") ? this._hover_slider_hwnd : 0
+        cb := this.HasProp("_hover_slider_cb") ? this._hover_slider_cb : 0
+        if (hwnd && cb)
+            try DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", cb, "UPtr", 1, "Int")
+        if (cb)
+            try CallbackFree(cb)
+        this._hover_slider_hwnd := 0
+        this._hover_slider_cb := 0
+    }
+
+    _GetHoverSliderMax() {
+        if (!this.HasProp("view") || !this.view)
+            return 255
+        it := Integer(this.view.Slider_HudInputTransparency.Value)
+        lt := Integer(this.view.Slider_HudListTransparency.Value)
+        return Max(0, Min(255, Min(it, lt)))
+    }
+
+    _GetSliderMaxPixelX(hwnd, max_val) {
+        ; 直接复用达到 min(input, list) 的那根滑块的真实拇指中心像素，避免 DPI/主题舍入差 1px
+        it := Integer(this.view.Slider_HudInputTransparency.Value)
+        lt := Integer(this.view.Slider_HudListTransparency.Value)
+        ref_hwnd := (it <= lt) ? this.view.Slider_HudInputTransparency.Hwnd : this.view.Slider_HudListTransparency.Hwnd
+        th := Buffer(16, 0)
+        if (ref_hwnd) {
+            SendMessage(0x0419, 0, th.Ptr, ref_hwnd) ; TBM_GETTHUMBRECT
+            if (NumGet(th, 8, "Int") > NumGet(th, 0, "Int"))
+                return Ceil((NumGet(th, 0, "Int") + NumGet(th, 8, "Int")) / 2.0)
+        }
+        ch := Buffer(16, 0)
+        SendMessage(0x041A, 0, ch.Ptr, hwnd) ; TBM_GETCHANNELRECT
+        SendMessage(0x0419, 0, th.Ptr, hwnd)
+        ch_left := NumGet(ch, 0, "Int")
+        ch_right := NumGet(ch, 8, "Int")
+        thumb_w := Max(0, NumGet(th, 8, "Int") - NumGet(th, 0, "Int"))
+        usable := Max(0, (ch_right - ch_left) - thumb_w)
+        return Ceil(ch_left + thumb_w / 2.0 + usable * max_val / 255.0)
+    }
+
+    _HoverSliderSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, dwRefData) {
+        if (msg == 0x0082) { ; WM_NCDESTROY：仅摘除子类化，回调由 _release_all 释放
+            try DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", this._hover_slider_cb, "UPtr", uIdSubclass, "Int")
+            this._hover_slider_hwnd := 0
+            return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
+        }
+        if (msg == 0x0201 || (msg == 0x0200 && (wParam & 1))) { ; WM_LBUTTONDOWN 或左键拖拽 WM_MOUSEMOVE
+            max_val := this._GetHoverSliderMax()
+            if (max_val < 255) {
+                x := (lParam << 48) >> 48
+                y := lParam >> 16
+                max_x := this._GetSliderMaxPixelX(hwnd, max_val)
+                if (x > max_x)
+                    lParam := ((y & 0xFFFF) << 16) | (max_x & 0xFFFF)
+            }
+            res := DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
+            if (SendMessage(0x0400, 0, 0, hwnd) > max_val) { ; TBM_GETPOS 兜底截断
+                SendMessage(0x0405, 1, max_val, hwnd) ; TBM_SETPOS
+                this.OnHudTransparencyChange("hover")
+            }
+            return res
+        }
+        if (msg == 0x0100) { ; WM_KEYDOWN：右/下/PageUp/PageDown/End 超限时直接阻断
+            max_val := this._GetHoverSliderMax()
+            if (wParam == 0x27 || wParam == 0x28 || wParam == 0x22 || wParam == 0x23) {
+                if (SendMessage(0x0400, 0, 0, hwnd) >= max_val)
+                    return 0
+            }
+            res := DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
+            if (SendMessage(0x0400, 0, 0, hwnd) > max_val)
+                SendMessage(0x0405, 1, max_val, hwnd)
+            return res
+        }
+        if (msg == 0x020A) { ; WM_MOUSEWHEEL：滚轮改变后立刻截断
+            max_val := this._GetHoverSliderMax()
+            res := DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
+            if (SendMessage(0x0400, 0, 0, hwnd) > max_val)
+                SendMessage(0x0405, 1, max_val, hwnd)
+            return res
+        }
+        return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
+    }
+
+    _GetTransparencyControls(source) {
+        if (source == "input")
+            return { sld: this.view.Slider_HudInputTransparency, edt: this.view.Txt_HudInputTransparencyVal }
+        if (source == "list")
+            return { sld: this.view.Slider_HudListTransparency, edt: this.view.Txt_HudListTransparencyVal }
+        return { sld: this.view.Slider_HudHoverTransparency, edt: this.view.Txt_HudHoverTransparencyVal }
+    }
+
+    OnHudTransparencyChange(source, *) {
+        if (this._hud_transparency_syncing)
+            return
+        it := Integer(this.view.Slider_HudInputTransparency.Value)
+        lt := Integer(this.view.Slider_HudListTransparency.Value)
+        ht := Integer(this.view.Slider_HudHoverTransparency.Value)
+        max_hover := Min(it, lt)
+        this._hud_transparency_syncing := true
+        try {
+            if (ht > max_hover) {
+                ht := max_hover
+                this.view.Slider_HudHoverTransparency.Value := ht
+            }
+            this.view.Txt_HudInputTransparencyVal.Value := String(it)
+            this.view.Txt_HudListTransparencyVal.Value := String(lt)
+            this.view.Txt_HudHoverTransparencyVal.Value := String(ht)
+        } finally {
+            this._hud_transparency_syncing := false
+        }
+        if (!this._hud_ui_loading && this._IsHudPaneActive()) {
+            if (source == "hover")
+                this._hud_preview_hover := true
+            else if (source == "input" || source == "list")
+                this._hud_preview_hover := false
+            this._UpdateHudPreview()
+        }
+    }
+
+    OnHudTransparencyEditChange(source, *) {
+        if (this._hud_transparency_syncing || this._hud_ui_loading)
+            return
+        pair := this._GetTransparencyControls(source)
+        raw := Trim(String(pair.edt.Value))
+        if (raw == "" || !RegExMatch(raw, "^\d+$"))
+            return
+        val := Integer(raw)
+        if (val < 0 || val > 255)
+            return
+        it := Integer(this.view.Slider_HudInputTransparency.Value)
+        lt := Integer(this.view.Slider_HudListTransparency.Value)
+        if (source == "hover") {
+            if (val > Min(it, lt))
+                return
+        }
+        this._hud_transparency_syncing := true
+        try {
+            pair.sld.Value := val
+            if (source == "input")
+                it := val
+            else if (source == "list")
+                lt := val
+            max_hover := Min(it, lt)
+            if (Integer(this.view.Slider_HudHoverTransparency.Value) > max_hover) {
+                this.view.Slider_HudHoverTransparency.Value := max_hover
+                this.view.Txt_HudHoverTransparencyVal.Value := String(max_hover)
+            }
+        } finally {
+            this._hud_transparency_syncing := false
+        }
+        if (this._IsHudPaneActive()) {
+            if (source == "hover")
+                this._hud_preview_hover := true
+            else
+                this._hud_preview_hover := false
+            this._UpdateHudPreview()
+        }
+    }
+
+    OnHudTransparencyEditCommit(source, *) {
+        if (this._hud_transparency_syncing || this._hud_ui_loading || !this.is_valid())
+            return
+        pair := this._GetTransparencyControls(source)
+        raw := Trim(String(pair.edt.Value))
+        if (raw == "" || !RegExMatch(raw, "^\d+$"))
+            val := Integer(pair.sld.Value)
+        else
+            val := Max(0, Min(255, Integer(raw)))
+        it := Integer(this.view.Slider_HudInputTransparency.Value)
+        lt := Integer(this.view.Slider_HudListTransparency.Value)
+        ht := Integer(this.view.Slider_HudHoverTransparency.Value)
+        if (source == "input")
+            it := val
+        else if (source == "list")
+            lt := val
+        else
+            ht := val
+        max_hover := Min(it, lt)
+        if (ht > max_hover)
+            ht := max_hover
+        this._hud_transparency_syncing := true
+        try {
+            this.view.Slider_HudInputTransparency.Value := it
+            this.view.Slider_HudListTransparency.Value := lt
+            this.view.Slider_HudHoverTransparency.Value := ht
+            this.view.Txt_HudInputTransparencyVal.Value := String(it)
+            this.view.Txt_HudListTransparencyVal.Value := String(lt)
+            this.view.Txt_HudHoverTransparencyVal.Value := String(ht)
+        } finally {
+            this._hud_transparency_syncing := false
+        }
+        if (this._IsHudPaneActive()) {
+            if (source == "hover")
+                this._hud_preview_hover := true
+            else
+                this._hud_preview_hover := false
+            this._UpdateHudPreview()
+        }
+    }
+
+    OnHudEnabledClick(*) {
+        if (this._hud_ui_loading || !this._IsHudPaneActive())
+            return
+        if (this.view.Chk_HudEnabled.Value)
+            this._UpdateHudPreview()
+        else
+            this._HideHudPreview()
+    }
+
+    OnHudAppearanceChange(*) {
+        if (this._hud_ui_loading || !this._IsHudPaneActive())
+            return
+        this._UpdateHudPreview()
+    }
+
+    OnTabChange(*) {
+        if (!this._IsHudPaneActive())
+            this._HideHudPreview()
     }
 
     OnIntegrationSelect(*) {
         idx := this.view.lb_integration.Value
         if (idx >= 1 && idx <= this.view.int_panes.Length)
             this.view.SwitchIntegrationPane(idx)
+        if (idx != 6)
+            this._HideHudPreview()
     }
 
     ShowModalMsgBox(text, title, options := "", owner_hwnd := 0) {
@@ -2660,7 +3073,7 @@ class SettingsController {
         detail := CATIAConnector.get_status_detail(mode)
         this.view.Txt_CatiaComStatus.Text := detail.text
         if (is_bifrost)
-            this.view.Txt_HudInactiveTip.Text := "当前配置保存后立即生效。"
+            this.view.Txt_HudInactiveTip.Text := ""
         else
             this.view.Txt_HudInactiveTip.Text := "当前通信接口非 Bifrost，HUD 开关暂不生效；切换到 Bifrost 后自动启用。"
 
@@ -3319,8 +3732,9 @@ class SettingsController {
         hudSettings := {
             enabled: this.view.Chk_HudEnabled.Value,
             font_size: this.view.Edit_HudFontSize.Value,
-            input_alpha: this.view.Slider_HudInputAlpha.Value,
-            list_alpha: this.view.Slider_HudListAlpha.Value,
+            input_transparency: this.view.Slider_HudInputTransparency.Value,
+            list_transparency: this.view.Slider_HudListTransparency.Value,
+            hover_transparency: this.view.Slider_HudHoverTransparency.Value,
             text_hint: (this.view.Ddl_HudTextHint.Value == 2 ? 2 : 5)
         }
         success := this.model.save_integration_settings(
@@ -3341,6 +3755,7 @@ class SettingsController {
                 ? "Bifrost（多实例）"
                 : (selected_mode == "com_standard" ? "COM 接口（标准单实例）" : "AHK / Power-Input 窗口通道")
             this.view.SB.SetText("集成设置已保存（当前通信接口：" . mode_label . " 已即时生效；其他热键类改动请重载生效）。")
+            this._HideHudPreview()
             if IsSet(HudRuntime)
                 try HudRuntime.SyncWithSettings()
             if (this.view.Chk_Everything.Value && this.view.Edit_EverythingHotkey.Value == "") {

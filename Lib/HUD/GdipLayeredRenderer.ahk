@@ -2,7 +2,7 @@
 #Include DpiMonitorHelper.ahk
 ; GdipLayeredRenderer.ahk — AHK v2 + GDI+ (DIB BitBlt) + Win11 DWM 原生圆角/阴影 + 双独立窗口
 ; Window A（输入框胶囊）默认 50% 不透明（input_alpha 可配，默认 128）；Window B（候选列表面板）独立整窗半透明（list_alpha 默认 13），
-; 悬停时双窗同步提亮至 hover_alpha（245）。零新增外部 DLL；支持 SetTextHint(2/5) 文字渲染模式；双窗均保持 100% 鼠标穿透。
+; 悬停时双窗同步提亮至 hover_alpha（默认 255）。零新增外部 DLL；支持 SetTextHint(2/5) 文字渲染模式；双窗均保持 100% 鼠标穿透。
 
 class _HudLayeredHost extends Gui {
     __New(options := "") {
@@ -110,11 +110,11 @@ class GdipLayeredRenderer {
         this._last_scale := 1.0
         this._last_input_scene := ""
 
-        ; 输入框默认 50% 不透明 (128)；列表默认 5% 不透明 (13)；移入整个 HUD 联合包围盒 (+4px) 双窗同步升至 96% (245)
+        ; 输入框默认不透明 alpha 128（对应透明度 127）；列表默认 13（对应透明度 242）；移入联合包围盒 (+4px) 双窗同步升至 hover_alpha（默认 255）
         this._input_alpha := 128
         this._input_cur_alpha := 128
         this._alpha_idle := 13
-        this._alpha_hover := 245
+        this._alpha_hover := 255
         this._cur_alpha := 13
         this._target_alpha := 13
         this._anim_start_alpha := 13
@@ -123,6 +123,7 @@ class GdipLayeredRenderer {
         this._anim_start_tick := 0
         this._anim_duration_ms := 150
         this._is_hovered := false
+        this._preview_hover_forced := false
         this._hover_timer_active := false
         this._anim_timer_active := false
         this._hover_timer := ObjBindMethod(this, "_PollHover")
@@ -345,6 +346,7 @@ class GdipLayeredRenderer {
         font_size := this._font_size
         input_alpha := this._input_alpha
         list_alpha := this._alpha_idle
+        hover_alpha := this._alpha_hover
         text_hint := this._text_hint
 
         v := this._CfgGet(cfg, "font_size", "")
@@ -352,18 +354,23 @@ class GdipLayeredRenderer {
             font_size := Max(10, Min(18, Integer(Round(v))))
         v := this._CfgGet(cfg, "input_alpha", "")
         if (v != "" && IsNumber(v))
-            input_alpha := Max(20, Min(245, Integer(Round(v))))
+            input_alpha := Max(0, Min(255, Integer(Round(v))))
         v := this._CfgGet(cfg, "list_alpha", "")
         if (v != "" && IsNumber(v))
-            list_alpha := Max(5, Min(245, Integer(Round(v))))
+            list_alpha := Max(0, Min(255, Integer(Round(v))))
+        v := this._CfgGet(cfg, "hover_alpha", "")
+        if (v != "" && IsNumber(v))
+            hover_alpha := Max(0, Min(255, Integer(Round(v))))
         v := this._CfgGet(cfg, "text_hint", "")
         if (v != "" && IsNumber(v))
             text_hint := (Integer(v) == 2) ? 2 : 5
 
         font_changed := (font_size != this._font_size)
+        hint_changed := (text_hint != this._text_hint)
         this._font_size := font_size
         this._input_alpha := input_alpha
         this._alpha_idle := list_alpha
+        this._alpha_hover := hover_alpha
         this._text_hint := text_hint
 
         if (font_changed)
@@ -371,7 +378,7 @@ class GdipLayeredRenderer {
 
         if (this._visible) {
             this._StopAnimTimer()
-            if (this._is_hovered) {
+            if (this._is_hovered || this._preview_hover_forced) {
                 this._target_alpha := this._alpha_hover
                 this._anim_target_in_alpha := this._alpha_hover
                 this._ApplyListAlpha(this._alpha_hover)
@@ -382,7 +389,33 @@ class GdipLayeredRenderer {
                 this._ApplyInputAlpha(this._input_alpha)
                 this._ApplyListAlpha(this._alpha_idle)
             }
-            this._RedrawVisibleFromCache()
+            if (font_changed || hint_changed)
+                this._RedrawVisibleFromCache()
+        }
+        return true
+    }
+
+    SetPreviewHover(active, apply_now := true) {
+        if (this._destroyed)
+            return false
+        this._preview_hover_forced := active ? true : false
+        if (apply_now && this._visible) {
+            this._StopAnimTimer()
+            if (this._preview_hover_forced || this._is_hovered) {
+                this._target_alpha := this._alpha_hover
+                this._anim_target_in_alpha := this._alpha_hover
+                this._anim_start_alpha := this._alpha_hover
+                this._anim_start_in_alpha := this._alpha_hover
+                this._ApplyInputAlpha(this._alpha_hover)
+                this._ApplyListAlpha(this._alpha_hover)
+            } else {
+                this._target_alpha := this._alpha_idle
+                this._anim_target_in_alpha := this._input_alpha
+                this._anim_start_alpha := this._alpha_idle
+                this._anim_start_in_alpha := this._input_alpha
+                this._ApplyInputAlpha(this._input_alpha)
+                this._ApplyListAlpha(this._alpha_idle)
+            }
         }
         return true
     }
@@ -494,6 +527,7 @@ class GdipLayeredRenderer {
         this._StopHoverTimer()
         this._StopAnimTimer()
         this._is_hovered := false
+        this._preview_hover_forced := false
         if (this.input_hwnd)
             DllCall("ShowWindow", "Ptr", this.input_hwnd, "Int", 0)
         if (this.list_hwnd)
@@ -686,6 +720,8 @@ class GdipLayeredRenderer {
             this._StopAnimTimer()
             return
         }
+        if (this._preview_hover_forced)
+            return
         pt := this._GetCursorPos()
         pad := Round(4 * this._last_scale)
         ; 悬停触发热区为整个 HUD 联合包围盒（含 4 DIP 缝隙），避免跨缝隙闪暗
@@ -935,7 +971,7 @@ class GdipLayeredRenderer {
             this._PaintInputSlot(in_w, in_h, scale, false, query_buf, status_text, wb_display, active_wb)
             this._SetSlotWindow(this.input_hwnd, this._last_in_rect, in_x, in_y, in_w, in_h, was_in_visible)
             if (!was_in_visible)
-                this._ApplyInputAlpha(this._is_hovered ? this._alpha_hover : this._input_alpha)
+                this._ApplyInputAlpha((this._is_hovered || this._preview_hover_forced) ? this._alpha_hover : this._input_alpha)
             this._BlitSlot(this.input_hwnd, this._dib_in)
             this.input_render_count += 1
             this._input_visible := true
@@ -956,13 +992,15 @@ class GdipLayeredRenderer {
         if (!was_list_visible) {
             this._is_hovered := false
             this._StopAnimTimer()
-            this._cur_alpha := this._alpha_idle
-            this._target_alpha := this._alpha_idle
-            this._anim_target_in_alpha := this._input_alpha
-            this._anim_start_alpha := this._alpha_idle
-            this._anim_start_in_alpha := this._input_alpha
-            this._ApplyInputAlpha(this._input_alpha)
-            this._ApplyListAlpha(this._alpha_idle)
+            init_list_alpha := this._preview_hover_forced ? this._alpha_hover : this._alpha_idle
+            init_in_alpha := this._preview_hover_forced ? this._alpha_hover : this._input_alpha
+            this._cur_alpha := init_list_alpha
+            this._target_alpha := init_list_alpha
+            this._anim_target_in_alpha := init_in_alpha
+            this._anim_start_alpha := init_list_alpha
+            this._anim_start_in_alpha := init_in_alpha
+            this._ApplyInputAlpha(init_in_alpha)
+            this._ApplyListAlpha(init_list_alpha)
             ; 弹出瞬间记录当前光标坐标，避免刚弹出就被悬停覆盖首项
             pt0 := this._GetCursorPos()
             this._last_hover_pt := { x: pt0.x, y: pt0.y }
@@ -1102,7 +1140,7 @@ class GdipLayeredRenderer {
         was_in_visible := this._input_visible
         this._PaintInputSlot(in_w, in_h, scale, true, "", String(text), "", "")
         this._SetSlotWindow(this.input_hwnd, this._last_in_rect, in_x, in_y, in_w, in_h, was_in_visible)
-        ; 错误/状态短闪卡片（无列表）保持 96% 高清晰度
+        ; 错误/状态短闪卡片（无列表）保持悬停高清晰度
         this._ApplyInputAlpha(this._alpha_hover)
         this._BlitSlot(this.input_hwnd, this._dib_in)
         this.input_render_count += 1

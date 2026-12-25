@@ -263,25 +263,35 @@ TestCommandIndex() {
         }
     }
 
-    ; NormalizeHudConfig 边界 clamp
-    n_lo := AppSettings.NormalizeHudConfig(1, 1, 1, 1, 2)
-    _check(n_lo.font_size == 10 && n_lo.input_alpha == 20 && n_lo.list_alpha == 5 && n_lo.text_hint == 2,
-        "NormalizeHudConfig: 下界 clamp (font 10 / input 20 / list 5 / hint 2)",
-        "font=" . n_lo.font_size . ", input=" . n_lo.input_alpha . ", list=" . n_lo.list_alpha . ", hint=" . n_lo.text_hint)
-    n_hi := AppSettings.NormalizeHudConfig(1, 99, 999, 999, 5)
-    _check(n_hi.font_size == 18 && n_hi.input_alpha == 245 && n_hi.list_alpha == 245 && n_hi.text_hint == 5,
-        "NormalizeHudConfig: 上界 clamp (font 18 / input 245 / list 245 / hint 5)",
-        "font=" . n_hi.font_size . ", input=" . n_hi.input_alpha . ", list=" . n_hi.list_alpha . ", hint=" . n_hi.text_hint)
-    n_hint3 := AppSettings.NormalizeHudConfig(1, 14, 160, 40, 3)
+    ; NormalizeHudConfig 边界 clamp 与 hover <= Min(input, list) 约束
+    n_lo := AppSettings.NormalizeHudConfig(1, 1, -5, -1, -10, 2)
+    _check(n_lo.font_size == 10 && n_lo.input_transparency == 0 && n_lo.list_transparency == 0 && n_lo.hover_transparency == 0 && n_lo.text_hint == 2,
+        "NormalizeHudConfig: 下界 clamp (font 10 / input 0 / list 0 / hover 0 / hint 2)",
+        "font=" . n_lo.font_size . ", input=" . n_lo.input_transparency . ", list=" . n_lo.list_transparency . ", hover=" . n_lo.hover_transparency . ", hint=" . n_lo.text_hint)
+    n_hi := AppSettings.NormalizeHudConfig(1, 99, 999, 999, 999, 5)
+    _check(n_hi.font_size == 18 && n_hi.input_transparency == 255 && n_hi.list_transparency == 255 && n_hi.hover_transparency == 255 && n_hi.text_hint == 5,
+        "NormalizeHudConfig: 上界 clamp (font 18 / input 255 / list 255 / hover 255 / hint 5)",
+        "font=" . n_hi.font_size . ", input=" . n_hi.input_transparency . ", list=" . n_hi.list_transparency . ", hover=" . n_hi.hover_transparency . ", hint=" . n_hi.text_hint)
+    n_hov_li := AppSettings.NormalizeHudConfig(1, 12, 100, 60, 200, 5)
+    _check(n_hov_li.hover_transparency == 60,
+        "NormalizeHudConfig: hover 受 list 下限约束 (min(100,60)=60)", "hover=" . n_hov_li.hover_transparency)
+    n_hov_in := AppSettings.NormalizeHudConfig(1, 12, 40, 150, 80, 5)
+    _check(n_hov_in.hover_transparency == 40,
+        "NormalizeHudConfig: hover 受 input 下限约束 (min(40,150)=40)", "hover=" . n_hov_in.hover_transparency)
+    n_def := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 5)
+    _check(n_def.input_transparency == 127 && n_def.list_transparency == 242 && n_def.hover_transparency == 0,
+        "NormalizeHudConfig: 默认透明度值原样保留 (127/242/0)",
+        "input=" . n_def.input_transparency . ", list=" . n_def.list_transparency . ", hover=" . n_def.hover_transparency)
+    n_hint3 := AppSettings.NormalizeHudConfig(1, 14, 95, 215, 10, 3)
     _check(n_hint3.text_hint == 5, "NormalizeHudConfig: text_hint 非 2/5 回退 5 (3->5)", "hint=" . n_hint3.text_hint)
-    n_hint0 := AppSettings.NormalizeHudConfig(1, 12, 128, 13, 0)
+    n_hint0 := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 0)
     _check(n_hint0.text_hint == 5, "NormalizeHudConfig: text_hint 0 回退 5", "hint=" . n_hint0.text_hint)
-    n_hint99 := AppSettings.NormalizeHudConfig(1, 12, 128, 13, 99)
+    n_hint99 := AppSettings.NormalizeHudConfig(1, 12, 127, 242, 0, 99)
     _check(n_hint99.text_hint == 5, "NormalizeHudConfig: text_hint 99 回退 5", "hint=" . n_hint99.text_hint)
-    n_mid := AppSettings.NormalizeHudConfig(1, 14, 160, 40, 2)
-    _check(n_mid.font_size == 14 && n_mid.input_alpha == 160 && n_mid.list_alpha == 40 && n_mid.text_hint == 2,
+    n_mid := AppSettings.NormalizeHudConfig(1, 14, 95, 215, 20, 2)
+    _check(n_mid.font_size == 14 && n_mid.input_transparency == 95 && n_mid.list_transparency == 215 && n_mid.hover_transparency == 20 && n_mid.text_hint == 2,
         "NormalizeHudConfig: 区间内原样保留",
-        "font=" . n_mid.font_size . ", input=" . n_mid.input_alpha . ", list=" . n_mid.list_alpha . ", hint=" . n_mid.text_hint)
+        "font=" . n_mid.font_size . ", input=" . n_mid.input_transparency . ", list=" . n_mid.list_transparency . ", hover=" . n_mid.hover_transparency . ", hint=" . n_mid.text_hint)
 
     ; IsHudActive：仅 com_bifrost && HUD_Enabled 为真
     old_mode := AppSettings.CATIA_Engine_Mode
@@ -370,8 +380,8 @@ TestRenderer() {
         _check(meta.input_hwnd != 0 && meta.list_hwnd != 0 && meta.input_hwnd != meta.list_hwnd,
             "Renderer: 双独立窗口 hwnd", "input=" . meta.input_hwnd . ", list=" . meta.list_hwnd)
         _check(meta.input_alpha == 128, "Renderer: 输入框默认 alpha == 128", "input_alpha=" . meta.input_alpha)
-        _check(meta.list_idle_alpha == 13 && meta.list_hover_alpha == 245,
-            "Renderer: 列表默认 alpha 13/245", "idle=" . meta.list_idle_alpha . ", hover=" . meta.list_hover_alpha)
+        _check(meta.list_idle_alpha == 13 && meta.list_hover_alpha == 255,
+            "Renderer: 列表默认 alpha 13/255", "idle=" . meta.list_idle_alpha . ", hover=" . meta.list_hover_alpha)
         _check(meta.text_hint == 5, "Renderer: 默认 text_hint == 5 (ClearType)", "text_hint=" . meta.text_hint)
         _check(meta.font_size == 12, "Renderer: 默认 font_size == 12", "font_size=" . meta.font_size)
 
@@ -392,22 +402,44 @@ TestRenderer() {
             ]
         }
 
-        ; ---- ApplyAppearance 热更新 ----
+        ; ---- ApplyAppearance 热更新（含 hover_alpha 与 0~255 极限）----
         renderer.Render(_MakeRenderState("f", items_tab, 1, 1.0), anchor200)
-        ok_hot := renderer.ApplyAppearance({ font_size: 14, input_alpha: 160, list_alpha: 40, text_hint: 2 })
+        ok_hot := renderer.ApplyAppearance({ font_size: 14, input_alpha: 160, list_alpha: 40, hover_alpha: 220, text_hint: 2 })
         meta_hot := renderer.GetMeta()
         lm_hot := renderer.GetLayoutMetrics()
-        hot_meta_ok := (meta_hot.font_size == 14 && meta_hot.input_alpha == 160 && meta_hot.list_idle_alpha == 40 && meta_hot.text_hint == 2)
-        hot_lm_ok := (lm_hot.input_alpha == 160 && lm_hot.list_idle_alpha == 40 && lm_hot.hover_alpha == 245 && lm_hot.text_hint == 2 && Abs(lm_hot.font_scale - 14.0 / 12.0) <= 0.001)
-        _check(ok_hot && hot_meta_ok && hot_lm_ok, "Renderer: ApplyAppearance 热更新生效 (font14/input160/list40/hint2)",
-            "meta font=" . meta_hot.font_size . ", input=" . meta_hot.input_alpha . ", list=" . meta_hot.list_idle_alpha . ", hint=" . meta_hot.text_hint . ", scale=" . lm_hot.font_scale)
-        ok_restore := renderer.ApplyAppearance({ font_size: 12, input_alpha: 128, list_alpha: 13, text_hint: 5 })
+        hot_meta_ok := (meta_hot.font_size == 14 && meta_hot.input_alpha == 160 && meta_hot.list_idle_alpha == 40 && meta_hot.list_hover_alpha == 220 && meta_hot.text_hint == 2)
+        hot_lm_ok := (lm_hot.input_alpha == 160 && lm_hot.list_idle_alpha == 40 && lm_hot.hover_alpha == 220 && lm_hot.text_hint == 2 && Abs(lm_hot.font_scale - 14.0 / 12.0) <= 0.001)
+        _check(ok_hot && hot_meta_ok && hot_lm_ok, "Renderer: ApplyAppearance 热更新生效 (font14/input160/list40/hover220/hint2)",
+            "meta font=" . meta_hot.font_size . ", input=" . meta_hot.input_alpha . ", list=" . meta_hot.list_idle_alpha . ", hover=" . meta_hot.list_hover_alpha . ", hint=" . meta_hot.text_hint . ", scale=" . lm_hot.font_scale)
+        ok_edge := renderer.ApplyAppearance({ input_alpha: 0, list_alpha: 255, hover_alpha: 200 })
+        meta_edge := renderer.GetMeta()
+        _check(ok_edge && meta_edge.input_alpha == 0 && meta_edge.list_idle_alpha == 255 && meta_edge.list_hover_alpha == 200,
+            "Renderer: ApplyAppearance 支持 0~255 极限 alpha",
+            "input=" . meta_edge.input_alpha . ", list=" . meta_edge.list_idle_alpha . ", hover=" . meta_edge.list_hover_alpha)
+        renderer.SetPreviewHover(true)
+        as_ph_on := renderer.GetAlphaState()
+        _check(as_ph_on.input_cur_alpha == 200 && as_ph_on.cur_alpha == 200,
+            "Renderer: SetPreviewHover(true) 双窗切至 hover_alpha",
+            "in=" . as_ph_on.input_cur_alpha . ", list=" . as_ph_on.cur_alpha)
+        renderer.SetPreviewHover(false)
+        as_ph_off := renderer.GetAlphaState()
+        _check(as_ph_off.input_cur_alpha == 0 && as_ph_off.cur_alpha == 255,
+            "Renderer: SetPreviewHover(false) 双窗恢复空闲 alpha",
+            "in=" . as_ph_off.input_cur_alpha . ", list=" . as_ph_off.cur_alpha)
+        in_before_alpha := meta_edge.in_render_count
+        li_before_alpha := meta_edge.list_render_count
+        renderer.ApplyAppearance({ input_alpha: 100, list_alpha: 50, hover_alpha: 210 })
+        meta_after_alpha := renderer.GetMeta()
+        _check(meta_after_alpha.in_render_count == in_before_alpha && meta_after_alpha.list_render_count == li_before_alpha,
+            "Renderer: 纯 alpha 更新跳过 GDI+ 重绘",
+            "in=" . in_before_alpha . "->" . meta_after_alpha.in_render_count . ", list=" . li_before_alpha . "->" . meta_after_alpha.list_render_count)
+        ok_restore := renderer.ApplyAppearance({ font_size: 12, input_alpha: 128, list_alpha: 13, hover_alpha: 255, text_hint: 5 })
         meta_rest := renderer.GetMeta()
         lm_rest := renderer.GetLayoutMetrics()
-        restore_meta_ok := (meta_rest.font_size == 12 && meta_rest.input_alpha == 128 && meta_rest.list_idle_alpha == 13 && meta_rest.text_hint == 5)
-        restore_lm_ok := (lm_rest.input_alpha == 128 && lm_rest.list_idle_alpha == 13 && lm_rest.text_hint == 5 && Abs(lm_rest.font_scale - 1.0) <= 0.001)
-        _check(ok_restore && restore_meta_ok && restore_lm_ok, "Renderer: ApplyAppearance 恢复默认 (font12/input128/list13/hint5)",
-            "meta font=" . meta_rest.font_size . ", input=" . meta_rest.input_alpha . ", list=" . meta_rest.list_idle_alpha . ", hint=" . meta_rest.text_hint . ", scale=" . lm_rest.font_scale)
+        restore_meta_ok := (meta_rest.font_size == 12 && meta_rest.input_alpha == 128 && meta_rest.list_idle_alpha == 13 && meta_rest.list_hover_alpha == 255 && meta_rest.text_hint == 5)
+        restore_lm_ok := (lm_rest.input_alpha == 128 && lm_rest.list_idle_alpha == 13 && lm_rest.hover_alpha == 255 && lm_rest.text_hint == 5 && Abs(lm_rest.font_scale - 1.0) <= 0.001)
+        _check(ok_restore && restore_meta_ok && restore_lm_ok, "Renderer: ApplyAppearance 恢复默认 (font12/input128/list13/hover255/hint5)",
+            "meta font=" . meta_rest.font_size . ", input=" . meta_rest.input_alpha . ", list=" . meta_rest.list_idle_alpha . ", hover=" . meta_rest.list_hover_alpha . ", hint=" . meta_rest.text_hint . ", scale=" . lm_rest.font_scale)
 
         ; ---- Tab 快路径锚点锁定 ----
         renderer.Render(_MakeRenderState("f", items_tab, 1, 1.0), anchor200)
@@ -581,16 +613,16 @@ TestListScrollAndClick() {
             "HudFade: 双窗空闲初态 128/13", "in=" . as_init.input_cur_alpha . ", list=" . as_init.cur_alpha)
         renderer.SetHoverForTest(true, 75)
         as_mid_in := renderer.GetAlphaState()
-        _check(as_mid_in.input_cur_alpha > 128 && as_mid_in.input_cur_alpha < 245 && as_mid_in.cur_alpha > 13 && as_mid_in.cur_alpha < 245,
+        _check(as_mid_in.input_cur_alpha > 128 && as_mid_in.input_cur_alpha < 255 && as_mid_in.cur_alpha > 13 && as_mid_in.cur_alpha < 255,
             "HudFade: 悬停过渡中途双窗同步推进", "in=" . as_mid_in.input_cur_alpha . ", list=" . as_mid_in.cur_alpha)
         renderer.SetHoverForTest(true, 200)
         as_hover := renderer.GetAlphaState()
         lm_hover := renderer.GetLayoutMetrics()
-        _check(as_hover.input_cur_alpha == 245 && as_hover.cur_alpha == 245 && !lm_hover.anim_active,
-            "HudFade: 悬停完成双窗统一 245 且停表", "in=" . as_hover.input_cur_alpha . ", list=" . as_hover.cur_alpha . ", anim=" . lm_hover.anim_active)
+        _check(as_hover.input_cur_alpha == 255 && as_hover.cur_alpha == 255 && !lm_hover.anim_active,
+            "HudFade: 悬停完成双窗统一 255 且停表", "in=" . as_hover.input_cur_alpha . ", list=" . as_hover.cur_alpha . ", anim=" . lm_hover.anim_active)
         renderer.SetHoverForTest(false, 75)
         as_mid_out := renderer.GetAlphaState()
-        _check(as_mid_out.input_cur_alpha > 128 && as_mid_out.input_cur_alpha < 245 && as_mid_out.cur_alpha > 13 && as_mid_out.cur_alpha < 245,
+        _check(as_mid_out.input_cur_alpha > 128 && as_mid_out.input_cur_alpha < 255 && as_mid_out.cur_alpha > 13 && as_mid_out.cur_alpha < 255,
             "HudFade: 移出过渡中途双窗同步回落", "in=" . as_mid_out.input_cur_alpha . ", list=" . as_mid_out.cur_alpha)
         renderer.SetHoverForTest(false, 200)
         as_idle := renderer.GetAlphaState()
@@ -600,7 +632,7 @@ TestListScrollAndClick() {
 
         renderer.RenderStatusOnly("无法连接到当前 CATIA 窗口", anchor200)
         as_flash := renderer.GetAlphaState()
-        _check(as_flash.input_cur_alpha == 245, "HudFade: 错误/状态短闪保持 245 高清", "in=" . as_flash.input_cur_alpha)
+        _check(as_flash.input_cur_alpha == 255, "HudFade: 错误/状态短闪保持 255 高清", "in=" . as_flash.input_cur_alpha)
         renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 0), anchor200)
         st := renderer._last_list_state
 

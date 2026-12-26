@@ -28,9 +28,15 @@ class CatiaEdgeAdvisor {
     static _hud := ""
     static _status_text := "未启动"
 
+    ; 多实例会话状态（按 pid|ctime 独立）
+    static _sessions := Map()
+    static _active_inst_key := ""
+    static _active_pid := 0
+
     ; 内部辅助状态
     static _debounce_pending := false
     static _debounce_ctx := ""
+    static _debounce_inst_key := ""
     static _last_view_mode := ""
     static _dismissed_sig := ""
     static _local_cfg_override := ""
@@ -40,15 +46,18 @@ class CatiaEdgeAdvisor {
     static _last_click := ""
     static _click_down := ""
     static _keep_sub_view := false
+    static _restore_hud_pending := false
     static _active_similar_mode := ""
     static _last_similar_shift := false
     static _param_save_timer_fn := ""
     static _param_reapply_timer_fn := ""
+    static _param_reapply_inst_key := ""
     static _loop_plan := ""
     static _loop_count_a := 0
     static _loop_count_b := 0
     static _loop_is_shift := false
     static _loop_hwnd := 0
+    static _loop_inst_key := ""
     static _loop_all_edges := []
     static _hooks_installed := false
     static _cond_click_fn := ""
@@ -217,6 +226,7 @@ class CatiaEdgeAdvisor {
         if (this._running)
             return { ok: true, message: "已启动 CATIA 选边智能推荐" }
         this._cfg := this._LoadCfg()
+        this._ResetAllSessions()
         this._current_scope := "body"
         this._running := true
         this._in_flight := false
@@ -313,6 +323,8 @@ class CatiaEdgeAdvisor {
         this._keep_sub_view := false
         this._ClearLoopState()
         this._last_similar_shift := false
+        this._ResetAllSessions()
+        try CatiaEdgeService.ClearCache()
         this._diag_last_key := ""
         this._status_text := "已停止"
         return { ok: true, message: "已停止 CATIA 选边智能推荐" }
@@ -326,6 +338,286 @@ class CatiaEdgeAdvisor {
 
     static GetStatusText() {
         return String(this._status_text)
+    }
+
+    ; ---------------- 多实例会话（按 pid|ctime 独立） ----------------
+
+    static _NewSession(key, pid, ctime) {
+        return {
+            key: String(key),
+            pid: Integer(pid),
+            ctime: Integer(ctime),
+            active_hwnd: 0,
+            last_sel_sig: "",
+            last_anchor: "",
+            current_snapshot: "",
+            last_view_mode: "",
+            dismissed_sig: "",
+            empty_streak: 0,
+            snap_null_streak: 0,
+            keep_sub_view: false,
+            active_similar_mode: "",
+            last_similar_shift: false,
+            current_scope: "body",
+            loop_plan: "",
+            loop_count_a: 0,
+            loop_count_b: 0,
+            loop_is_shift: false,
+            loop_hwnd: 0,
+            loop_inst_key: "",
+            loop_all_edges: [],
+            hud_was_visible: false
+        }
+    }
+
+    static _PackSession() {
+        if (this._active_inst_key == "")
+            return
+        if !(this._sessions is Map) || !this._sessions.Has(this._active_inst_key)
+            return
+        sess := this._sessions[this._active_inst_key]
+        if !IsObject(sess)
+            return
+        sess.active_hwnd := this._active_hwnd
+        sess.last_sel_sig := this._last_sel_sig
+        sess.last_anchor := this._last_anchor
+        sess.current_snapshot := this._current_snapshot
+        sess.last_view_mode := this._last_view_mode
+        sess.dismissed_sig := this._dismissed_sig
+        sess.empty_streak := this._empty_streak
+        sess.snap_null_streak := this._snap_null_streak
+        sess.keep_sub_view := this._keep_sub_view ? true : false
+        sess.active_similar_mode := this._active_similar_mode
+        sess.last_similar_shift := this._last_similar_shift ? true : false
+        sess.current_scope := this._current_scope
+        sess.loop_plan := this._loop_plan
+        sess.loop_count_a := this._loop_count_a
+        sess.loop_count_b := this._loop_count_b
+        sess.loop_is_shift := this._loop_is_shift ? true : false
+        sess.loop_hwnd := this._loop_hwnd
+        sess.loop_inst_key := this._loop_inst_key
+        sess.loop_all_edges := this._loop_all_edges
+        this._sessions[this._active_inst_key] := sess
+    }
+
+    static _UnpackSession(sess) {
+        this._active_hwnd := sess.active_hwnd
+        this._last_sel_sig := sess.last_sel_sig
+        this._last_anchor := sess.last_anchor
+        this._current_snapshot := sess.current_snapshot
+        this._last_view_mode := sess.last_view_mode
+        this._dismissed_sig := sess.dismissed_sig
+        this._empty_streak := sess.empty_streak
+        this._snap_null_streak := sess.snap_null_streak
+        this._keep_sub_view := sess.keep_sub_view ? true : false
+        this._active_similar_mode := sess.active_similar_mode
+        this._last_similar_shift := sess.last_similar_shift ? true : false
+        this._current_scope := sess.current_scope
+        this._loop_plan := sess.loop_plan
+        this._loop_count_a := sess.loop_count_a
+        this._loop_count_b := sess.loop_count_b
+        this._loop_is_shift := sess.loop_is_shift ? true : false
+        this._loop_hwnd := sess.loop_hwnd
+        this._loop_inst_key := sess.loop_inst_key
+        this._loop_all_edges := sess.loop_all_edges
+        this._restore_hud_pending := sess.hud_was_visible ? true : false
+    }
+
+    static _ClearWorkingSessionState() {
+        this._active_hwnd := 0
+        this._last_sel_sig := ""
+        this._last_anchor := ""
+        this._current_snapshot := ""
+        this._last_view_mode := ""
+        this._dismissed_sig := ""
+        this._empty_streak := 0
+        this._snap_null_streak := 0
+        this._keep_sub_view := false
+        this._restore_hud_pending := false
+        this._active_similar_mode := ""
+        this._last_similar_shift := false
+        this._current_scope := "body"
+        this._ClearLoopState(true)
+    }
+
+    static _GetSessionCount() {
+        return (this._sessions is Map) ? this._sessions.Count : 0
+    }
+
+    static _ResetAllSessions() {
+        this._sessions := Map()
+        this._active_inst_key := ""
+        this._active_pid := 0
+        this._debounce_inst_key := ""
+        this._param_reapply_inst_key := ""
+        this._loop_inst_key := ""
+        this._ClearWorkingSessionState()
+    }
+
+    static _GetInstanceKey(hwnd) {
+        h := hwnd ? Integer(hwnd) : 0
+        if (!h)
+            return ""
+        try {
+            k := CatiaEdgeService.GetInstanceKey(h)
+        } catch as e {
+            ; 协同模块未提供接口时本地兜底，保持单实例链路可用
+            try {
+                if !DllCall("IsWindow", "Ptr", h, "Int")
+                    return ""
+                pid := 0
+                DllCall("GetWindowThreadProcessId", "Ptr", h, "UInt*", &pid, "UInt")
+                if (!pid)
+                    return ""
+                ct := this._GetProcessCtime(pid)
+                if (!ct || ct < 0)
+                    return ""
+                return String(pid) . "|" . String(ct)
+            } catch as ex {
+            }
+            return ""
+        }
+        if IsObject(k)
+            return ""
+        return String(k)
+    }
+
+    static _GetForegroundHwnd() {
+        fg := 0
+        try fg := DllCall("GetForegroundWindow", "Ptr")
+        if (!fg)
+            try fg := WinExist("A")
+        return fg
+    }
+
+    static _GetForegroundInstanceKey() {
+        return this._GetInstanceKey(this._GetForegroundHwnd())
+    }
+
+    static _GetProcessCtime(pid) {
+        ; 返回 >0: 进程创建时间；0: 已退出/无效；-1: 无可用探测接口
+        p := pid ? Integer(pid) : 0
+        if (!p)
+            return 0
+        try {
+            if IsSet(BifrostBridge) {
+                ct := BifrostBridge.get_process_creation_time(p)
+                return ct ? ct : 0
+            }
+        } catch as e {
+        }
+        try {
+            if IsSet(CATIAConnector) {
+                ct := CATIAConnector._get_process_creation_time(p)
+                return ct ? ct : 0
+            }
+        } catch as e {
+        }
+        return -1
+    }
+
+    static _SwitchSession(new_key, hwnd := 0) {
+        new_key := String(new_key)
+        h := hwnd ? Integer(hwnd) : 0
+        if (new_key == "")
+            return false
+        if (new_key == this._active_inst_key) {
+            if (h)
+                this._active_hwnd := h
+            return false
+        }
+        if (this._active_inst_key != "") {
+            prev_hud_vis := false
+            try prev_hud_vis := (IsObject(this._hud) && this._hud.IsVisible()) ? true : false
+            this._PackSession()
+            if (this._sessions is Map && this._sessions.Has(this._active_inst_key)) {
+                prev_sess := this._sessions[this._active_inst_key]
+                if IsObject(prev_sess)
+                    prev_sess.hud_was_visible := prev_hud_vis
+            }
+        }
+        ; 双重保险：切走时取消全局防抖定时器，防止 A 的弹框落到 B
+        this._CancelDebounce()
+        pid := 0
+        ctime := 0
+        if RegExMatch(new_key, "^(\d+)\|(\d+)$", &km) {
+            pid := Integer(km[1])
+            ctime := Integer(km[2])
+        }
+        sess := ""
+        if (this._sessions is Map && this._sessions.Has(new_key))
+            sess := this._sessions[new_key]
+        if !IsObject(sess) {
+            sess := this._NewSession(new_key, pid, ctime)
+            this._sessions[new_key] := sess
+        } else {
+            if (!sess.pid && pid)
+                sess.pid := pid
+            if (!sess.ctime && ctime)
+                sess.ctime := ctime
+        }
+        this._UnpackSession(sess)
+        this._active_inst_key := new_key
+        this._active_pid := sess.pid
+        if (h)
+            this._active_hwnd := h
+        ; 静默恢复：不强制弹 HUD，隐藏残留浮窗避免把 A 的浮窗留在 B 上
+        if IsObject(this._hud) {
+            try {
+                if (this._hud.IsVisible())
+                    this._hud.Hide()
+            } catch as e {
+            }
+            ; 多版本 CATIA 并存时按目标窗口刷新图标目录
+            try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, h ? h : this._active_hwnd))
+        }
+        this._Diag("SESSION_SWITCH", "key=" . new_key . " hwnd=" . (h ? h : this._active_hwnd))
+        return true
+    }
+
+    static _EvictDeadInstances() {
+        if !(this._sessions is Map)
+            return
+        if (this._sessions.Count == 0) {
+            try CatiaEdgeService.EvictDeadCache(Map())
+            return
+        }
+        alive_keys := Map()
+        ctime_map := Map()
+        dead_keys := []
+        for k, sess in this._sessions {
+            pid := IsObject(sess) ? Integer(sess.pid) : 0
+            ct := -1
+            if (pid) {
+                if ctime_map.Has(pid)
+                    ct := ctime_map[pid]
+                else {
+                    ct := this._GetProcessCtime(pid)
+                    ctime_map[pid] := ct
+                }
+            }
+            if (ct >= 0 && (!ct || ct != sess.ctime))
+                dead_keys.Push(k)
+            else
+                alive_keys[k] := 1
+        }
+        for k in dead_keys {
+            try this._sessions.Delete(k)
+        }
+        if (dead_keys.Length > 0) {
+            this._Diag("EVICT_DEAD", "n=" . dead_keys.Length . " active=" . this._active_inst_key)
+            if (this._active_inst_key != "" && !this._sessions.Has(this._active_inst_key)) {
+                this._ClearWorkingSessionState()
+                if IsObject(this._hud) {
+                    try this._hud.Hide()
+                }
+                this._CancelDebounce()
+                this._param_reapply_inst_key := ""
+                this._active_inst_key := ""
+                this._active_pid := 0
+            }
+        }
+        try CatiaEdgeService.EvictDeadCache(alive_keys)
     }
 
     ; ---------------- 诊断日志与轻量热键钩子 ----------------
@@ -342,7 +634,12 @@ class CatiaEdgeAdvisor {
             return
         ev := String(event)
         det := String(detail)
-        key := ev . "|" . det
+        pid := 0
+        try pid := Integer(this._active_pid)
+        if (!pid && this._active_hwnd) {
+            try pid := Integer(WinGetPID("ahk_id " . this._active_hwnd))
+        }
+        key := pid . "|" . ev . "|" . det
         if (dedup && key == this._diag_last_key)
             return
         this._diag_last_key := key
@@ -352,7 +649,7 @@ class CatiaEdgeAdvisor {
         } catch as e {
         }
         try {
-            line := Format("{1}-{2}-{3} {4}:{5}:{6}.{7} [{8}] {9}`r`n", A_YYYY, A_MM, A_DD, A_Hour, A_Min, A_Sec, A_MSec, ev, det)
+            line := Format("{1}-{2}-{3} {4}:{5}:{6}.{7} pid={8} [{9}] {10}`r`n", A_YYYY, A_MM, A_DD, A_Hour, A_Min, A_Sec, A_MSec, pid, ev, det)
             FileAppend(line, this._diag_log_path, "UTF-8")
         } catch as e {
         }
@@ -536,6 +833,7 @@ class CatiaEdgeAdvisor {
         this._loop_count_b := 0
         this._loop_is_shift := false
         this._loop_hwnd := 0
+        this._loop_inst_key := ""
         this._loop_all_edges := []
         if (clear_active_mode)
             this._active_similar_mode := ""
@@ -551,6 +849,7 @@ class CatiaEdgeAdvisor {
                 SetTimer(this._param_reapply_timer_fn, 0)
         } catch {
         }
+        this._param_reapply_inst_key := ""
         this._ClearLoopState()
         prev := this._last_sel_sig
         this._last_sel_sig := ""
@@ -560,6 +859,7 @@ class CatiaEdgeAdvisor {
         this._current_snapshot := ""
         this._empty_streak := 0
         this._keep_sub_view := false
+        this._restore_hud_pending := false
         this._last_click := ""
         this._click_down := ""
         if IsObject(this._hud) && this._hud.IsVisible() {
@@ -574,7 +874,7 @@ class CatiaEdgeAdvisor {
         try CatiaEdgeService.InvalidateCache()
         if IsObject(this._hud) {
             if this._hud.HasMethod("SetGraphicDir") {
-                try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", "")))
+                try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, this._active_hwnd))
             }
             this._SyncHudParams()
         }
@@ -619,7 +919,7 @@ class CatiaEdgeAdvisor {
         this._local_cfg_override := saved ? "" : normalized
         this.ReloadConfig()
         if IsObject(this._hud) {
-            try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", "")))
+            try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, this._active_hwnd))
         }
         this._status_text := "配置已应用"
     }
@@ -628,7 +928,7 @@ class CatiaEdgeAdvisor {
         defaults := this._DefaultCfg()
         this._ApplyDialogConfig(defaults)
         if IsObject(this._hud) {
-            try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", "")))
+            try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, this._active_hwnd))
         }
         return defaults
     }
@@ -637,6 +937,7 @@ class CatiaEdgeAdvisor {
         if (!this._running)
             return
         try {
+            this._EvictDeadInstances()
             if (IsObject(this._hud) && this._hud.HasMethod("IsEditPopupActive")) {
                 try {
                     if (this._hud.IsEditPopupActive())
@@ -663,6 +964,11 @@ class CatiaEdgeAdvisor {
             }
             if (allowed) {
                 this._paused_by_fg := false
+                ; 切回旧实例时仅静默恢复会话，不立刻强制弹 HUD，交由下一拍 _PollTick 复核
+                fg_key := this._GetInstanceKey(fg)
+                if (fg_key != "" && fg_key != this._active_inst_key) {
+                    this._SwitchSession(fg_key, fg)
+                }
                 return
             }
             this._paused_by_fg := true
@@ -685,6 +991,7 @@ class CatiaEdgeAdvisor {
             return
         this._in_flight := true
         try {
+            this._EvictDeadInstances()
             if (this._busy_com) {
                 this._Diag("POLL_SKIP_BUSY", "busy_com=true", true)
             } else {
@@ -744,6 +1051,21 @@ class CatiaEdgeAdvisor {
             return
         }
         this._paused_by_fg := false
+
+        fg_key := this._GetInstanceKey(fg_hwnd)
+        if (fg_key == "") {
+            ; 进程已死/无效句柄：隐藏浮窗并返回，绝不串台
+            if IsObject(this._hud) && this._hud.IsVisible() {
+                try this._hud.Hide()
+                this._Diag("HIDE_INVALID_INST", "hwnd=" . fg_hwnd, true)
+            }
+            this._CancelDebounce()
+            this._keep_sub_view := false
+            return
+        }
+        if (fg_key != this._active_inst_key) {
+            this._SwitchSession(fg_key, fg_hwnd)
+        }
 
         snap := this._ReadSnapshot(fg_hwnd)
         if !IsObject(snap) {
@@ -822,6 +1144,7 @@ class CatiaEdgeAdvisor {
 
         ; 同一选区已被隐藏/关闭时不再自动重弹（除非清空或换选其他边）
         if (sig == this._dismissed_sig) {
+            this._restore_hud_pending := false
             this._last_sel_sig := sig
             return
         }
@@ -847,7 +1170,15 @@ class CatiaEdgeAdvisor {
             }
         }
 
+        ; 保持二级菜单视图前确认锚点窗口仍属当前实例，避免跨实例复用
+        if (this._keep_sub_view && this._active_inst_key != "") {
+            keep_hwnd := this._active_hwnd ? this._active_hwnd : fg_hwnd
+            if (this._GetInstanceKey(keep_hwnd) != this._active_inst_key)
+                this._keep_sub_view := false
+        }
+
         if (sig != this._last_sel_sig) {
+            this._restore_hud_pending := false
             if (this._keep_sub_view && (!IsObject(this._hud) || !this._hud.IsVisible()))
                 this._keep_sub_view := false
             if (this._keep_sub_view && IsObject(this._hud) && this._hud.IsVisible()) {
@@ -900,6 +1231,7 @@ class CatiaEdgeAdvisor {
                 this._debounce_ctx := {
                     sig: sig,
                     hwnd: fg_hwnd,
+                    inst_key: this._active_inst_key,
                     anchor: { x: Integer(anchor.x), y: Integer(anchor.y) },
                     mode: sel_mode,
                     is_line: is_line,
@@ -909,15 +1241,27 @@ class CatiaEdgeAdvisor {
                 this._ScheduleDebounce()
                 this._Diag("QUEUE_SHOW", Format("sig={1} anchor={2},{3} age={4}", sig, anchor.x, anchor.y, this._HasKey(anchor, "age") ? anchor.age : -1))
             }
-        } else if (IsObject(this._hud) && this._hud.IsVisible() && !this._keep_sub_view && sel_mode != this._last_view_mode) {
-            if (IsObject(this._last_anchor)) {
-                this._last_view_mode := sel_mode
-                this._ShowHudForSnapshot(snap, fg_hwnd, sel_mode, is_line, this._last_anchor)
+        } else {
+            if (this._restore_hud_pending) {
+                if (IsObject(this._hud) && this._hud.IsVisible()) {
+                    this._restore_hud_pending := false
+                } else if (IsObject(this._last_anchor)) {
+                    ; 切回原实例且真实选区仍一致：静默恢复此前被隐藏的 HUD
+                    this._restore_hud_pending := false
+                    this._last_view_mode := sel_mode
+                    this._ShowHudForSnapshot(snap, fg_hwnd, sel_mode, is_line, this._last_anchor)
+                }
+            } else if (IsObject(this._hud) && this._hud.IsVisible() && !this._keep_sub_view && sel_mode != this._last_view_mode) {
+                if (IsObject(this._last_anchor)) {
+                    this._last_view_mode := sel_mode
+                    this._ShowHudForSnapshot(snap, fg_hwnd, sel_mode, is_line, this._last_anchor)
+                }
             }
         }
     }
 
     static _ScheduleDebounce() {
+        this._debounce_inst_key := this._active_inst_key
         debounce := Max(0, this._CfgInt("debounce_ms", 200))
         if (debounce <= 0) {
             this._OnDebounceTimer()
@@ -933,7 +1277,14 @@ class CatiaEdgeAdvisor {
             return
         ctx := this._debounce_ctx
         this._debounce_ctx := ""
+        debounce_key := this._debounce_inst_key
+        this._debounce_inst_key := ""
         if !IsObject(ctx)
+            return
+        ; 实时前台实例与调度时不一致则丢弃，防止 A 的防抖弹框落到 B
+        fg_key := this._GetForegroundInstanceKey()
+        ctx_key := this._HasKey(ctx, "inst_key") ? String(ctx.inst_key) : ""
+        if (fg_key == "" || debounce_key == "" || fg_key != debounce_key || debounce_key != this._active_inst_key || this._active_inst_key == "" || (ctx_key != "" && ctx_key != debounce_key))
             return
         if (this._paused_by_fg)
             return
@@ -947,6 +1298,7 @@ class CatiaEdgeAdvisor {
     static _CancelDebounce() {
         this._debounce_pending := false
         this._debounce_ctx := ""
+        this._debounce_inst_key := ""
         try {
             if IsObject(this._debounce_timer_fn)
                 SetTimer(this._debounce_timer_fn, 0)
@@ -958,7 +1310,7 @@ class CatiaEdgeAdvisor {
         this._EnsureHud()
         if !IsObject(this._hud)
             return
-        try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", "")))
+        try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, hwnd))
         this._active_hwnd := hwnd
         this._current_snapshot := snap
         this._last_anchor := { x: Integer(anchor.x), y: Integer(anchor.y) }
@@ -993,7 +1345,7 @@ class CatiaEdgeAdvisor {
             on_loop_step: ObjBindMethod(this, "_OnLoopStep")
         }
         this._hud := EdgeAdvisorHud(cb, this._cfg)
-        try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", "")))
+        try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, this._active_hwnd))
         return this._hud
     }
 
@@ -1517,6 +1869,7 @@ class CatiaEdgeAdvisor {
         if (hud_visible && this._active_similar_mode == "similar" && snap_valid && this._SnapshotIsLine(this._current_snapshot)) {
             if !IsObject(this._param_reapply_timer_fn)
                 this._param_reapply_timer_fn := ObjBindMethod(this, "_OnParamReapplyTimer")
+            this._param_reapply_inst_key := this._active_inst_key
             try SetTimer(this._param_reapply_timer_fn, 0)
             try SetTimer(this._param_reapply_timer_fn, -120)
         }
@@ -1532,6 +1885,15 @@ class CatiaEdgeAdvisor {
 
     static _OnParamReapplyTimer() {
         static retried := false
+        ; 绑定调度时的实例键：前台已切换则直接丢弃，绝不把 A 的参数重应用打到 B
+        sched_key := this._param_reapply_inst_key
+        fg_key := this._GetForegroundInstanceKey()
+        if (sched_key == "" || fg_key == "" || fg_key != sched_key || sched_key != this._active_inst_key) {
+            this._param_reapply_inst_key := ""
+            retried := false
+            this._Diag("PARAM_REAPPLY_DROP", "fg_key=" . fg_key . " sched_key=" . sched_key, true)
+            return
+        }
         if (this._busy_com) {
             this._Diag("PARAM_REAPPLY_BUSY", "mode=similar", true)
             if (!retried) {
@@ -1547,6 +1909,7 @@ class CatiaEdgeAdvisor {
             return
         }
         retried := false
+        this._param_reapply_inst_key := ""
         this._Diag("PARAM_REAPPLY", "mode=similar")
         this._OnSimilarMode("similar", this._last_similar_shift)
     }
@@ -1569,6 +1932,7 @@ class CatiaEdgeAdvisor {
                     SetTimer(this._param_reapply_timer_fn, 0)
             } catch {
             }
+            this._param_reapply_inst_key := ""
         }
         hwnd := this._active_hwnd
         if (!hwnd) {
@@ -1733,6 +2097,7 @@ class CatiaEdgeAdvisor {
                 this._loop_count_b := Integer(this._ToNum(this._Val(match_res, "count_b", 0), 0))
                 this._loop_is_shift := is_shift ? true : false
                 this._loop_hwnd := Integer(hwnd)
+                this._loop_inst_key := this._GetInstanceKey(this._loop_hwnd)
                 this._loop_all_edges := cand
                 chain_a := this._Val(match_res, "chain_a", [])
                 chain_b := this._Val(match_res, "chain_b", [])
@@ -1837,6 +2202,12 @@ class CatiaEdgeAdvisor {
             return
         if !IsObject(this._loop_all_edges) || this._loop_all_edges.Length <= 0
             return
+        ; Loop 步进必须绑定原实例且实时前台一致，否则挂起返回，绝不向后台实例发选区
+        fg_key := this._GetForegroundInstanceKey()
+        if (this._loop_inst_key == "" || fg_key != this._loop_inst_key || this._loop_inst_key != this._active_inst_key || this._GetInstanceKey(this._loop_hwnd) != this._loop_inst_key) {
+            this._Diag("LOOP_STEP_DEFER", Format("side={1} fg_key={2} loop_key={3}", String(side), fg_key, this._loop_inst_key), true)
+            return
+        }
         d := Integer(this._ToNum(delta, 0))
         if (d == 0)
             return

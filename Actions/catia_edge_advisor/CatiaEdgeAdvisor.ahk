@@ -35,6 +35,8 @@ class CatiaEdgeAdvisor {
     static _dismissed_sig := ""
     static _local_cfg_override := ""
     static _empty_streak := 0
+    static _busy_com := false
+    static _snap_null_streak := 0
     static _last_click := ""
     static _click_down := ""
     static _keep_sub_view := false
@@ -218,6 +220,8 @@ class CatiaEdgeAdvisor {
         this._current_scope := "body"
         this._running := true
         this._in_flight := false
+        this._busy_com := false
+        this._snap_null_streak := 0
         this._paused_by_fg := false
         this._last_sel_sig := ""
         this._last_anchor := ""
@@ -294,6 +298,8 @@ class CatiaEdgeAdvisor {
         }
         this._hud := ""
         this._in_flight := false
+        this._busy_com := false
+        this._snap_null_streak := 0
         this._paused_by_fg := false
         this._last_sel_sig := ""
         this._last_anchor := ""
@@ -635,6 +641,10 @@ class CatiaEdgeAdvisor {
                 }
             }
             fg := hwnd ? Integer(hwnd) : 0
+            if (this._busy_com || this._IsInteractingHud()) {
+                this._Diag("FG_SKIP_BUSY_OR_HUD", "hwnd=" . fg, true)
+                return
+            }
             allowed := false
             label := this._PredictLabel(fg)
             if (label == "Main_Interface") {
@@ -656,7 +666,7 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) {
                 try this._hud.Hide()
             }
-            this._Diag("HIDE_FG_EVT", "hwnd=" . fg, true)
+            this._Diag("HIDE_FG_EVT", "hwnd=" . fg . " label=" . label, true)
             ; 保留 _last_sel_sig 与 _dismissed_sig，避免短暂失焦回焦后原地反复弹出
         } catch as e {
         }
@@ -671,7 +681,11 @@ class CatiaEdgeAdvisor {
             return
         this._in_flight := true
         try {
-            this._PollOnce()
+            if (this._busy_com) {
+                this._Diag("POLL_SKIP_BUSY", "busy_com=true", true)
+            } else {
+                this._PollOnce()
+            }
         } catch as e {
             this._status_text := "轮询异常: " . e.Message
         } finally {
@@ -684,6 +698,8 @@ class CatiaEdgeAdvisor {
 
     static _PollOnce() {
         if (!this._running)
+            return
+        if (this._busy_com)
             return
 
         mode := ""
@@ -727,16 +743,22 @@ class CatiaEdgeAdvisor {
 
         snap := this._ReadSnapshot(fg_hwnd)
         if !IsObject(snap) {
-            ; 读取瞬时失败（如 COM 忙）时保留全部锁定与抑制状态
+            this._snap_null_streak += 1
+            if (this._snap_null_streak < 2) {
+                this._Diag("NON_OK_WAIT", "snap=null streak=" . this._snap_null_streak, true)
+                return
+            }
+            ; 连续失败时保留全部锁定与抑制状态
             this._CancelDebounce()
             this._empty_streak := 0
             if IsObject(this._hud) && this._hud.IsVisible() && !this._IsInteractingHud() {
                 try this._hud.Hide()
             }
             this._keep_sub_view := false
-            this._Diag("NON_OK", "snap=null", true)
+            this._Diag("NON_OK", "snap=null streak=" . this._snap_null_streak, true)
             return
         }
+        this._snap_null_streak := 0
 
         snap_ok := this._HasKey(snap, "ok") ? this._ToBool(this._Val(snap, "ok", true), true) : true
         if (!snap_ok) {
@@ -1406,21 +1428,30 @@ class CatiaEdgeAdvisor {
     ; ---------------- 回调：命令 / 相似边 / 参数 / Loop ----------------
 
     static _OnCommand(cmd_kind) {
-        this._dismissed_sig := this._last_sel_sig
-        this._CancelDebounce()
-        if IsObject(this._hud) {
-            try this._hud.Hide()
+        if (this._busy_com) {
+            this._Diag("BUSY_SKIP", "cmd=" . String(cmd_kind), true)
+            return
         }
-        this._Diag("DISMISS_CMD", "sig=" . this._dismissed_sig . " cmd=" . String(cmd_kind))
-        hwnd := this._active_hwnd
-        if (!hwnd) {
-            try hwnd := DllCall("GetForegroundWindow", "Ptr")
-        }
+        this._busy_com := true
         try {
-            ok := CatiaEdgeService.TriggerPartCommand(hwnd, cmd_kind)
-            this._status_text := ok ? ("已触发命令: " . String(cmd_kind)) : ("命令触发失败: " . String(cmd_kind))
-        } catch as e {
-            this._status_text := "命令触发失败: " . e.Message
+            this._dismissed_sig := this._last_sel_sig
+            this._CancelDebounce()
+            if IsObject(this._hud) {
+                try this._hud.Hide()
+            }
+            this._Diag("DISMISS_CMD", "sig=" . this._dismissed_sig . " cmd=" . String(cmd_kind))
+            hwnd := this._active_hwnd
+            if (!hwnd) {
+                try hwnd := DllCall("GetForegroundWindow", "Ptr")
+            }
+            try {
+                ok := CatiaEdgeService.TriggerPartCommand(hwnd, cmd_kind)
+                this._status_text := ok ? ("已触发命令: " . String(cmd_kind)) : ("命令触发失败: " . String(cmd_kind))
+            } catch as e {
+                this._status_text := "命令触发失败: " . e.Message
+            }
+        } finally {
+            this._busy_com := false
         }
     }
 
@@ -1464,6 +1495,7 @@ class CatiaEdgeAdvisor {
         }
         this._cfg["scope"] := "body"
         this._cfg["filter_tangent"] := true
+        this._Diag("PARAM_CHG", Format("{1}={2} mode={3}", k, this._cfg[k], this._active_similar_mode))
         this._SyncHudParams()
 
         ; 防抖落盘 450ms
@@ -1495,11 +1527,34 @@ class CatiaEdgeAdvisor {
     }
 
     static _OnParamReapplyTimer() {
+        static retried := false
+        if (this._busy_com) {
+            this._Diag("PARAM_REAPPLY_BUSY", "mode=similar", true)
+            if (!retried) {
+                retried := true
+                try {
+                    if IsObject(this._param_reapply_timer_fn) {
+                        SetTimer(this._param_reapply_timer_fn, 0)
+                        SetTimer(this._param_reapply_timer_fn, -120)
+                    }
+                } catch {
+                }
+            }
+            return
+        }
+        retried := false
+        this._Diag("PARAM_REAPPLY", "mode=similar")
         this._OnSimilarMode("similar", this._last_similar_shift)
     }
 
     static _OnSimilarMode(mode, is_shift) {
         mode := String(mode)
+        if (this._busy_com) {
+            this._Diag("BUSY_SKIP", "similar mode=" . mode, true)
+            return
+        }
+        this._busy_com := true
+        try {
         this._active_similar_mode := mode
         this._last_similar_shift := is_shift ? true : false
         if (mode != "loop" && mode != "curve_loop")
@@ -1534,7 +1589,15 @@ class CatiaEdgeAdvisor {
                 return
             }
             ; 扫描固定仅限当前 Body，禁止任何范围回退
+            scan_t0 := A_TickCount
             scan := CatiaEdgeService.ScanCandidateEdges(hwnd, "body", seed_edge, this._cfg)
+            scan_cost := A_TickCount - scan_t0
+            scan_ok_d := IsObject(scan) ? this._ToBool(this._Val(scan, "ok", true), true) : true
+            scan_reason_d := IsObject(scan) ? String(this._Val(scan, "reason", "")) : ""
+            scan_elapsed_d := IsObject(scan) ? this._Val(scan, "elapsed_ms", scan_cost) : scan_cost
+            scan_seen_d := IsObject(scan) ? this._Val(scan, "total_seen", 0) : 0
+            scan_cache_d := IsObject(scan) ? this._Val(scan, "from_cache", false) : false
+            this._Diag("SCAN_DONE", Format("ok={1} reason={2} elapsed_ms={3} total_seen={4} from_cache={5}", scan_ok_d, scan_reason_d, scan_elapsed_d, scan_seen_d, scan_cache_d))
             if (this._IsScanFused(scan)) {
                 this._hud.SetStatus("超限熔断")
                 this._status_text := "超限熔断"
@@ -1545,15 +1608,15 @@ class CatiaEdgeAdvisor {
                 if (!okv) {
                     reason := String(this._Val(scan, "reason", ""))
                     scan_msg := String(this._Val(scan, "message", ""))
-                    if (reason == "BODY_SEARCH_FAILED") {
-                        msg := (scan_msg != "") ? scan_msg : "当前 Body 边线搜索失败，已中止（禁止回退全文档）"
-                        this._hud.SetStatus(msg)
-                        this._status_text := msg
-                        return
-                    }
-                    if (reason == "" && scan_msg != "")
-                        reason := scan_msg
-                    msg := (reason != "") ? ("扫描失败: " . reason) : "扫描失败"
+                    ; 有中文详细原因时直接展示，不再用 "扫描失败: reason" 覆盖
+                    if (scan_msg != "")
+                        msg := scan_msg
+                    else if (reason == "BODY_SEARCH_FAILED")
+                        msg := "当前 Body 边线搜索失败，已中止（禁止回退全文档）"
+                    else if (reason != "")
+                        msg := "扫描失败: " . reason
+                    else
+                        msg := "扫描失败"
                     this._hud.SetStatus(msg)
                     this._status_text := msg
                     return
@@ -1733,6 +1796,7 @@ class CatiaEdgeAdvisor {
                 apply_ok := false
                 status := "应用选区失败"
             }
+            this._Diag("SIMILAR_APPLY", Format("mode={1} refs={2} apply_ok={3}", mode, refs.Length, apply_ok))
             if (apply_ok) {
                 ; 相似边应用成功后保持二级菜单与单边视图，仅同步新选区快照/签名
                 this._keep_sub_view := true
@@ -1753,9 +1817,18 @@ class CatiaEdgeAdvisor {
             try this._hud.SetStatus("匹配异常")
             this._status_text := "匹配异常: " . e.Message
         }
+        } finally {
+            this._busy_com := false
+        }
     }
 
     static _OnLoopStep(side, delta) {
+        if (this._busy_com) {
+            this._Diag("BUSY_SKIP", "loop side=" . String(side), true)
+            return
+        }
+        this._busy_com := true
+        try {
         if !IsObject(this._loop_plan) || this._loop_hwnd == 0
             return
         if !IsObject(this._loop_all_edges) || this._loop_all_edges.Length <= 0
@@ -1830,7 +1903,10 @@ class CatiaEdgeAdvisor {
             try this._hud.SetStatus(status)
         }
         this._status_text := status
-        this._Diag("LOOP_STEP", Format("side={1} a={2} b={3} n={4}", sd, this._loop_count_a, this._loop_count_b, refs.Length))
+        this._Diag("LOOP_STEP", Format("side={1} delta={2} count_a={3} count_b={4} refs={5}", sd, d, this._loop_count_a, this._loop_count_b, refs.Length))
+        } finally {
+            this._busy_com := false
+        }
     }
 
     ; ---------------- 服务 / 几何调用适配 ----------------

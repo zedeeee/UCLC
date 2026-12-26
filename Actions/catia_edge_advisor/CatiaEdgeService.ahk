@@ -525,7 +525,8 @@ class CatiaEdgeService {
         }
 
         ; 严格仅 Body 内查询，严禁任何 ,all
-        queries := ["'拓扑'.'边线',in", "'Topology'.'Edge',in", "CATSearch.Topology.Edge,in", "Topology.Edge,in"]
+        ; 内部语言无关类型名优先，中文本地名仅作最后兜底
+        queries := ["Topology.Edge,in", "CATSearch.Topology.Edge,in", "'Topology'.'Edge',in", "'拓扑'.'边线',in"]
 
         t0 := this._QPC()
         backup := []
@@ -536,9 +537,18 @@ class CatiaEdgeService {
         truncated := false
         total_seen := 0
         elapsed := 0.0
+        prev_hso := true
+        prev_rd := true
 
         try {
             backup := this._CaptureSelectionRefs(sel)
+            ; 关闭扫描期间 HSO 高亮与刷新闪烁（CATalyst: 交还交互前必须复位 HSO）
+            prev_hso := true
+            try prev_hso := app.HSOSynchronized
+            prev_rd := true
+            try prev_rd := app.RefreshDisplay
+            try app.HSOSynchronized := false
+            try app.RefreshDisplay := false
             found := false
             if IsObject(target_body_obj) {
                 for q in queries {
@@ -571,6 +581,13 @@ class CatiaEdgeService {
             } else if (elapsed > max_ms) {
                 reason := "TIMEOUT"
                 truncated := true
+                cnt_to := 0
+                try {
+                    cnt_to := Floor(sel.Count + 0.0)
+                } catch {
+                    cnt_to := 0
+                }
+                message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, total_seen, cnt_to)
             } else {
                 cnt := 0
                 try {
@@ -582,7 +599,10 @@ class CatiaEdgeService {
                     total_seen := cnt
                     reason := "TOO_MANY_EDGES"
                     truncated := true
+                    message := Format("Body 边数超限（{1} 条 > 上限 {2} 条）", cnt, max_edges)
                 } else {
+                    ; 已限定在 target_body_obj 内搜索时，直接复用 target_body_key 跳过逐边 COM .Parent 回溯
+                    searched_in_body_obj := IsObject(target_body_obj)
                     broken := false
                     Loop cnt {
                         idx := A_Index
@@ -591,6 +611,7 @@ class CatiaEdgeService {
                             broken := true
                             truncated := true
                             reason := "TIMEOUT"
+                            message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, total_seen, cnt)
                             break
                         }
                         item := ""
@@ -624,7 +645,10 @@ class CatiaEdgeService {
                         if (!IsObject(ref))
                             ref := IsObject(val) ? val : item
                         dn := this._ReadDisplayName(item, val, ref)
-                        rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn)
+                        if (searched_in_body_obj)
+                            rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn, target_body_key)
+                        else
+                            rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn)
                         if (target_body_key != "" && rec.body_key != "" && rec.body_key != target_body_key)
                             continue
                         edges.Push(rec)
@@ -648,6 +672,9 @@ class CatiaEdgeService {
             try {
                 this._RestoreSelection(sel, backup)
             }
+            ; 交还交互前必须复位 HSO（读取原值失败时保底 true）
+            try app.HSOSynchronized := (prev_hso ? true : false)
+            try app.RefreshDisplay := (prev_rd ? true : false)
         }
 
         res.ok := ok
@@ -839,7 +866,7 @@ class CatiaEdgeService {
         sel := this._GetSelection(doc)
         if !IsObject(sel)
             return false
-        return this._ApplySelectionOnSel(sel, edge_refs, append)
+        return this._ApplySelectionOnSel(sel, edge_refs, append, app)
     }
 
     static TriggerPartCommand(hwnd, cmd_kind) {
@@ -1035,41 +1062,67 @@ class CatiaEdgeService {
         return refs
     }
 
-    static _ApplySelectionOnSel(sel, refs, append := false) {
+    static _ApplySelectionOnSel(sel, refs, append := false, app := "") {
         if !IsObject(sel)
             return false
-        if (!append) {
-            try {
-                sel.Clear()
-            } catch {
-            }
-        }
-        if !IsObject(refs)
-            return true
-        if !(refs is Array)
-            refs := [refs]
-        add_ok := 0
-        add_fail := 0
-        for r in refs {
-            obj := r
-            ; 兼容传入 edge_rec（含 ref 字段）
-            if IsObject(obj) {
+        if !IsObject(refs) {
+            if (!append) {
                 try {
-                    if obj.HasOwnProp("ref") {
-                        obj := obj.ref
-                    }
+                    sel.Clear()
                 } catch {
                 }
             }
-            if (!IsObject(obj)) {
-                if Trim(String(obj)) == ""
-                    continue
+            return true
+        }
+        if !(refs is Array)
+            refs := [refs]
+
+        ; 多边批量写入时关闭 HSO 高亮，一次刷新无闪烁
+        batch_hso := (refs.Length > 1 && IsObject(app))
+        prev_hso := true
+        prev_rd := true
+        if batch_hso {
+            try prev_hso := app.HSOSynchronized
+            try prev_rd := app.RefreshDisplay
+            try app.HSOSynchronized := false
+            try app.RefreshDisplay := false
+        }
+
+        add_ok := 0
+        add_fail := 0
+        try {
+            if (!append) {
+                try {
+                    sel.Clear()
+                } catch {
+                }
             }
-            try {
-                sel.Add(obj)
-                add_ok += 1
-            } catch {
-                add_fail += 1
+            for r in refs {
+                obj := r
+                ; 兼容传入 edge_rec（含 ref 字段）
+                if IsObject(obj) {
+                    try {
+                        if obj.HasOwnProp("ref") {
+                            obj := obj.ref
+                        }
+                    } catch {
+                    }
+                }
+                if (!IsObject(obj)) {
+                    if Trim(String(obj)) == ""
+                        continue
+                }
+                try {
+                    sel.Add(obj)
+                    add_ok += 1
+                } catch {
+                    add_fail += 1
+                }
+            }
+        } finally {
+            if batch_hso {
+                try app.HSOSynchronized := (prev_hso ? true : false)
+                try app.RefreshDisplay := (prev_rd ? true : false)
             }
         }
         return (refs.Length == 0 || add_ok > 0)

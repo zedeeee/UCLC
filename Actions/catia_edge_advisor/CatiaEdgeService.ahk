@@ -760,6 +760,81 @@ class CatiaEdgeService {
         }
 
         t0 := this._QPC()
+
+        ; ---- In-process 快速路径：单次 SystemService.Evaluate 批量扫描 + 测量 ----
+        ip := ""
+        try {
+            ip := this._ScanBodyEdgesInProcess(app, target_body_key, seed_result_tag, max_edges, max_ms, this._BuildScopedQueries("edge", inst_key))
+        } catch {
+            ip := ""
+        }
+        if IsObject(ip) {
+            if (String(ip.used_q) != "") {
+                if IsObject(this._working_edge_query)
+                    this._working_edge_query[inst_key] := String(ip.used_q)
+            }
+            ip_status := String(ip.status)
+            if (ip_status == "OK" && ip.edges.Length > 0) {
+                elapsed_ip := this._ElapsedMs(t0)
+                res.ok := true
+                res.reason := ""
+                res.message := ""
+                res.edges := ip.edges
+                res.truncated := false
+                res.total_seen := ip.solid_cnt
+                res.from_cache := false
+                res.elapsed_ms := elapsed_ip
+                res.body_key := target_body_key
+                res.fused := false
+                if (full_cache_key != "") {
+                    this._CacheStore(full_cache_key, {
+                        inst_key: inst_key,
+                        pid: pid,
+                        ctime: ctime,
+                        edges: ip.edges,
+                        truncated: false,
+                        total_seen: ip.solid_cnt
+                    })
+                }
+                return res
+            }
+            if (ip_status == "FUSED") {
+                res.ok := false
+                res.reason := "TOO_MANY_EDGES"
+                res.message := Format("单实体棱边超限（{1} 条 > 上限 {2} 条）", ip.solid_cnt, max_edges)
+                res.truncated := true
+                res.fused := true
+                res.total_seen := ip.solid_cnt
+                res.elapsed_ms := this._ElapsedMs(t0)
+                res.from_cache := false
+                res.body_key := target_body_key
+                return res
+            }
+            if (ip_status == "TIMEOUT") {
+                elapsed_ip := this._ElapsedMs(t0)
+                res.ok := false
+                res.reason := "TIMEOUT"
+                res.message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed_ip, max_ms, ip.measured_cnt, ip.solid_cnt)
+                res.truncated := true
+                res.fused := true
+                res.total_seen := ip.solid_cnt
+                res.elapsed_ms := elapsed_ip
+                res.from_cache := false
+                res.body_key := target_body_key
+                return res
+            }
+            if (ip_status == "EMPTY") {
+                res.ok := false
+                res.reason := "BODY_SEARCH_FAILED"
+                res.message := "当前实体未搜到有效棱边"
+                res.elapsed_ms := this._ElapsedMs(t0)
+                res.from_cache := false
+                res.body_key := target_body_key
+                return res
+            }
+            ; ERR / NOTFOUND / 其它异常状态：透明回退纯 COM 路径
+        }
+
         backup := []
         ok := false
         reason := ""
@@ -1178,6 +1253,34 @@ class CatiaEdgeService {
             }
         }
 
+        ; ---- Step 0: In-process 批量面几何测量（单次 Evaluate，失败自动回退 COM） ----
+        if (missing.Count > 0 && IsObject(body_info) && String(body_info.name) != "") {
+            try {
+                max_ms_ip := this._CfgGetNum(cfg, "max_ms", 3500)
+                max_faces_ip := this._CfgGetNum(cfg, "max_faces", 2500)
+                inst_key_ip := ""
+                try inst_key_ip := this.GetInstanceKey(hwnd)
+                queries_ip := this._BuildScopedQueries("face", inst_key_ip)
+                missing_keys_ip := []
+                for fk_m in missing_list {
+                    if (missing.Has(fk_m))
+                        missing_keys_ip.Push(fk_m)
+                }
+                ipf := this._EnsureFaceGeomsInProcess(app, String(body_info.name), missing_keys_ip, max_faces_ip, max_ms_ip, queries_ip, face_geom_map)
+                if IsObject(ipf) {
+                    if (String(ipf.used_q) != "" && IsObject(this._working_face_query))
+                        this._working_face_query[inst_key_ip] := String(ipf.used_q)
+                    if IsObject(ipf.resolved) {
+                        for fk_r in ipf.resolved {
+                            if missing.Has(fk_r)
+                                missing.Delete(fk_r)
+                        }
+                    }
+                }
+            } catch {
+            }
+        }
+
         ; ---- Step 1: 直接 BRep 面引用（零 Selection 搜索、零 SPA 全文档扫描） ----
         if IsObject(part) && IsObject(body_info) && IsObject(body_info.obj) {
             ctx_obj := IsObject(body_info.result_feat_obj) ? body_info.result_feat_obj : body_info.obj
@@ -1358,6 +1461,56 @@ class CatiaEdgeService {
         sel := this._GetSelection(doc)
         if !IsObject(sel)
             return false
+
+        ; ---- In-process 应用：识别 __uclc_brep_ref 描述符（单次 Evaluate 恢复/追加选择） ----
+        scan_list := (edge_refs is Array) ? edge_refs : [edge_refs]
+        has_brep := false
+        body_name := ""
+        target_dns := []
+        seen_dn := Map()
+        for item in scan_list {
+            obj := item
+            if IsObject(obj) {
+                try {
+                    if obj.HasOwnProp("ref")
+                        obj := obj.ref
+                } catch {
+                }
+            }
+            if this._IsBrepRefDescriptor(obj) {
+                has_brep := true
+                bn := ""
+                try {
+                    bn := String(obj.body_name)
+                } catch {
+                    bn := ""
+                }
+                if (body_name == "" && bn != "")
+                    body_name := bn
+                dn := ""
+                try {
+                    dn := String(obj.dn)
+                } catch {
+                    dn := ""
+                }
+                if (dn != "" && !seen_dn.Has(dn)) {
+                    seen_dn[dn] := true
+                    target_dns.Push(dn)
+                }
+            }
+        }
+        if (has_brep && body_name != "") {
+            inst_key := ""
+            try inst_key := this.GetInstanceKey(hwnd)
+            ok_ip := false
+            try {
+                ok_ip := this._ApplyBrepSelectionInProcess(app, body_name, target_dns, append ? true : false, this._BuildScopedQueries("edge", inst_key))
+            } catch {
+                ok_ip := false
+            }
+            return ok_ip ? true : false
+        }
+
         return this._ApplySelectionOnSel(sel, edge_refs, append, app)
     }
 
@@ -2728,5 +2881,1138 @@ class CatiaEdgeService {
         }
 
         return geom
+    }
+
+    ; =========================================================================
+    ; In-process SystemService.Evaluate 批量引擎（零 SPA 往返，失败透明回退 COM）
+    ; =========================================================================
+
+    static _IsBrepRefDescriptor(obj) {
+        if !IsObject(obj)
+            return false
+        try {
+            if obj.HasOwnProp("__uclc_brep_ref") && obj.__uclc_brep_ref
+                return true
+        } catch {
+        }
+        return false
+    }
+
+    static _EvalVbs(app, vbs, args) {
+        if !IsObject(app)
+            return ""
+        res := ""
+        try {
+            res := app.SystemService.Evaluate(vbs, 1, "CATMain", args)
+        } catch {
+            return ""
+        }
+        if IsObject(res) {
+            rv := ""
+            try {
+                rv := String(res.Value)
+            } catch {
+                try {
+                    rv := String(res)
+                } catch {
+                    return ""
+                }
+            }
+            return rv
+        }
+        return String(res)
+    }
+
+    static _ParseCsvDoubles(s) {
+        out := []
+        t := Trim(String(s))
+        if (t == "")
+            return out
+        parts := StrSplit(t, ",")
+        for p in parts
+            out.Push(this._Num(Trim(p)))
+        return out
+    }
+
+    static _JoinTab(items) {
+        out := ""
+        if !IsObject(items)
+            return out
+        for i, v in items {
+            if (i > 1)
+                out .= Chr(9)
+            out .= String(v)
+        }
+        return out
+    }
+
+    static _ScanBodyEdgesInProcess(app, body_name, seed_result_tag, max_edges, max_ms, queries) {
+        bn := Trim(String(body_name))
+        if (!IsObject(app) || bn == "")
+            return ""
+        queries_joined := this._JoinTab(queries)
+        if (queries_joined == "")
+            return ""
+        vbs := '
+(
+Function FmtNum(v)
+    On Error Resume Next
+    FmtNum = Replace(CStr(v), Chr(44), Chr(46))
+End Function
+
+Sub RestoreEnv(sel, backupRefs, backupCount, prevHso, prevRd)
+    On Error Resume Next
+    sel.Clear
+    Dim j, o
+    For j = 0 To backupCount - 1
+        If IsObject(backupRefs(j)) Then
+            Set o = backupRefs(j)
+            If Not (o Is Nothing) Then
+                sel.Add o
+            End If
+        End If
+    Next
+    CATIA.HSOSynchronized = prevHso
+    CATIA.RefreshDisplay = prevRd
+End Sub
+
+Function CATMain(bodyName, seedTag, maxEdges, maxMs, queriesJoined)
+    On Error Resume Next
+    Dim doc, part, sel, body
+    Dim backupRefs(), backupCount, c0, bi, it, r, rf
+    Dim prevHso, prevRd, tStart, dtMs
+    Dim qList, qi, q, usedQ, cnt
+    Dim i, tp, dn, solidCnt, skip
+    Dim keptRefs(), keptTypes(), keptDns()
+    Dim spa, meas, pts(8), outLines(), k, ln, gn, rad, ptsOk, ptsCsv, extraCsv
+    Dim ctr(2), ax(2), dir3(2)
+
+    Set doc = CATIA.ActiveDocument
+    Set part = doc.Part
+    Set sel = doc.Selection
+
+    Set body = Nothing
+    Err.Clear
+    Set body = part.Bodies.Item(bodyName)
+    If Err.Number <> 0 Then
+        CATMain = "ERR" & Chr(9) & "NO_BODY"
+        Exit Function
+    End If
+    If Not IsObject(body) Then
+        CATMain = "ERR" & Chr(9) & "NO_BODY"
+        Exit Function
+    End If
+    If body Is Nothing Then
+        CATMain = "ERR" & Chr(9) & "NO_BODY"
+        Exit Function
+    End If
+
+    c0 = 0
+    Err.Clear
+    c0 = sel.Count2
+    If Err.Number <> 0 Then c0 = 0
+    ReDim backupRefs(0)
+    If c0 > 0 Then ReDim backupRefs(c0 - 1)
+    backupCount = c0
+    For bi = 1 To c0
+        Set it = Nothing
+        Err.Clear
+        Set it = sel.Item2(bi)
+        If Err.Number = 0 And IsObject(it) Then
+            Set r = Nothing
+            Err.Clear
+            Set r = it.Reference
+            If Err.Number <> 0 Or Not IsObject(r) Then
+                Err.Clear
+                Set r = Nothing
+                Set r = it.Value
+            End If
+            If Err.Number = 0 And IsObject(r) Then
+                If Not (r Is Nothing) Then
+                    Set backupRefs(bi - 1) = r
+                End If
+            End If
+        End If
+    Next
+
+    prevHso = True
+    Err.Clear
+    prevHso = CATIA.HSOSynchronized
+    If Err.Number <> 0 Then prevHso = True
+    prevRd = True
+    Err.Clear
+    prevRd = CATIA.RefreshDisplay
+    If Err.Number <> 0 Then prevRd = True
+    Err.Clear
+    CATIA.HSOSynchronized = False
+    CATIA.RefreshDisplay = False
+
+    tStart = Timer
+
+    usedQ = ""
+    qList = Split(queriesJoined, Chr(9))
+    For qi = 0 To UBound(qList)
+        q = qList(qi)
+        If Len(q) > 0 Then
+            Err.Clear
+            sel.Clear
+            sel.Add body
+            Err.Clear
+            sel.Search q
+            If Err.Number = 0 Then
+                cnt = 0
+                Err.Clear
+                cnt = sel.Count2
+                If Err.Number = 0 And cnt > 0 Then
+                    usedQ = q
+                    Exit For
+                End If
+            End If
+        End If
+    Next
+
+    If usedQ = "" Then
+        RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+        CATMain = "NOTFOUND"
+        Exit Function
+    End If
+
+    cnt = 0
+    Err.Clear
+    cnt = sel.Count2
+    If Err.Number <> 0 Then cnt = 0
+    If cnt <= 0 Then
+        RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+        CATMain = "EMPTY" & Chr(9) & usedQ & Chr(9) & CStr(cnt)
+        Exit Function
+    End If
+
+    ReDim keptRefs(cnt)
+    ReDim keptTypes(cnt)
+    ReDim keptDns(cnt)
+    solidCnt = 0
+
+    For i = 1 To cnt
+        If (i Mod 64) = 1 Then
+            dtMs = (Timer - tStart) * 1000
+            If dtMs < 0 Then dtMs = dtMs + 86400000
+            If dtMs > maxMs Then
+                RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+                CATMain = "TIMEOUT" & Chr(9) & usedQ & Chr(9) & CStr(solidCnt) & Chr(9) & CStr(cnt)
+                Exit Function
+            End If
+        End If
+        Set it = Nothing
+        Err.Clear
+        Set it = sel.Item2(i)
+        If Err.Number = 0 And IsObject(it) Then
+            tp = ""
+            Err.Clear
+            tp = it.Type
+            If Err.Number <> 0 Then tp = ""
+            If InStr(1, tp, "TriDimFeatEdge", 1) > 0 Then
+                Set rf = Nothing
+                Err.Clear
+                Set rf = it.Reference
+                If Err.Number <> 0 Or Not IsObject(rf) Then
+                    Err.Clear
+                    Set rf = Nothing
+                    Set rf = it.Value
+                End If
+                If Err.Number = 0 And IsObject(rf) Then
+                    dn = ""
+                    Err.Clear
+                    dn = rf.DisplayName
+                    If Err.Number <> 0 Then dn = ""
+                    If Len(dn) = 0 Then
+                        Err.Clear
+                        dn = it.Name
+                        If Err.Number <> 0 Then dn = ""
+                    End If
+                    skip = False
+                    If Len(dn) = 0 Then skip = True
+                    If InStr(1, dn, "Selection_WireREdge:", 1) > 0 Then skip = True
+                    If InStr(1, dn, "BorderREdge", 1) > 0 Then skip = True
+                    If InStr(1, dn, "BEdge:", 1) > 0 Then skip = True
+                    If seedTag <> "" Then
+                        If InStr(1, dn, "_ResultOUT", 1) > 0 Then
+                            If InStr(1, dn, seedTag, 0) = 0 Then skip = True
+                        End If
+                    End If
+                    If Not skip Then
+                        solidCnt = solidCnt + 1
+                        Set keptRefs(solidCnt) = rf
+                        keptTypes(solidCnt) = tp
+                        keptDns(solidCnt) = dn
+                    End If
+                End If
+            End If
+        End If
+    Next
+
+    If solidCnt = 0 Then
+        RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+        CATMain = "EMPTY" & Chr(9) & usedQ & Chr(9) & CStr(cnt)
+        Exit Function
+    End If
+    If solidCnt > maxEdges Then
+        RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+        CATMain = "FUSED" & Chr(9) & usedQ & Chr(9) & CStr(cnt) & Chr(9) & CStr(solidCnt)
+        Exit Function
+    End If
+
+    Set spa = Nothing
+    Err.Clear
+    Set spa = doc.GetWorkbench("SPAWorkbench")
+    If Err.Number <> 0 Or Not IsObject(spa) Then
+        RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+        CATMain = "ERR" & Chr(9) & "NO_SPA"
+        Exit Function
+    End If
+
+    ReDim outLines(solidCnt - 1)
+
+    For k = 1 To solidCnt
+        If (k Mod 32) = 1 Then
+            dtMs = (Timer - tStart) * 1000
+            If dtMs < 0 Then dtMs = dtMs + 86400000
+            If dtMs > maxMs Then
+                RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+                CATMain = "TIMEOUT" & Chr(9) & usedQ & Chr(9) & CStr(k - 1) & Chr(9) & CStr(solidCnt)
+                Exit Function
+            End If
+        End If
+        Set meas = Nothing
+        Err.Clear
+        Set meas = spa.GetMeasurable(keptRefs(k))
+        If Err.Number = 0 And IsObject(meas) Then
+            If InStr(1, keptTypes(k), "Rectilinear", 1) > 0 Then
+                Err.Clear
+                meas.GetPointsOnCurve pts
+                If Err.Number = 0 Then
+                    outLines(k - 1) = CStr(k) & Chr(9) & keptTypes(k) & Chr(9) & "L" & Chr(9) & FmtNum(pts(0)) & Chr(44) & FmtNum(pts(1)) & Chr(44) & FmtNum(pts(2)) & Chr(44) & FmtNum(pts(3)) & Chr(44) & FmtNum(pts(4)) & Chr(44) & FmtNum(pts(5)) & Chr(44) & FmtNum(pts(6)) & Chr(44) & FmtNum(pts(7)) & Chr(44) & FmtNum(pts(8)) & Chr(9) & "" & Chr(9) & keptDns(k)
+                Else
+                    ln = 0
+                    Err.Clear
+                    ln = meas.Length
+                    If Err.Number <> 0 Then ln = 0
+                    dir3(0) = 0
+                    dir3(1) = 0
+                    dir3(2) = 0
+                    Err.Clear
+                    meas.GetDirection dir3
+                    If Err.Number <> 0 Then
+                        dir3(0) = 0
+                        dir3(1) = 0
+                        dir3(2) = 0
+                    End If
+                    outLines(k - 1) = CStr(k) & Chr(9) & keptTypes(k) & Chr(9) & "L2" & Chr(9) & "" & Chr(9) & FmtNum(ln) & Chr(44) & FmtNum(dir3(0)) & Chr(44) & FmtNum(dir3(1)) & Chr(44) & FmtNum(dir3(2)) & Chr(9) & keptDns(k)
+                End If
+            Else
+                gn = -1
+                Err.Clear
+                gn = meas.GeometryName
+                If Err.Number <> 0 Then gn = -1
+                Err.Clear
+                meas.GetPointsOnCurve pts
+                ptsOk = (Err.Number = 0)
+                ln = 0
+                Err.Clear
+                ln = meas.Length
+                If Err.Number <> 0 Then ln = 0
+                rad = 0
+                ctr(0) = 0
+                ctr(1) = 0
+                ctr(2) = 0
+                ax(0) = 0
+                ax(1) = 0
+                ax(2) = 0
+                If gn = 9 Then
+                    Err.Clear
+                    rad = meas.Radius
+                    If Err.Number <> 0 Then rad = 0
+                    Err.Clear
+                    meas.GetCenter ctr
+                    If Err.Number <> 0 Then
+                        ctr(0) = 0
+                        ctr(1) = 0
+                        ctr(2) = 0
+                    End If
+                    Err.Clear
+                    meas.GetAxis ax
+                    If Err.Number <> 0 Then
+                        ax(0) = 0
+                        ax(1) = 0
+                        ax(2) = 0
+                    End If
+                End If
+                ptsCsv = ""
+                If ptsOk Then
+                    ptsCsv = FmtNum(pts(0)) & Chr(44) & FmtNum(pts(1)) & Chr(44) & FmtNum(pts(2)) & Chr(44) & FmtNum(pts(3)) & Chr(44) & FmtNum(pts(4)) & Chr(44) & FmtNum(pts(5)) & Chr(44) & FmtNum(pts(6)) & Chr(44) & FmtNum(pts(7)) & Chr(44) & FmtNum(pts(8))
+                End If
+                extraCsv = FmtNum(ln) & Chr(44) & FmtNum(rad) & Chr(44) & FmtNum(ctr(0)) & Chr(44) & FmtNum(ctr(1)) & Chr(44) & FmtNum(ctr(2)) & Chr(44) & FmtNum(ax(0)) & Chr(44) & FmtNum(ax(1)) & Chr(44) & FmtNum(ax(2))
+                outLines(k - 1) = CStr(k) & Chr(9) & keptTypes(k) & Chr(9) & CStr(gn) & Chr(9) & ptsCsv & Chr(9) & extraCsv & Chr(9) & keptDns(k)
+            End If
+        Else
+            outLines(k - 1) = CStr(k) & Chr(9) & keptTypes(k) & Chr(9) & "-1" & Chr(9) & "" & Chr(9) & "0,0,0,0,0,0,0,0" & Chr(9) & keptDns(k)
+        End If
+    Next
+
+    RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+    CATMain = "OK" & Chr(9) & usedQ & Chr(9) & CStr(cnt) & Chr(9) & CStr(solidCnt) & Chr(10) & Join(outLines, Chr(10))
+End Function
+)'
+        args := ""
+        try {
+            args := ComObjArray(12, 5)
+            args[0] := bn
+            args[1] := String(seed_result_tag)
+            args[2] := Integer(Round(this._Num(max_edges)))
+            args[3] := Integer(Round(this._Num(max_ms)))
+            args[4] := queries_joined
+        } catch {
+            return ""
+        }
+        res_str := this._EvalVbs(app, vbs, args)
+        if (Trim(res_str) == "")
+            return ""
+        return this._ParseInProcessEdgePayload(res_str, bn)
+    }
+
+    static _ParseInProcessEdgePayload(payload, target_body_key) {
+        out := {
+            status: "ERR",
+            used_q: "",
+            raw_cnt: 0,
+            solid_cnt: 0,
+            measured_cnt: 0,
+            edges: []
+        }
+        text := String(payload)
+        if (Trim(text) == "")
+            return out
+        text := StrReplace(text, "`r`n", "`n")
+        text := StrReplace(text, "`r", "`n")
+        lines := StrSplit(text, "`n")
+        if (lines.Length == 0)
+            return out
+        hparts := StrSplit(String(lines[1]), Chr(9))
+        status := Trim(String(hparts[1]))
+        out.status := status
+        if (status == "ERR" || status == "NOTFOUND")
+            return out
+        if (status == "EMPTY") {
+            if (hparts.Length >= 2)
+                out.used_q := String(hparts[2])
+            if (hparts.Length >= 3)
+                out.raw_cnt := Integer(this._Num(hparts[3]))
+            return out
+        }
+        if (status == "FUSED") {
+            if (hparts.Length >= 2)
+                out.used_q := String(hparts[2])
+            if (hparts.Length >= 3)
+                out.raw_cnt := Integer(this._Num(hparts[3]))
+            if (hparts.Length >= 4)
+                out.solid_cnt := Integer(this._Num(hparts[4]))
+            return out
+        }
+        if (status == "TIMEOUT") {
+            if (hparts.Length >= 2)
+                out.used_q := String(hparts[2])
+            if (hparts.Length >= 3)
+                out.measured_cnt := Integer(this._Num(hparts[3]))
+            if (hparts.Length >= 4)
+                out.solid_cnt := Integer(this._Num(hparts[4]))
+            out.raw_cnt := out.solid_cnt
+            return out
+        }
+        if (status != "OK") {
+            out.status := "ERR"
+            return out
+        }
+        if (hparts.Length >= 2)
+            out.used_q := String(hparts[2])
+        if (hparts.Length >= 3)
+            out.raw_cnt := Integer(this._Num(hparts[3]))
+        if (hparts.Length >= 4)
+            out.solid_cnt := Integer(this._Num(hparts[4]))
+
+        edges := []
+        i := 2
+        while (i <= lines.Length) {
+            line := String(lines[i])
+            i += 1
+            if (Trim(line) == "")
+                continue
+            fields := StrSplit(line, Chr(9))
+            if (fields.Length < 5)
+                continue
+            tp := String(fields[2])
+            gn := Trim(String(fields[3]))
+            pts_raw := String(fields[4])
+            extra_raw := (fields.Length >= 5) ? String(fields[5]) : ""
+            dn := (fields.Length >= 6) ? String(fields[6]) : ""
+
+            item_cand := EdgeGeometry.ExtractBRepFeatureCandidates(dn)
+            parsed := EdgeGeometry.ParseBRepDisplayName(dn)
+            brep_ref := {
+                __uclc_brep_ref: true,
+                dn: dn,
+                body_name: String(target_body_key),
+                result_tag: item_cand.result_tag
+            }
+            rec := this._BasicEdgeRecord(brep_ref, "", edges.Length + 1, dn, target_body_key)
+            rec.measured := true
+            rec.edge_type := tp
+            rec.result_tag := item_cand.result_tag
+            rec.faces := parsed.faces
+
+            pts := this._ParseCsvDoubles(pts_raw)
+            points_ok := this._PointsLookValid(pts)
+            rec.points_ok := points_ok
+            if (points_ok) {
+                rec.start := [pts[1] + 0.0, pts[2] + 0.0, pts[3] + 0.0]
+                rec.mid := [pts[4] + 0.0, pts[5] + 0.0, pts[6] + 0.0]
+                rec.end := [pts[7] + 0.0, pts[8] + 0.0, pts[9] + 0.0]
+            }
+
+            gn_num := -1
+            if IsNumber(gn)
+                gn_num := Integer(gn + 0.0)
+            if (gn == "L" || gn == "L2" || gn_num == 10) {
+                rec.is_line := true
+                if (points_ok) {
+                    u := EdgeGeometry.VecNormalize(EdgeGeometry.VecSub(rec.end, rec.start))
+                    if (EdgeGeometry.VecLen(u) > 1.0e-12)
+                        rec.dir := u
+                    dlen := EdgeGeometry.Dist(rec.start, rec.end)
+                    if (dlen > 0.0)
+                        rec.len := dlen
+                } else {
+                    extra := this._ParseCsvDoubles(extra_raw)
+                    if (gn == "L2") {
+                        if (extra.Length >= 1)
+                            rec.len := extra[1] + 0.0
+                        if (extra.Length >= 4) {
+                            u2 := EdgeGeometry.VecNormalize([extra[2] + 0.0, extra[3] + 0.0, extra[4] + 0.0])
+                            if (EdgeGeometry.VecLen(u2) > 1.0e-12)
+                                rec.dir := u2
+                        }
+                    } else {
+                        if (extra.Length >= 1)
+                            rec.len := extra[1] + 0.0
+                    }
+                }
+            } else if (gn_num == 9) {
+                rec.is_circle := true
+                extra := this._ParseCsvDoubles(extra_raw)
+                if (extra.Length >= 1)
+                    rec.len := extra[1] + 0.0
+                if (extra.Length >= 2)
+                    rec.r := extra[2] + 0.0
+                if (extra.Length >= 5)
+                    rec.center := [extra[3] + 0.0, extra[4] + 0.0, extra[5] + 0.0]
+                if (extra.Length >= 8) {
+                    u3 := EdgeGeometry.VecNormalize([extra[6] + 0.0, extra[7] + 0.0, extra[8] + 0.0])
+                    if (EdgeGeometry.VecLen(u3) > 1.0e-12)
+                        rec.axis := u3
+                }
+            } else {
+                rec.is_curve := (gn_num == 8)
+                extra := this._ParseCsvDoubles(extra_raw)
+                if (extra.Length >= 1)
+                    rec.len := extra[1] + 0.0
+            }
+            edges.Push(rec)
+        }
+        out.edges := edges
+        out.measured_cnt := edges.Length
+        return out
+    }
+
+    static _EnsureFaceGeomsInProcess(app, body_name, missing_keys, max_faces, max_ms, queries, face_geom_map := "") {
+        bn := Trim(String(body_name))
+        if (!IsObject(app) || bn == "")
+            return ""
+        if (!IsObject(missing_keys) || !(missing_keys is Array) || missing_keys.Length == 0)
+            return ""
+        queries_joined := this._JoinTab(queries)
+        if (queries_joined == "")
+            return ""
+        keys_joined := this._JoinTab(missing_keys)
+        if (keys_joined == "")
+            return ""
+        if (!(face_geom_map is Map))
+            face_geom_map := Map()
+        vbs := '
+(
+Function FmtNum(v)
+    On Error Resume Next
+    FmtNum = Replace(CStr(v), Chr(44), Chr(46))
+End Function
+
+Sub RestoreEnv(sel, backupRefs, backupCount, prevHso, prevRd)
+    On Error Resume Next
+    sel.Clear
+    Dim j, o
+    For j = 0 To backupCount - 1
+        If IsObject(backupRefs(j)) Then
+            Set o = backupRefs(j)
+            If Not (o Is Nothing) Then
+                sel.Add o
+            End If
+        End If
+    Next
+    CATIA.HSOSynchronized = prevHso
+    CATIA.RefreshDisplay = prevRd
+End Sub
+
+Function CATMain(bodyName, missingKeysJoined, maxFaces, maxMs, queriesJoined)
+    On Error Resume Next
+    Dim doc, part, sel, body
+    Dim backupRefs(), backupCount, c0, bi, it, r, rf
+    Dim prevHso, prevRd, tStart, dtMs
+    Dim qList, qi, q, usedQ, cnt, maxCnt
+    Dim missingArr, found(), remaining, mi, fk, i, dn, line
+    Dim spa, meas, gn, pl(8), ax(2), poa(8), ctr(2), ang
+    Dim outLines(), outCount
+
+    Set doc = CATIA.ActiveDocument
+    Set part = doc.Part
+    Set sel = doc.Selection
+
+    Set body = Nothing
+    Err.Clear
+    Set body = part.Bodies.Item(bodyName)
+    If Err.Number <> 0 Or Not IsObject(body) Then
+        CATMain = "ERR" & Chr(9) & "NO_BODY"
+        Exit Function
+    End If
+    If body Is Nothing Then
+        CATMain = "ERR" & Chr(9) & "NO_BODY"
+        Exit Function
+    End If
+
+    c0 = 0
+    Err.Clear
+    c0 = sel.Count2
+    If Err.Number <> 0 Then c0 = 0
+    ReDim backupRefs(0)
+    If c0 > 0 Then ReDim backupRefs(c0 - 1)
+    backupCount = c0
+    For bi = 1 To c0
+        Set it = Nothing
+        Err.Clear
+        Set it = sel.Item2(bi)
+        If Err.Number = 0 And IsObject(it) Then
+            Set r = Nothing
+            Err.Clear
+            Set r = it.Reference
+            If Err.Number <> 0 Or Not IsObject(r) Then
+                Err.Clear
+                Set r = Nothing
+                Set r = it.Value
+            End If
+            If Err.Number = 0 And IsObject(r) Then
+                If Not (r Is Nothing) Then
+                    Set backupRefs(bi - 1) = r
+                End If
+            End If
+        End If
+    Next
+
+    prevHso = True
+    Err.Clear
+    prevHso = CATIA.HSOSynchronized
+    If Err.Number <> 0 Then prevHso = True
+    prevRd = True
+    Err.Clear
+    prevRd = CATIA.RefreshDisplay
+    If Err.Number <> 0 Then prevRd = True
+    Err.Clear
+    CATIA.HSOSynchronized = False
+    CATIA.RefreshDisplay = False
+
+    tStart = Timer
+
+    usedQ = ""
+    qList = Split(queriesJoined, Chr(9))
+    For qi = 0 To UBound(qList)
+        q = qList(qi)
+        If Len(q) > 0 Then
+            Err.Clear
+            sel.Clear
+            sel.Add body
+            Err.Clear
+            sel.Search q
+            If Err.Number = 0 Then
+                cnt = 0
+                Err.Clear
+                cnt = sel.Count2
+                If Err.Number = 0 And cnt > 0 Then
+                    usedQ = q
+                    Exit For
+                End If
+            End If
+        End If
+    Next
+
+    If usedQ = "" Then
+        RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+        CATMain = "NOTFOUND"
+        Exit Function
+    End If
+
+    Set spa = Nothing
+    Err.Clear
+    Set spa = doc.GetWorkbench("SPAWorkbench")
+    If Err.Number <> 0 Or Not IsObject(spa) Then
+        RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+        CATMain = "ERR" & Chr(9) & "NO_SPA"
+        Exit Function
+    End If
+
+    missingArr = Split(missingKeysJoined, Chr(9))
+    ReDim found(UBound(missingArr))
+    remaining = 0
+    For mi = 0 To UBound(missingArr)
+        found(mi) = False
+        If Len(missingArr(mi)) > 0 Then remaining = remaining + 1
+    Next
+    ReDim outLines(UBound(missingArr))
+    outCount = 0
+
+    cnt = 0
+    Err.Clear
+    cnt = sel.Count2
+    If Err.Number <> 0 Then cnt = 0
+    maxCnt = cnt
+    If maxCnt > maxFaces Then maxCnt = maxFaces
+
+    For i = 1 To maxCnt
+        If remaining <= 0 Then Exit For
+        If (i Mod 32) = 1 Then
+            dtMs = (Timer - tStart) * 1000
+            If dtMs < 0 Then dtMs = dtMs + 86400000
+            If dtMs > maxMs Then Exit For
+        End If
+        Set it = Nothing
+        Err.Clear
+        Set it = sel.Item2(i)
+        If Err.Number = 0 And IsObject(it) Then
+            Set rf = Nothing
+            Err.Clear
+            Set rf = it.Reference
+            If Err.Number <> 0 Or Not IsObject(rf) Then
+                Err.Clear
+                Set rf = Nothing
+                Set rf = it.Value
+            End If
+            If Err.Number = 0 And IsObject(rf) Then
+                dn = ""
+                Err.Clear
+                dn = rf.DisplayName
+                If Err.Number <> 0 Then dn = ""
+                If Len(dn) = 0 Then
+                    Err.Clear
+                    dn = it.Name
+                    If Err.Number <> 0 Then dn = ""
+                End If
+                If Len(dn) > 0 Then
+                    For mi = 0 To UBound(missingArr)
+                        If found(mi) = False Then
+                            fk = missingArr(mi)
+                            If Len(fk) > 0 Then
+                                If InStr(1, dn, fk, 0) > 0 Then
+                                    line = ""
+                                    Set meas = Nothing
+                                    Err.Clear
+                                    Set meas = spa.GetMeasurable(rf)
+                                    If Err.Number = 0 And IsObject(meas) Then
+                                        gn = -1
+                                        Err.Clear
+                                        gn = meas.GeometryName
+                                        If Err.Number <> 0 Then gn = -1
+                                        If gn = 7 Then
+                                            Err.Clear
+                                            meas.GetPlane pl
+                                            If Err.Number = 0 Then
+                                                line = fk & Chr(9) & "plane" & Chr(9) & FmtNum(pl(0)) & Chr(44) & FmtNum(pl(1)) & Chr(44) & FmtNum(pl(2)) & Chr(44) & FmtNum(pl(3)) & Chr(44) & FmtNum(pl(4)) & Chr(44) & FmtNum(pl(5)) & Chr(44) & FmtNum(pl(6)) & Chr(44) & FmtNum(pl(7)) & Chr(44) & FmtNum(pl(8))
+                                            End If
+                                        ElseIf gn = 4 Then
+                                            Err.Clear
+                                            meas.GetAxis ax
+                                            If Err.Number = 0 Then
+                                                Err.Clear
+                                                meas.GetPointsOnAxis poa
+                                                If Err.Number = 0 Then
+                                                    line = fk & Chr(9) & "cylinder" & Chr(9) & FmtNum(poa(0)) & Chr(44) & FmtNum(poa(1)) & Chr(44) & FmtNum(poa(2)) & Chr(44) & FmtNum(ax(0)) & Chr(44) & FmtNum(ax(1)) & Chr(44) & FmtNum(ax(2))
+                                                End If
+                                            End If
+                                        ElseIf gn = 5 Then
+                                            Err.Clear
+                                            meas.GetCenter ctr
+                                            If Err.Number = 0 Then
+                                                line = fk & Chr(9) & "sphere" & Chr(9) & FmtNum(ctr(0)) & Chr(44) & FmtNum(ctr(1)) & Chr(44) & FmtNum(ctr(2))
+                                            End If
+                                        ElseIf gn = 6 Then
+                                            Err.Clear
+                                            meas.GetAxis ax
+                                            If Err.Number = 0 Then
+                                                Err.Clear
+                                                meas.GetPointsOnAxis poa
+                                                If Err.Number = 0 Then
+                                                    ang = 0
+                                                    Err.Clear
+                                                    ang = meas.Angle
+                                                    If Err.Number <> 0 Then ang = 0
+                                                    line = fk & Chr(9) & "cone" & Chr(9) & FmtNum(poa(0)) & Chr(44) & FmtNum(poa(1)) & Chr(44) & FmtNum(poa(2)) & Chr(44) & FmtNum(ax(0)) & Chr(44) & FmtNum(ax(1)) & Chr(44) & FmtNum(ax(2)) & Chr(44) & FmtNum(ang)
+                                                End If
+                                            End If
+                                        End If
+                                    End If
+                                    If Len(line) > 0 Then
+                                        outLines(outCount) = line
+                                        outCount = outCount + 1
+                                        found(mi) = True
+                                        remaining = remaining - 1
+                                        Exit For
+                                    End If
+                                End If
+                            End If
+                        End If
+                    Next
+                End If
+            End If
+        End If
+    Next
+
+    RestoreEnv sel, backupRefs, backupCount, prevHso, prevRd
+    If outCount > 0 Then
+        ReDim Preserve outLines(outCount - 1)
+        CATMain = "OK" & Chr(9) & usedQ & Chr(10) & Join(outLines, Chr(10))
+    Else
+        CATMain = "OK" & Chr(9) & usedQ
+    End If
+End Function
+)'
+        args := ""
+        try {
+            args := ComObjArray(12, 5)
+            args[0] := bn
+            args[1] := keys_joined
+            args[2] := Integer(Round(this._Num(max_faces)))
+            args[3] := Integer(Round(this._Num(max_ms)))
+            args[4] := queries_joined
+        } catch {
+            return ""
+        }
+        res_str := this._EvalVbs(app, vbs, args)
+        if (Trim(res_str) == "")
+            return ""
+        return this._ParseInProcessFacePayload(res_str, face_geom_map)
+    }
+
+    static _ParseInProcessFacePayload(payload, face_geom_map, missing := "") {
+        out := {
+            status: "ERR",
+            used_q: "",
+            resolved: []
+        }
+        if !(face_geom_map is Map)
+            face_geom_map := Map()
+        text := String(payload)
+        if (Trim(text) == "")
+            return out
+        text := StrReplace(text, "`r`n", "`n")
+        text := StrReplace(text, "`r", "`n")
+        lines := StrSplit(text, "`n")
+        if (lines.Length == 0)
+            return out
+        hparts := StrSplit(String(lines[1]), Chr(9))
+        status := Trim(String(hparts[1]))
+        out.status := status
+        if (status != "OK")
+            return out
+        if (hparts.Length >= 2)
+            out.used_q := String(hparts[2])
+
+        resolved := []
+        i := 2
+        while (i <= lines.Length) {
+            line := String(lines[i])
+            i += 1
+            if (Trim(line) == "")
+                continue
+            fields := StrSplit(line, Chr(9))
+            if (fields.Length < 3)
+                continue
+            fk := String(fields[1])
+            kind := StrLower(Trim(String(fields[2])))
+            csv := String(fields[3])
+            if (fk == "" || face_geom_map.Has(fk))
+                continue
+            vals := this._ParseCsvDoubles(csv)
+            geom := {
+                kind: "",
+                normal: [0.0, 0.0, 0.0],
+                origin: [0.0, 0.0, 0.0],
+                axis: [0.0, 0.0, 0.0],
+                center: [0.0, 0.0, 0.0],
+                half_angle_deg: ""
+            }
+            valid := false
+            if (kind == "plane" && vals.Length >= 9) {
+                origin := [vals[1] + 0.0, vals[2] + 0.0, vals[3] + 0.0]
+                u := [vals[4] + 0.0, vals[5] + 0.0, vals[6] + 0.0]
+                v := [vals[7] + 0.0, vals[8] + 0.0, vals[9] + 0.0]
+                cn := EdgeGeometry.VecCross(u, v)
+                if (EdgeGeometry.VecLen(cn) > 1.0e-12) {
+                    geom.kind := "plane"
+                    geom.origin := origin
+                    geom.normal := EdgeGeometry.VecNormalize(cn)
+                    valid := true
+                }
+            } else if (kind == "cylinder" && vals.Length >= 6) {
+                origin := [vals[1] + 0.0, vals[2] + 0.0, vals[3] + 0.0]
+                ax := [vals[4] + 0.0, vals[5] + 0.0, vals[6] + 0.0]
+                ua := EdgeGeometry.VecNormalize(ax)
+                if (EdgeGeometry.VecLen(ua) > 1.0e-12) {
+                    geom.kind := "cylinder"
+                    geom.origin := origin
+                    geom.axis := ua
+                    valid := true
+                }
+            } else if (kind == "sphere" && vals.Length >= 3) {
+                geom.kind := "sphere"
+                geom.center := [vals[1] + 0.0, vals[2] + 0.0, vals[3] + 0.0]
+                valid := true
+            } else if (kind == "cone" && vals.Length >= 7) {
+                origin := [vals[1] + 0.0, vals[2] + 0.0, vals[3] + 0.0]
+                ax := [vals[4] + 0.0, vals[5] + 0.0, vals[6] + 0.0]
+                ua := EdgeGeometry.VecNormalize(ax)
+                if (EdgeGeometry.VecLen(ua) > 1.0e-12) {
+                    geom.kind := "cone"
+                    geom.origin := origin
+                    geom.axis := ua
+                    ang := vals[7] + 0.0
+                    if (ang > 0.0 && ang < 90.0)
+                        geom.half_angle_deg := ang
+                    valid := true
+                }
+            }
+            if (valid) {
+                face_geom_map[fk] := geom
+                resolved.Push(fk)
+                if (IsObject(missing) && (missing is Map) && missing.Has(fk))
+                    missing.Delete(fk)
+            }
+        }
+        out.resolved := resolved
+        return out
+    }
+
+    static _ApplyBrepSelectionInProcess(app, body_name, target_dns, append, queries) {
+        bn := Trim(String(body_name))
+        if (!IsObject(app) || bn == "")
+            return false
+        if (!IsObject(target_dns) || !(target_dns is Array) || target_dns.Length == 0)
+            return true
+        queries_joined := this._JoinTab(queries)
+        if (queries_joined == "")
+            return false
+        wrapped := Chr(10)
+        for dn in target_dns {
+            s := String(dn)
+            if (s != "")
+                wrapped .= s . Chr(10)
+        }
+        vbs := '
+(
+Function CATMain(bodyName, wrappedTargets, appendFlag, queriesJoined)
+    On Error Resume Next
+    Dim doc, part, sel, body
+    Dim keepRefs(), keepCount, c0, bi, it, r
+    Dim prevHso, prevRd
+    Dim qList, qi, q, usedQ, cnt
+    Dim hitRefs(), hitCount, i, tp, dn, ki, hi, o
+
+    Set doc = CATIA.ActiveDocument
+    Set part = doc.Part
+    Set sel = doc.Selection
+
+    Set body = Nothing
+    Err.Clear
+    Set body = part.Bodies.Item(bodyName)
+    If Err.Number <> 0 Or Not IsObject(body) Then
+        CATMain = "ERR" & Chr(9) & "NO_BODY"
+        Exit Function
+    End If
+    If body Is Nothing Then
+        CATMain = "ERR" & Chr(9) & "NO_BODY"
+        Exit Function
+    End If
+
+    ReDim keepRefs(0)
+    keepCount = 0
+    If appendFlag <> 0 Then
+        c0 = 0
+        Err.Clear
+        c0 = sel.Count2
+        If Err.Number <> 0 Then c0 = 0
+        If c0 > 0 Then
+            ReDim keepRefs(c0 - 1)
+            For bi = 1 To c0
+                Set it = Nothing
+                Err.Clear
+                Set it = sel.Item2(bi)
+                If Err.Number = 0 And IsObject(it) Then
+                    Set r = Nothing
+                    Err.Clear
+                    Set r = it.Reference
+                    If Err.Number <> 0 Or Not IsObject(r) Then
+                        Err.Clear
+                        Set r = Nothing
+                        Set r = it.Value
+                    End If
+                    If Err.Number = 0 And IsObject(r) Then
+                        If Not (r Is Nothing) Then
+                            Set keepRefs(keepCount) = r
+                            keepCount = keepCount + 1
+                        End If
+                    End If
+                End If
+            Next
+        End If
+    End If
+
+    prevHso = True
+    Err.Clear
+    prevHso = CATIA.HSOSynchronized
+    If Err.Number <> 0 Then prevHso = True
+    prevRd = True
+    Err.Clear
+    prevRd = CATIA.RefreshDisplay
+    If Err.Number <> 0 Then prevRd = True
+    Err.Clear
+    CATIA.HSOSynchronized = False
+    CATIA.RefreshDisplay = False
+
+    usedQ = ""
+    qList = Split(queriesJoined, Chr(9))
+    For qi = 0 To UBound(qList)
+        q = qList(qi)
+        If Len(q) > 0 Then
+            Err.Clear
+            sel.Clear
+            sel.Add body
+            Err.Clear
+            sel.Search q
+            If Err.Number = 0 Then
+                cnt = 0
+                Err.Clear
+                cnt = sel.Count2
+                If Err.Number = 0 And cnt > 0 Then
+                    usedQ = q
+                    Exit For
+                End If
+            End If
+        End If
+    Next
+
+    ReDim hitRefs(0)
+    hitCount = 0
+    If usedQ <> "" Then
+        cnt = 0
+        Err.Clear
+        cnt = sel.Count2
+        If Err.Number <> 0 Then cnt = 0
+        If cnt > 0 Then ReDim hitRefs(cnt - 1)
+        For i = 1 To cnt
+            Set it = Nothing
+            Err.Clear
+            Set it = sel.Item2(i)
+            If Err.Number = 0 And IsObject(it) Then
+                tp = ""
+                Err.Clear
+                tp = it.Type
+                If Err.Number <> 0 Then tp = ""
+                If InStr(1, tp, "TriDimFeatEdge", 1) > 0 Then
+                    Set r = Nothing
+                    Err.Clear
+                    Set r = it.Reference
+                    If Err.Number = 0 And IsObject(r) Then
+                        dn = ""
+                        Err.Clear
+                        dn = r.DisplayName
+                        If Err.Number <> 0 Then dn = ""
+                        If Len(dn) > 0 Then
+                            If InStr(1, wrappedTargets, Chr(10) & dn & Chr(10), 0) > 0 Then
+                                Set hitRefs(hitCount) = r
+                                hitCount = hitCount + 1
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        Next
+    End If
+
+    Err.Clear
+    sel.Clear
+    If appendFlag <> 0 Then
+        For ki = 0 To keepCount - 1
+            Set o = Nothing
+            Err.Clear
+            Set o = keepRefs(ki)
+            If Err.Number = 0 And IsObject(o) Then
+                If Not (o Is Nothing) Then
+                    sel.Add o
+                End If
+            End If
+        Next
+    End If
+    For hi = 0 To hitCount - 1
+        Set o = Nothing
+        Err.Clear
+        Set o = hitRefs(hi)
+        If Err.Number = 0 And IsObject(o) Then
+            If Not (o Is Nothing) Then
+                sel.Add o
+            End If
+        End If
+    Next
+
+    Err.Clear
+    CATIA.HSOSynchronized = prevHso
+    CATIA.RefreshDisplay = prevRd
+
+    CATMain = "OK" & Chr(9) & CStr(hitCount)
+End Function
+)'
+        args := ""
+        try {
+            args := ComObjArray(12, 4)
+            args[0] := bn
+            args[1] := wrapped
+            args[2] := append ? 1 : 0
+            args[3] := queries_joined
+        } catch {
+            return false
+        }
+        res_str := this._EvalVbs(app, vbs, args)
+        if (Trim(res_str) == "")
+            return false
+        lines := StrSplit(StrReplace(StrReplace(res_str, "`r`n", "`n"), "`r", "`n"), "`n")
+        if (lines.Length == 0)
+            return false
+        hparts := StrSplit(String(lines[1]), Chr(9))
+        if (Trim(String(hparts[1])) != "OK")
+            return false
+        hit_cnt := 0
+        if (hparts.Length >= 2)
+            hit_cnt := Integer(this._Num(hparts[2]))
+        return (hit_cnt > 0)
     }
 }

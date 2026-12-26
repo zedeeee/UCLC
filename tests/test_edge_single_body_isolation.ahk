@@ -329,6 +329,131 @@ AssertTrue(CatiaEdgeService._IsDialogCandidateWindow(100, root_win, root_win, "#
 AssertTrue(CatiaEdgeService._IsDialogCandidateWindow(110, root_win, root_win, "CATDlgClass", "") == false, "empty title excluded")
 
 ; =============================================================================
+; 6. In-process SystemService.Evaluate payload parsers (offline)
+; =============================================================================
+
+TAB := Chr(9)
+LF := Chr(10)
+target_body := "几何体.2"
+dn_line := "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;0);None:();Cf11:());Face:(Brp:(Pad.1;1);None:();Cf11:());None:(Limits1:();Limits2:());Cf11:());Pad.1_ResultOUT;Z0;G7600)"
+dn_circle := "Selection_REdge:(Edge:(Face:(Brp:(Pad.2;0);None:();Cf11:());None:();Cf11:());Pad.2_ResultOUT;Z0;G7600)"
+dn_curve := "Selection_REdge:(Edge:(Face:(Brp:(Pocket.1;2);None:();Cf11:());Face:(Brp:(Pad.1;0);None:();Cf11:());None:(Limits1:();Limits2:());Cf11:());Chamfer.1_ResultOUT;Z0;G7600)"
+
+row_line := "1" . TAB . "RectilinearTriDimFeatEdge" . TAB . "L" . TAB . "0,0,0,5,0,0,10,0,0" . TAB . "" . TAB . dn_line
+row_circle := "2" . TAB . "CircleTriDimFeatEdge" . TAB . "9" . TAB . "10,0,0,0,10,0,-10,0,0" . TAB . "62.8318,10,0,0,0,0,0,1" . TAB . dn_circle
+row_curve := "3" . TAB . "TriDimFeatEdge" . TAB . "8" . TAB . "0,0,0,2,1,0,4,0,0" . TAB . "12.5,0,0,0,0,0,0,0" . TAB . dn_curve
+payload_ok := "OK" . TAB . "Topology.Edge,sel" . TAB . "3" . TAB . "3" . LF . row_line . LF . row_circle . LF . row_curve
+
+parsed_ok := CatiaEdgeService._ParseInProcessEdgePayload(payload_ok, target_body)
+AssertEq(parsed_ok.status, "OK", "edge payload OK status")
+AssertEq(parsed_ok.used_q, "Topology.Edge,sel", "edge payload OK used_q")
+AssertEq(parsed_ok.raw_cnt, 3, "edge payload OK raw_cnt")
+AssertEq(parsed_ok.solid_cnt, 3, "edge payload OK solid_cnt")
+AssertEq(parsed_ok.edges.Length, 3, "edge payload OK edges length")
+e_line := parsed_ok.edges[1]
+AssertTrue(e_line.is_line == true, "edge payload line is_line")
+AssertTrue(_Approx(e_line.len, 10.0, 1.0e-6), "edge payload line len == 10")
+AssertTrue(_Approx(e_line.dir[1], 1.0, 1.0e-6) && _Approx(e_line.dir[3], 0.0, 1.0e-6), "edge payload line dir derived from start/end")
+AssertTrue(e_line.points_ok == true, "edge payload line points_ok")
+AssertTrue(e_line.measured == true, "edge payload line measured")
+AssertEq(e_line.edge_type, "RectilinearTriDimFeatEdge", "edge payload line edge_type")
+AssertEq(e_line.result_tag, "Pad.1_ResultOUT", "edge payload line result_tag")
+AssertEq(e_line.faces.Length, 2, "edge payload line faces parsed")
+AssertTrue(CatiaEdgeService._IsBrepRefDescriptor(e_line.ref), "edge payload line ref is brep descriptor")
+AssertEq(e_line.ref.dn, dn_line, "edge payload line ref dn")
+AssertEq(e_line.ref.body_name, target_body, "edge payload line ref body_name")
+AssertEq(e_line.ref.result_tag, "Pad.1_ResultOUT", "edge payload line ref result_tag")
+e_circle := parsed_ok.edges[2]
+AssertTrue(e_circle.is_circle == true, "edge payload circle is_circle")
+AssertTrue(_Approx(e_circle.r, 10.0, 1.0e-6), "edge payload circle radius == 10")
+AssertTrue(_Approx(e_circle.len, 62.8318, 1.0e-6), "edge payload circle len")
+AssertTrue(_Approx(e_circle.center[1], 0.0, 1.0e-6) && _Approx(e_circle.center[2], 0.0, 1.0e-6) && _Approx(e_circle.center[3], 0.0, 1.0e-6), "edge payload circle center")
+AssertTrue(_Approx(e_circle.axis[1], 0.0, 1.0e-6) && _Approx(e_circle.axis[2], 0.0, 1.0e-6) && _Approx(e_circle.axis[3], 1.0, 1.0e-6), "edge payload circle axis normalized")
+AssertEq(e_circle.ref.body_name, target_body, "edge payload circle ref body_name")
+AssertEq(e_circle.result_tag, "Pad.2_ResultOUT", "edge payload circle result_tag")
+e_curve := parsed_ok.edges[3]
+AssertTrue(e_curve.is_curve == true, "edge payload curve is_curve")
+AssertTrue(_Approx(e_curve.len, 12.5, 1.0e-6), "edge payload curve len")
+AssertEq(e_curve.ref.dn, dn_curve, "edge payload curve ref dn")
+AssertEq(e_curve.ref.result_tag, "Chamfer.1_ResultOUT", "edge payload curve ref result_tag")
+
+payload_fused := "FUSED" . TAB . "'拓扑'.'边线',sel" . TAB . "3001" . TAB . "2600"
+p_fused := CatiaEdgeService._ParseInProcessEdgePayload(payload_fused, target_body)
+AssertEq(p_fused.status, "FUSED", "edge payload FUSED status")
+AssertEq(p_fused.used_q, "'拓扑'.'边线',sel", "edge payload FUSED used_q")
+AssertEq(p_fused.raw_cnt, 3001, "edge payload FUSED raw_cnt")
+AssertEq(p_fused.solid_cnt, 2600, "edge payload FUSED solid_cnt")
+AssertEq(p_fused.edges.Length, 0, "edge payload FUSED no edges")
+
+payload_timeout := "TIMEOUT" . TAB . "Topology.Edge,sel" . TAB . "120" . TAB . "174"
+p_timeout := CatiaEdgeService._ParseInProcessEdgePayload(payload_timeout, target_body)
+AssertEq(p_timeout.status, "TIMEOUT", "edge payload TIMEOUT status")
+AssertEq(p_timeout.measured_cnt, 120, "edge payload TIMEOUT measured_cnt")
+AssertEq(p_timeout.solid_cnt, 174, "edge payload TIMEOUT solid_cnt")
+
+payload_empty := "EMPTY" . TAB . "Topology.Edge,sel" . TAB . "42"
+p_empty := CatiaEdgeService._ParseInProcessEdgePayload(payload_empty, target_body)
+AssertEq(p_empty.status, "EMPTY", "edge payload EMPTY status")
+AssertEq(p_empty.raw_cnt, 42, "edge payload EMPTY raw_cnt")
+
+p_err := CatiaEdgeService._ParseInProcessEdgePayload("ERR" . TAB . "NO_BODY", target_body)
+AssertEq(p_err.status, "ERR", "edge payload ERR status")
+p_notfound := CatiaEdgeService._ParseInProcessEdgePayload("NOTFOUND", target_body)
+AssertEq(p_notfound.status, "NOTFOUND", "edge payload NOTFOUND status")
+
+row_l2 := "1" . TAB . "RectilinearTriDimFeatEdge" . TAB . "L2" . TAB . "" . TAB . "7.5,0,0,1" . TAB . dn_line
+payload_l2 := "OK" . TAB . "Topology.Edge,sel" . TAB . "1" . TAB . "1" . LF . row_l2
+p_l2 := CatiaEdgeService._ParseInProcessEdgePayload(payload_l2, target_body)
+AssertEq(p_l2.edges.Length, 1, "edge payload L2 row count")
+AssertTrue(p_l2.edges[1].is_line == true, "edge payload L2 is_line")
+AssertTrue(_Approx(p_l2.edges[1].len, 7.5, 1.0e-6), "edge payload L2 len")
+AssertTrue(_Approx(p_l2.edges[1].dir[3], 1.0, 1.0e-6), "edge payload L2 dir")
+
+; ---- Face geometry payload ----
+fk_plane := "Brp:(Pad.1;0)"
+fk_cyl := "Brp:(Pad.1;1)"
+fk_sph := "Brp:(Pad.1;2)"
+fk_cone := "Brp:(Pad.1;3)"
+frow_plane := fk_plane . TAB . "plane" . TAB . "1,2,3,1,0,0,0,1,0"
+frow_cyl := fk_cyl . TAB . "cylinder" . TAB . "0,0,0,0,0,1"
+frow_sph := fk_sph . TAB . "sphere" . TAB . "1,2,3"
+frow_cone := fk_cone . TAB . "cone" . TAB . "0,0,0,0,1,0,15"
+fpayload := "OK" . TAB . "Topology.Face,sel" . LF . frow_plane . LF . frow_cyl . LF . frow_sph . LF . frow_cone
+fg_map := Map()
+fmissing := Map()
+fmissing[fk_plane] := true
+fmissing[fk_cyl] := true
+fmissing[fk_sph] := true
+fmissing[fk_cone] := true
+fp := CatiaEdgeService._ParseInProcessFacePayload(fpayload, fg_map, fmissing)
+AssertEq(fp.status, "OK", "face payload OK status")
+AssertEq(fp.used_q, "Topology.Face,sel", "face payload used_q")
+AssertEq(fg_map.Count, 4, "face payload resolved all 4 faces")
+AssertEq(fp.resolved.Length, 4, "face payload resolved list length")
+AssertEq(fmissing.Count, 0, "face payload deletes resolved keys from missing")
+g_plane := fg_map[fk_plane]
+AssertEq(g_plane.kind, "plane", "face plane kind")
+AssertTrue(_Approx(g_plane.origin[1], 1.0, 1.0e-6) && _Approx(g_plane.origin[2], 2.0, 1.0e-6) && _Approx(g_plane.origin[3], 3.0, 1.0e-6), "face plane origin")
+AssertTrue(_Approx(g_plane.normal[1], 0.0, 1.0e-6) && _Approx(g_plane.normal[2], 0.0, 1.0e-6) && _Approx(g_plane.normal[3], 1.0, 1.0e-6), "face plane normal = normalize(u x v)")
+g_cyl := fg_map[fk_cyl]
+AssertEq(g_cyl.kind, "cylinder", "face cylinder kind")
+AssertTrue(_Approx(g_cyl.origin[1], 0.0, 1.0e-6) && _Approx(g_cyl.origin[3], 0.0, 1.0e-6), "face cylinder origin")
+AssertTrue(_Approx(g_cyl.axis[3], 1.0, 1.0e-6), "face cylinder axis normalized")
+g_sph := fg_map[fk_sph]
+AssertEq(g_sph.kind, "sphere", "face sphere kind")
+AssertTrue(_Approx(g_sph.center[1], 1.0, 1.0e-6) && _Approx(g_sph.center[2], 2.0, 1.0e-6) && _Approx(g_sph.center[3], 3.0, 1.0e-6), "face sphere center")
+g_cone := fg_map[fk_cone]
+AssertEq(g_cone.kind, "cone", "face cone kind")
+AssertTrue(_Approx(g_cone.axis[2], 1.0, 1.0e-6), "face cone axis normalized")
+AssertTrue(_Approx(g_cone.half_angle_deg, 15.0, 1.0e-6), "face cone half_angle_deg")
+
+; ---- BRep ref descriptor detection ----
+AssertTrue(CatiaEdgeService._IsBrepRefDescriptor({ __uclc_brep_ref: true, dn: "x", body_name: "b" }) == true, "_IsBrepRefDescriptor true for descriptor")
+AssertTrue(CatiaEdgeService._IsBrepRefDescriptor({ dn: "x", body_name: "b" }) == false, "_IsBrepRefDescriptor false for plain object")
+AssertTrue(CatiaEdgeService._IsBrepRefDescriptor("Selection_REdge:(x)") == false, "_IsBrepRefDescriptor false for string")
+AssertTrue(CatiaEdgeService._IsBrepRefDescriptor({ __uclc_brep_ref: false }) == false, "_IsBrepRefDescriptor false when flag false")
+
+; =============================================================================
 ; Summary
 ; =============================================================================
 
@@ -363,6 +488,10 @@ _ArrIndexOf(arr, val) {
 
 _ArrContains(arr, val) {
     return _ArrIndexOf(arr, val) > 0
+}
+
+_Approx(a, b, tol := 1.0e-6) {
+    return Abs(a - b) <= tol
 }
 
 class MockCollection {

@@ -398,8 +398,49 @@ class EdgeGeometry {
     ; =========================================================================
 
     /**
+     * 端点有效性校验（防止 [0,0,0] 原点簇污染）。
+     * 无效情形：points_ok 为假；缺少 start/end；起终点均为原点且非圆且长度为零。
+     */
+    static _HasValidEndpoints(edge_rec) {
+        if (!IsObject(edge_rec))
+            return false
+        if (this._PropHas(edge_rec, "points_ok") && !this._PropGet(edge_rec, "points_ok", true))
+            return false
+        if (!this._PropHas(edge_rec, "start") || !this._PropHas(edge_rec, "end"))
+            return false
+        p0 := this._ToVec3(this._PropGet(edge_rec, "start", ""))
+        p2 := this._ToVec3(this._PropGet(edge_rec, "end", ""))
+        if (!p0 || !p2)
+            return false
+        zero0 := (Abs(p0[1]) <= this._EPS && Abs(p0[2]) <= this._EPS && Abs(p0[3]) <= this._EPS)
+        zero2 := (Abs(p2[1]) <= this._EPS && Abs(p2[2]) <= this._EPS && Abs(p2[3]) <= this._EPS)
+        if (zero0 && zero2)
+            return false
+        return true
+    }
+
+    /**
+     * 写死排除相切/边界/非锐边（BorderREdge、BEdge:、面数<2、smooth）。
+     * @return { excluded: bool, is_unknown: bool, reason: "border"|"smooth"|"unknown"|"sharp" }
+     */
+    static _IsExcludedNonSharpEdge(edge_rec, face_geom_map, sharp_tol_deg := 5.0, keep_unknown_sharp := true) {
+        dn := String(this._PropGet(edge_rec, "display_name", ""))
+        if (InStr(dn, "BorderREdge", false) || InStr(dn, "BEdge:", false))
+            return { excluded: true, is_unknown: false, reason: "border" }
+        if (this._EnsureFaceKeys(edge_rec).Length < 2)
+            return { excluded: true, is_unknown: false, reason: "border" }
+        cls := this.ClassifySharpness(edge_rec, face_geom_map, sharp_tol_deg)
+        if (cls == "smooth")
+            return { excluded: true, is_unknown: false, reason: "smooth" }
+        if (cls == "unknown")
+            return { excluded: !keep_unknown_sharp, is_unknown: true, reason: "unknown" }
+        return { excluded: false, is_unknown: false, reason: "sharp" }
+    }
+
+    /**
      * 网格桶（Floor(coord/eps)）+ 27 邻格精确 DistSq<=eps^2 聚类。
      * 返回 { start_vids, end_vids, vid_to_edges }
+     * 无效边（_HasValidEndpoints 为假）保留索引占位 0，不参与聚类也不进入 vid_to_edges。
      * 闭合整圆（start 与 end 同簇）在 vid_to_edges 中只出现一次，不产生自环重复。
      */
     static BuildVertexClusters(edges, eps := 0.01) {
@@ -419,6 +460,11 @@ class EdgeGeometry {
         Loop n {
             idx := A_Index
             e := edges[idx]
+            if (!this._HasValidEndpoints(e)) {
+                start_vids.Push(0)
+                end_vids.Push(0)
+                continue
+            }
             p_start := this._ToVec3(this._PropGet(e, "start", ""))
             p_end := this._ToVec3(this._PropGet(e, "end", ""))
             if (!p_start)
@@ -520,6 +566,8 @@ class EdgeGeometry {
             else
                 return result
         }
+        if (!this._HasValidEndpoints(face_edges[seed_pos]))
+            return result
 
         cl := this.BuildVertexClusters(face_edges, vertex_eps)
         parent := []
@@ -540,6 +588,8 @@ class EdgeGeometry {
         root := this._DsuFind(parent, seed_pos)
         Loop m {
             pos := A_Index
+            if !this._HasValidEndpoints(face_edges[pos])
+                continue
             if (this._DsuFind(parent, pos) == root) {
                 if (use_orig)
                     result.Push(Floor(this._PropGet(face_edges[pos], "index", pos) + 0.0))
@@ -648,9 +698,11 @@ class EdgeGeometry {
                 extras.Push(idx)
             }
         } else if (mode == "loop") {
-            extras := this._MatchLoop(seed_edge, all_edges, cfg)
+            res := this._MatchLoop(seed_edge, all_edges, cfg, face_geom_map)
+            res.mode := "loop"
+            return res
         } else if (mode == "ring") {
-            extras := this._MatchRing(seed_edge, all_edges, cfg)
+            return this._MatchRing(seed_edge, all_edges, cfg, face_geom_map)
         } else if (mode == "curve_same_radius" || mode == "curve_same_radius_axis" || mode == "curve_same_len") {
             len_tol := this._CfgGet(cfg, "len_tol_mm", 0.1)
             strict_dir_tol := this._CfgGet(cfg, "strict_dir_tol_deg", 0.1)
@@ -693,7 +745,9 @@ class EdgeGeometry {
                 }
             }
         } else if (mode == "curve_loop") {
-            extras := this._MatchLoop(seed_edge, all_edges, cfg)
+            res := this._MatchLoop(seed_edge, all_edges, cfg, face_geom_map)
+            res.mode := "curve_loop"
+            return res
         } else {
             return { ok: false, mode: mode, matched_indices: [seed_idx], unknown_count: 0, message: "unsupported mode: " . mode }
         }
@@ -738,87 +792,307 @@ class EdgeGeometry {
     ; Loop 模式（两端迭代推进，内夹角 > 90 且严格唯一胜出）
     ; =========================================================================
 
-    static _MatchLoop(seed_edge, all_edges, cfg) {
-        extras := []
+    static _MatchLoop(seed_edge, all_edges, cfg, face_geom_map := "") {
         if (!IsObject(all_edges) || all_edges.Length == 0)
-            return extras
+            return { ok: false, mode: "loop", seed_idx: 0, matched_indices: [], chain_a: [], chain_b: [], is_closed: false, stop_a: "not_found", stop_b: "not_found", count_a: 0, count_b: 0, unknown_count: 0, message: "边集合为空" }
         seed_idx := this._EdgeIndex(seed_edge, all_edges)
         if (seed_idx <= 0 || seed_idx > all_edges.Length)
-            return extras
+            return { ok: false, mode: "loop", seed_idx: 0, matched_indices: [], chain_a: [], chain_b: [], is_closed: false, stop_a: "not_found", stop_b: "not_found", count_a: 0, count_b: 0, unknown_count: 0, message: "种子边不在候选边集合中" }
+
+        if (!this._HasValidEndpoints(seed_edge))
+            return { ok: true, mode: "loop", seed_idx: seed_idx, matched_indices: [seed_idx], chain_a: [], chain_b: [], is_closed: false, stop_a: "invalid_seed", stop_b: "invalid_seed", count_a: 0, count_b: 0, unknown_count: 0, message: "种子边端点无效，无法串接 Loop" }
 
         vertex_eps := this._CfgGet(cfg, "vertex_eps", 0.01)
         max_steps := this._CfgGet(cfg, "max_steps", 10000)
         if (!IsNumber(max_steps) || max_steps <= 0)
             max_steps := 10000
-        tie_tol := 0.01
+        tie_tol := this._CfgGet(cfg, "tie_tol", 0.01)
+        sharp_tol := this._CfgGet(cfg, "sharp_angle_tol_deg", this._CfgGet(cfg, "sharp_tol_deg", 5.0))
+        keep_unknown := this._CfgGet(cfg, "keep_unknown_sharp", true)
 
         cl := this.BuildVertexClusters(all_edges, vertex_eps)
         tangents := Map()
         selected := Map()
         selected[seed_idx] := true
 
-        seed_t := this._EdgeTangents(tangents, all_edges, seed_idx)
         seed_sv := cl.start_vids[seed_idx]
         seed_ev := cl.end_vids[seed_idx]
+        if (seed_sv == seed_ev) {
+            ; 种子边自身为闭合整圆
+            return { ok: true, mode: "loop", seed_idx: seed_idx, matched_indices: [seed_idx], chain_a: [], chain_b: [], is_closed: true, stop_a: "closed", stop_b: "closed", count_a: 0, count_b: 0, unknown_count: 0, message: "Loop 闭合（共 1 条边）" }
+        }
 
-        for side in [0, 1] {
-            if (side == 0) {
-                at_vid := seed_sv
-                cur_out := seed_t.start_out
-            } else {
-                at_vid := seed_ev
-                cur_out := seed_t.end_out
+        seed_t := this._EdgeTangents(tangents, all_edges, seed_idx)
+
+        a := this._WalkOneSide(seed_idx, seed_sv, seed_t.start_out, seed_ev, all_edges, cl, tangents, selected, face_geom_map, sharp_tol, keep_unknown, max_steps, tie_tol)
+        chain_a := []
+        chain_b := []
+        stop_a := a.stop
+        stop_b := ""
+        is_closed := false
+        unknown_count := a.unknown_count
+
+        if (a.is_closed) {
+            is_closed := true
+            full := a.chain
+            half := Ceil(full.Length / 2)
+            i := 1
+            while (i <= half) {
+                chain_a.Push(full[i])
+                i += 1
             }
-            cur_idx := seed_idx
-            steps := 0
-
-            while (steps < max_steps) {
-                steps += 1
-                if (this.VecLen(cur_out) <= this._EPS)
-                    break
-                adj := cl.vid_to_edges.Has(at_vid) ? cl.vid_to_edges[at_vid] : []
-                cand_list := []
-                for eidx in adj {
-                    if (eidx == cur_idx || selected.Has(eidx))
-                        continue
-                    et := this._EdgeTangents(tangents, all_edges, eidx)
-                    cand_out := this._OutwardAtVertex(cl, eidx, at_vid, et)
-                    if (!IsObject(cand_out))
-                        continue
-                    if (this.VecLen(cand_out) <= this._EPS)
-                        continue
-                    ang := this.OutwardInteriorAngleDeg(cur_out, cand_out)
-                    if (ang <= 90.0)
-                        continue
-                    cand_list.Push({ idx: eidx, angle: ang })
+            i := full.Length
+            while (i > half) {
+                chain_b.Push(full[i])
+                i -= 1
+            }
+            stop_a := "closed"
+            stop_b := "closed"
+        } else {
+            chain_a := a.chain
+            b := this._WalkOneSide(seed_idx, seed_ev, seed_t.end_out, seed_sv, all_edges, cl, tangents, selected, face_geom_map, sharp_tol, keep_unknown, max_steps, tie_tol)
+            unknown_count += b.unknown_count
+            if (b.is_closed) {
+                is_closed := true
+                full := b.chain
+                half := Ceil(full.Length / 2)
+                i := 1
+                while (i <= half) {
+                    chain_b.Push(full[i])
+                    i += 1
                 }
-                if (cand_list.Length == 0)
-                    break
-                this._SortCandsDesc(cand_list)
-                if (cand_list.Length >= 2) {
-                    if ((cand_list[1].angle - cand_list[2].angle) <= tie_tol)
-                        break
+                i := full.Length
+                while (i > half) {
+                    chain_a.Push(full[i])
+                    i -= 1
                 }
-                win := Floor(cand_list[1].idx + 0.0)
-                extras.Push(win)
-                selected[win] := true
-
-                w_sv := cl.start_vids[win]
-                w_ev := cl.end_vids[win]
-                wt := this._EdgeTangents(tangents, all_edges, win)
-                if (w_sv == w_ev)
-                    break
-                if (w_sv == at_vid) {
-                    at_vid := w_ev
-                    cur_out := wt.end_out
-                } else {
-                    at_vid := w_sv
-                    cur_out := wt.start_out
-                }
-                cur_idx := win
+                stop_a := "closed"
+                stop_b := "closed"
+            } else {
+                chain_b := b.chain
+                stop_b := b.stop
             }
         }
-        return extras
+
+        matched := []
+        seen := Map()
+        seen[seed_idx] := true
+        matched.Push(seed_idx)
+        for v in chain_a {
+            i := Floor(v + 0.0)
+            if (i >= 1 && !seen.Has(i)) {
+                seen[i] := true
+                matched.Push(i)
+            }
+        }
+        for v in chain_b {
+            i := Floor(v + 0.0)
+            if (i >= 1 && !seen.Has(i)) {
+                seen[i] := true
+                matched.Push(i)
+            }
+        }
+
+        if (is_closed) {
+            message := Format("Loop 闭合（共 {} 条边）", matched.Length)
+        } else {
+            message := Format("A 侧{}，B 侧{}（共 {} 条边）", this._LoopStopText(stop_a), this._LoopStopText(stop_b), matched.Length)
+        }
+
+        return {
+            ok: true,
+            mode: "loop",
+            seed_idx: seed_idx,
+            matched_indices: matched,
+            chain_a: chain_a,
+            chain_b: chain_b,
+            is_closed: is_closed,
+            stop_a: stop_a,
+            stop_b: stop_b,
+            count_a: chain_a.Length,
+            count_b: chain_b.Length,
+            unknown_count: unknown_count,
+            message: message
+        }
+    }
+
+    /**
+     * 从指定一侧沿顶点推进：每条边内夹角 > 90 且严格唯一胜出；
+     * 胜出候选若为相切/边界/被排除边则立即停止在该边之前。
+     * other_seed_vid 为种子边另一端 vid，其他端回到此处即判定闭合环。
+     */
+    static _WalkOneSide(seed_idx, start_vid, start_out, other_seed_vid, all_edges, cl, tangents, selected, face_geom_map, sharp_tol, keep_unknown, max_steps, tie_tol) {
+        chain := []
+        stop := "max_steps"
+        unknown_count := 0
+        is_closed := false
+
+        at_vid := start_vid
+        cur_out := start_out
+        cur_idx := seed_idx
+        steps := 0
+
+        while (steps < max_steps) {
+            steps += 1
+            if (this.VecLen(cur_out) <= this._EPS) {
+                stop := "dead_end"
+                break
+            }
+            adj := cl.vid_to_edges.Has(at_vid) ? cl.vid_to_edges[at_vid] : []
+            cand_list := []
+            had_low_angle := false
+            for eidx in adj {
+                if (eidx == cur_idx || selected.Has(eidx))
+                    continue
+                if (eidx < 1 || eidx > all_edges.Length)
+                    continue
+                if (!this._HasValidEndpoints(all_edges[eidx]))
+                    continue
+                et := this._EdgeTangents(tangents, all_edges, eidx)
+                cand_out := this._OutwardAtVertex(cl, eidx, at_vid, et)
+                if (!IsObject(cand_out))
+                    continue
+                if (this.VecLen(cand_out) <= this._EPS)
+                    continue
+                ang := this.OutwardInteriorAngleDeg(cur_out, cand_out)
+                if (ang <= 90.0) {
+                    had_low_angle := true
+                    continue
+                }
+                cand_list.Push({ idx: eidx, angle: ang })
+            }
+            if (cand_list.Length == 0) {
+                stop := had_low_angle ? "right_angle" : "dead_end"
+                break
+            }
+            this._SortCandsDesc(cand_list)
+            if (cand_list.Length >= 2) {
+                if ((cand_list[1].angle - cand_list[2].angle) <= tie_tol) {
+                    stop := "ambiguous"
+                    break
+                }
+            }
+            win := Floor(cand_list[1].idx + 0.0)
+            chk := this._IsExcludedNonSharpEdge(all_edges[win], face_geom_map, sharp_tol, keep_unknown)
+            if (chk.is_unknown)
+                unknown_count += 1
+            if (chk.excluded) {
+                ; 遇相切/边界/排除边立即停止在该边之前，不跳过它继续向后找
+                stop := (chk.reason == "smooth") ? "tangent" : chk.reason
+                break
+            }
+            chain.Push(win)
+            selected[win] := true
+
+            w_sv := cl.start_vids[win]
+            w_ev := cl.end_vids[win]
+            if (w_sv == w_ev) {
+                ; 胜出边自身为闭合整圆
+                is_closed := true
+                stop := "closed"
+                break
+            }
+            wt := this._EdgeTangents(tangents, all_edges, win)
+            if (w_sv == at_vid) {
+                next_vid := w_ev
+                next_out := wt.end_out
+            } else {
+                next_vid := w_sv
+                next_out := wt.start_out
+            }
+            if (next_vid == other_seed_vid) {
+                ; 另一侧回到种子边另一端 -> 闭合成环
+                is_closed := true
+                stop := "closed"
+                break
+            }
+            at_vid := next_vid
+            cur_out := next_out
+            cur_idx := win
+        }
+
+        return { chain: chain, stop: stop, unknown_count: unknown_count, is_closed: is_closed }
+    }
+
+    static _LoopStopText(stop) {
+        st := String(stop)
+        switch st {
+            case "closed": return "闭合"
+            case "tangent": return "遇相切边停止"
+            case "smooth": return "遇相切边停止"
+            case "border": return "遇边界边停止"
+            case "unknown": return "遇未知锐度边停止"
+            case "dead_end": return "到达端点停止"
+            case "right_angle": return "遇直角停止"
+            case "ambiguous": return "遇歧义停止"
+            case "max_steps": return "达到步数上限停止"
+            case "invalid_seed": return "端点无效"
+            default: return "停止"
+        }
+    }
+
+    /**
+     * 按 count_a / count_b 从 loop_plan 截取去重匹配结果（夹紧到链长范围）。
+     */
+    static SliceLoopSelection(loop_plan, count_a, count_b) {
+        chain_a := this._PropGet(loop_plan, "chain_a", [])
+        chain_b := this._PropGet(loop_plan, "chain_b", [])
+        if !(chain_a is Array)
+            chain_a := []
+        if !(chain_b is Array)
+            chain_b := []
+        max_a := chain_a.Length
+        max_b := chain_b.Length
+
+        ca_raw := IsNumber(count_a) ? count_a : 0
+        cb_raw := IsNumber(count_b) ? count_b : 0
+        ca := this.Clamp(Floor(ca_raw + 0.0), 0, max_a)
+        cb := this.Clamp(Floor(cb_raw + 0.0), 0, max_b)
+
+        matched := []
+        seen := Map()
+        seed_raw := this._PropGet(loop_plan, "seed_idx", 0)
+        if (IsNumber(seed_raw)) {
+            si := Floor(seed_raw + 0.0)
+            if (si >= 1) {
+                seen[si] := true
+                matched.Push(si)
+            }
+        }
+        i := 1
+        while (i <= ca) {
+            v := Floor(chain_a[i] + 0.0)
+            if (v >= 1 && !seen.Has(v)) {
+                seen[v] := true
+                matched.Push(v)
+            }
+            i += 1
+        }
+        i := 1
+        while (i <= cb) {
+            v := Floor(chain_b[i] + 0.0)
+            if (v >= 1 && !seen.Has(v)) {
+                seen[v] := true
+                matched.Push(v)
+            }
+            i += 1
+        }
+
+        return {
+            ok: true,
+            matched_indices: matched,
+            count_a: ca,
+            count_b: cb,
+            max_a: max_a,
+            max_b: max_b,
+            can_dec_a: (ca > 0),
+            can_inc_a: (ca < max_a),
+            can_dec_b: (cb > 0),
+            can_inc_b: (cb < max_b),
+            is_closed: this._PropGet(loop_plan, "is_closed", false),
+            stop_a: this._PropGet(loop_plan, "stop_a", ""),
+            stop_b: this._PropGet(loop_plan, "stop_b", "")
+        }
     }
 
     static _OutwardAtVertex(cl, eidx, vid, tangents) {
@@ -857,19 +1131,31 @@ class EdgeGeometry {
     ; Ring 模式（队列跨未访问 face_key，同环内唯一平行边）
     ; =========================================================================
 
-    static _MatchRing(seed_edge, all_edges, cfg) {
-        extras := []
+    static _MatchRing(seed_edge, all_edges, cfg, face_geom_map := "") {
         if (!IsObject(all_edges) || all_edges.Length == 0)
-            return extras
+            return { ok: false, mode: "ring", matched_indices: [], unknown_count: 0, message: "边集合为空", stop_reason: "empty_edges" }
         seed_idx := this._EdgeIndex(seed_edge, all_edges)
         if (seed_idx <= 0)
-            return extras
+            return { ok: false, mode: "ring", matched_indices: [], unknown_count: 0, message: "种子边不在候选边集合中", stop_reason: "not_found" }
+
+        if (!this._PropGet(seed_edge, "is_line", false))
+            return { ok: true, mode: "ring", matched_indices: [seed_idx], unknown_count: 0, message: "Ring 仅支持直线边", stop_reason: "not_line" }
+        if (!this._HasValidEndpoints(seed_edge))
+            return { ok: true, mode: "ring", matched_indices: [seed_idx], unknown_count: 0, message: "种子边端点无效，无法串接 Ring", stop_reason: "invalid_seed" }
 
         ring_tol := this._CfgGet(cfg, "ring_dir_tol_deg", 1.0)
         vertex_eps := this._CfgGet(cfg, "vertex_eps", 0.01)
         max_faces := this._CfgGet(cfg, "max_faces", 10000)
         if (!IsNumber(max_faces) || max_faces <= 0)
             max_faces := 10000
+        sharp_tol := this._CfgGet(cfg, "sharp_angle_tol_deg", this._CfgGet(cfg, "sharp_tol_deg", 5.0))
+        keep_unknown := this._CfgGet(cfg, "keep_unknown_sharp", true)
+
+        extras := []
+        unknown_count := 0
+        stop_reason := ""
+        message := ""
+        saw_excluded := false
 
         ; face_key -> all_edges 索引数组
         face_edges_map := Map()
@@ -936,6 +1222,7 @@ class EdgeGeometry {
                 loop_list := this.FindFaceLoopEdges(face_edges, seed_pos, vertex_eps)
 
             cands := []
+            saw_excluded := false
             for lv in loop_list {
                 if (all_have_idx) {
                     eidx := Floor(lv + 0.0)
@@ -952,12 +1239,35 @@ class EdgeGeometry {
                 e := all_edges[eidx]
                 if (!IsObject(e) || !this._PropGet(e, "is_line", false))
                     continue
-                if (this.AngleDegBetweenDirs(item.dir, this._EdgeDir(e), true) <= ring_tol)
+                if (!this._HasValidEndpoints(e))
+                    continue
+                if (this.AngleDegBetweenDirs(item.dir, this._EdgeDir(e), true) <= ring_tol) {
+                    chk := this._IsExcludedNonSharpEdge(e, face_geom_map, sharp_tol, keep_unknown)
+                    if (chk.is_unknown)
+                        unknown_count += 1
+                    if (chk.excluded) {
+                        saw_excluded := true
+                        continue
+                    }
                     cands.Push({ idx: eidx, edge: e })
+                }
             }
-            ; 0 或 >=2（歧义）即停
-            if (cands.Length != 1)
-                continue
+            ; 0 / >=2（歧义）即停，不做跳过或猜测
+            if (cands.Length == 0) {
+                if (saw_excluded) {
+                    stop_reason := "tangent_or_border"
+                    message := "对面平行边为相切/边界边，已停止"
+                } else {
+                    stop_reason := "no_candidate"
+                    message := "未找到对面平行边，已停止"
+                }
+                break
+            }
+            if (cands.Length >= 2) {
+                stop_reason := "ambiguous"
+                message := "检测到歧义（同面多条平行锐边），已停止"
+                break
+            }
 
             win := cands[1]
             win_idx := Floor(win.idx + 0.0)
@@ -970,7 +1280,28 @@ class EdgeGeometry {
                     queue.Push({ cur_idx: win_idx, dir: win_dir, face_key: wfk })
             }
         }
-        return extras
+
+        if (stop_reason == "") {
+            if (head <= queue.Length && processed >= max_faces) {
+                stop_reason := "max_faces"
+                message := Format("达到最大面数上限，Ring 已停止（共 {} 条边）", extras.Length + 1)
+            } else {
+                stop_reason := "completed"
+                message := Format("Ring 匹配完成（共 {} 条边）", extras.Length + 1)
+            }
+        }
+
+        matched := [seed_idx]
+        seen := Map()
+        seen[seed_idx] := true
+        for v in extras {
+            i := Floor(v + 0.0)
+            if (i >= 1 && !seen.Has(i)) {
+                seen[i] := true
+                matched.Push(i)
+            }
+        }
+        return { ok: true, mode: "ring", matched_indices: matched, unknown_count: unknown_count, message: message, stop_reason: stop_reason }
     }
 
     ; =========================================================================

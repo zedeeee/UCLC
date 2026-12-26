@@ -37,6 +37,127 @@ class CatiaEdgeService {
         this._cache := Map()
     }
 
+    static ClearCache() {
+        this._cache.Clear()
+    }
+
+    static _GetProcessCreationTime(pid) {
+        if (!pid)
+            return 0
+        hProc := 0
+        try {
+            hProc := DllCall("OpenProcess", "UInt", 0x1000, "Int", 0, "UInt", pid, "Ptr")
+            if (!hProc)
+                return 0
+            ftCreate := Buffer(8, 0), ftExit := Buffer(8, 0), ftKernel := Buffer(8, 0), ftUser := Buffer(8, 0)
+            ok := DllCall("GetProcessTimes", "Ptr", hProc, "Ptr", ftCreate.Ptr, "Ptr", ftExit.Ptr, "Ptr", ftKernel.Ptr, "Ptr", ftUser.Ptr, "Int")
+            if (!ok || NumGet(ftExit, 0, "UInt64") != 0)
+                return 0
+            return NumGet(ftCreate, 0, "UInt64")
+        } catch {
+            return 0
+        } finally {
+            if (hProc) {
+                try DllCall("CloseHandle", "Ptr", hProc)
+            }
+        }
+    }
+
+    /**
+     * 进程创建时间：优先走已注入的公开查询接口，否则回退 Win32 GetProcessTimes。
+     */
+    static _QueryProcessCreationTime(pid) {
+        if (!pid)
+            return 0
+        ctime := 0
+        if (IsSet(CATIAConnector) && CATIAConnector.HasMethod("get_process_creation_time"))
+            ctime := CATIAConnector.get_process_creation_time(pid)
+        else if (IsSet(BifrostBridge) && BifrostBridge.HasMethod("get_process_creation_time"))
+            ctime := BifrostBridge.get_process_creation_time(pid)
+        else
+            ctime := this._GetProcessCreationTime(pid)
+        return ctime
+    }
+
+    /**
+     * 实例键：pid|ctime，用于隔离多 CATIA 实例缓存；hwnd / pid / ctime 任一不可得则返回 ""。
+     */
+    static GetInstanceKey(hwnd) {
+        if (!hwnd)
+            return ""
+        pid := 0
+        try {
+            pid := WinGetPID("ahk_id " . hwnd)
+        } catch {
+            pid := 0
+        }
+        if (!pid)
+            return ""
+        ctime := 0
+        try {
+            ctime := this._QueryProcessCreationTime(pid)
+        } catch {
+            ctime := 0
+        }
+        if (!ctime)
+            return ""
+        return pid . "|" . ctime
+    }
+
+    /**
+     * 缓存键：inst_key|doc_name|scope|body_key|sig（不额外触发 COM FullName）。
+     */
+    static MakeCacheKey(inst_key, doc_name, scope, body_key, sig) {
+        if (inst_key == "")
+            return ""
+        return inst_key . "|" . doc_name . "|" . scope . "|" . body_key . "|" . sig
+    }
+
+    static ClearCacheForInstance(inst_key) {
+        keys := []
+        for k, entry in this._cache {
+            if IsObject(entry) && entry.HasOwnProp("inst_key") && entry.inst_key == inst_key
+                keys.Push(k)
+        }
+        for k in keys
+            this._cache.Delete(k)
+        return keys.Length
+    }
+
+    static EvictDeadCache(alive_keys_map := "") {
+        keys := []
+        ctime_map := Map()
+        for k, entry in this._cache {
+            if !IsObject(entry) {
+                keys.Push(k)
+                continue
+            }
+            inst_key := ""
+            try inst_key := entry.inst_key
+            if (IsObject(alive_keys_map) && alive_keys_map.Has(inst_key))
+                continue
+            pid := 0
+            entry_ctime := ""
+            try {
+                pid := entry.pid
+                entry_ctime := entry.ctime
+            }
+            pid_key := String(pid)
+            ctime := 0
+            if ctime_map.Has(pid_key) {
+                ctime := ctime_map[pid_key]
+            } else {
+                try ctime := this._QueryProcessCreationTime(pid)
+                ctime_map[pid_key] := ctime
+            }
+            if (!ctime || String(ctime) != String(entry_ctime))
+                keys.Push(k)
+        }
+        for k in keys
+            this._cache.Delete(k)
+        return keys.Length
+    }
+
     static _QPC() {
         if (this._qpc_freq == 0) {
             freq := 0
@@ -510,8 +631,18 @@ class CatiaEdgeService {
             }
         }
 
-        cache_key := doc_name . "|" . scope . "|" . body_key . "|" . sig
-        if this._cache.Has(cache_key) {
+        inst_key := this.GetInstanceKey(hwnd)
+        pid := 0
+        ctime := 0
+        if (inst_key != "") {
+            parts := StrSplit(inst_key, "|")
+            if (parts.Length >= 2) {
+                try pid := Integer(parts[1])
+                try ctime := Integer(parts[2])
+            }
+        }
+        cache_key := this.MakeCacheKey(inst_key, doc_name, scope, body_key, sig)
+        if (cache_key != "" && this._cache.Has(cache_key)) {
             cached := this._cache[cache_key]
             res.ok := true
             res.reason := ""
@@ -688,12 +819,21 @@ class CatiaEdgeService {
         res.body_key := target_body_key
         res.fused := false
 
-        if (ok)
-            this._CacheStore(cache_key, { edges: edges, truncated: truncated, total_seen: total_seen })
+        if (ok && cache_key != "")
+            this._CacheStore(cache_key, {
+                inst_key: inst_key,
+                pid: pid,
+                ctime: ctime,
+                edges: edges,
+                truncated: truncated,
+                total_seen: total_seen
+            })
         return res
     }
 
     static _CacheStore(key, data) {
+        if (key == "")
+            return
         if (this._cache.Count >= 16) {
             keys := []
             for k in this._cache
@@ -887,19 +1027,7 @@ class CatiaEdgeService {
         }
         if (rc > 0)
             return true
-        if (rc < 0)
-            return false
-
-        ; 兜底：仍仅走 com_bifrost 代理
-        app := this._GetApp(hwnd)
-        if !IsObject(app)
-            return false
-        try {
-            app.StartCommand(cmd_id)
-            return true
-        } catch {
-            return false
-        }
+        return false
     }
 
     static IsFilletOrChamferDialogActive(hwnd) {

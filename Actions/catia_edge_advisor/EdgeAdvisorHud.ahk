@@ -1,6 +1,7 @@
 #Requires AutoHotkey v2.0
 #Include "..\..\Lib\HUD\DpiMonitorHelper.ahk"
 #Include "..\..\Lib\HUD\GdipLayeredRenderer.ahk"
+#Include "CatiaPathProbe.ahk"
 
 ; 备用宿主：当 _HudLayeredHost 不可用时使用（绝不裸调 Gui(）
 class _AdvisorLayeredHost extends Gui {
@@ -12,7 +13,6 @@ class _AdvisorLayeredHost extends Gui {
 ; CATIA 选边智能推荐一级浮窗 + 二级相似边菜单
 ; 全程 WS_EX_LAYERED + WS_EX_NOACTIVATE + SWP_NOACTIVATE + SW_SHOWNOACTIVATE，零焦点抢占
 class EdgeAdvisorHud {
-    static DEFAULT_GRAPHIC_DIR := "C:\Program Files\Dassault Systemes\B27\win_b64\resources\graphic"
     static MAIN_H := 38.0
     static SUB_W := 268.0
 
@@ -29,33 +29,35 @@ class EdgeAdvisorHud {
         this._sub_hide_pending := false
         this._sub_hide_timer_fn := ObjBindMethod(this, "_OnSubHideTimer")
         this._similar_btn_rect := { x: 0, y: 0, w: 0, h: 0 }
+        this._tip_active := false
+        this._tip_last := ""
         this._mode := "single_edge"
         this._scope := "body"
         this._is_line := true
         this._status_text := ""
         this._angle_tol_deg := 5.0
         this._len_tol_mm := 0.1
-        this._filter_tangent := true
+        this._loop_state := { active: false, count_a: 0, max_a: 0, count_b: 0, max_b: 0, is_closed: false, stop_a: false, stop_b: false }
         this._edit_popup := ""
         this._edit_edit := ""
         this._edit_ctrl := 0
         this._edit_field := ""
-        this._graphic_dir := EdgeAdvisorHud.DEFAULT_GRAPHIC_DIR
+        this._graphic_dir := ""
+        cfg_dir := ""
         if IsObject(cfg) {
-            gd := this._CfgVal(cfg, "b27_graphic_dir", EdgeAdvisorHud.DEFAULT_GRAPHIC_DIR)
+            gd := this._CfgVal(cfg, "b27_graphic_dir", "")
             if (Trim(String(gd)) != "")
-                this._graphic_dir := String(gd)
+                cfg_dir := Trim(String(gd))
             a := this._CfgVal(cfg, "angle_tol_deg", 5.0)
             if IsNumber(a)
-                this._angle_tol_deg := a + 0.0
+                this._angle_tol_deg := this._NormAngle(a, 5.0)
             l := this._CfgVal(cfg, "len_tol_mm", 0.1)
             if IsNumber(l)
-                this._len_tol_mm := l + 0.0
-            ft := this._CfgVal(cfg, "filter_tangent", true)
-            this._filter_tangent := ft ? true : false
+                this._len_tol_mm := this._NormLen(l, 0.1)
         } else if (!IsObject(cfg) && Trim(String(cfg)) != "") {
-            this._graphic_dir := Trim(String(cfg))
+            cfg_dir := Trim(String(cfg))
         }
+        this._graphic_dir := CatiaPathProbe.ResolveGraphicDir(cfg_dir)
 
         this._icon_cache := Map()
         this._main_hover := ""
@@ -147,6 +149,7 @@ class EdgeAdvisorHud {
             return
         this._CancelSubHide()
         this._CloseEditPopup()
+        this._ClearTip()
         if (this._main_hwnd)
             try DllCall("ShowWindow", "Ptr", this._main_hwnd, "Int", 0)
         if (this._sub_hwnd)
@@ -273,21 +276,24 @@ class EdgeAdvisorHud {
             this._RedrawSubOnly()
     }
 
-    SetParams(angle_deg, len_mm, filter_tangent) {
+    SetParams(angle_deg, len_mm, _unused := true) {
         if IsNumber(angle_deg)
-            this._angle_tol_deg := angle_deg + 0.0
+            this._angle_tol_deg := this._NormAngle(angle_deg, this._angle_tol_deg)
         if IsNumber(len_mm)
-            this._len_tol_mm := len_mm + 0.0
-        this._filter_tangent := filter_tangent ? true : false
+            this._len_tol_mm := this._NormLen(len_mm, this._len_tol_mm)
         if (this._visible && this._submenu_shown)
             this._RedrawSubOnly()
     }
 
-    SetScope(scope) {
-        s := StrLower(Trim(String(scope)))
-        this._scope := (s == "part_visible") ? "part_visible" : "body"
+    SetLoopState(state_obj) {
+        this._loop_state := this._NormLoopState(state_obj)
         if (this._visible && this._submenu_shown)
             this._RedrawSubOnly()
+    }
+
+    SetScope(_) {
+        ; 兼容旧调用：范围切换 UI 已移除
+        return
     }
 
     SetMode(mode) {
@@ -308,10 +314,8 @@ class EdgeAdvisorHud {
     }
 
     SetGraphicDir(dir) {
-        d := Trim(String(dir))
-        if (d == "")
-            return
-        if (d == this._graphic_dir)
+        d := CatiaPathProbe.ResolveGraphicDir(dir)
+        if (d == "" || d == this._graphic_dir)
             return
         this._graphic_dir := d
         this._ReleaseIconCache()
@@ -331,6 +335,7 @@ class EdgeAdvisorHud {
             this._CancelSubHide()
             this._CloseEditPopup()
             this._sub_hover := ""
+            this._ClearTip()
             this._HideSubWindowOnly()
             return
         }
@@ -424,22 +429,120 @@ class EdgeAdvisorHud {
         return state.HasProp(key)
     }
 
+    _BoolVal(v, default := false) {
+        if IsNumber(v)
+            return v ? true : false
+        if IsObject(v)
+            return default
+        s := StrLower(Trim(String(v)))
+        if (s == "1" || s == "true" || s == "yes" || s == "on")
+            return true
+        if (s == "0" || s == "false" || s == "no" || s == "off" || s == "")
+            return false
+        return default
+    }
+
+    _NumVal(v, default := 0.0) {
+        if IsNumber(v)
+            return v + 0.0
+        if IsObject(v)
+            return default
+        s := Trim(String(v))
+        if RegExMatch(s, "^[+-]?(?:\d+(?:\.\d*)?|\.\d+)", &m)
+            return m[0] + 0.0
+        return default
+    }
+
+    _NormAngle(v, fallback := 5.0) {
+        n := this._NumVal(v, fallback)
+        if (n < 0)
+            return 0.0
+        if (n > 89)
+            return 89.0
+        return n
+    }
+
+    _NormLen(v, fallback := 0.1) {
+        n := this._NumVal(v, fallback)
+        if (n < 0)
+            return -1
+        if (n > 1000)
+            return 1000.0
+        return n
+    }
+
+    _NormLoopState(s) {
+        out := { active: false, count_a: 0, max_a: 0, count_b: 0, max_b: 0, is_closed: false, stop_a: false, stop_b: false }
+        if !IsObject(s) || (s is Array)
+            return out
+        out.active := this._BoolVal(this._StateVal(s, "active", false), false)
+        out.count_a := Integer(Round(this._NumVal(this._StateVal(s, "count_a", 0), 0)))
+        out.max_a := Integer(Round(this._NumVal(this._StateVal(s, "max_a", 0), 0)))
+        out.count_b := Integer(Round(this._NumVal(this._StateVal(s, "count_b", 0), 0)))
+        out.max_b := Integer(Round(this._NumVal(this._StateVal(s, "max_b", 0), 0)))
+        out.is_closed := this._BoolVal(this._StateVal(s, "is_closed", false), false)
+        out.stop_a := this._BoolVal(this._StateVal(s, "stop_a", false), false)
+        out.stop_b := this._BoolVal(this._StateVal(s, "stop_b", false), false)
+        if (out.count_a < 0)
+            out.count_a := 0
+        if (out.count_b < 0)
+            out.count_b := 0
+        if (out.max_a < 0)
+            out.max_a := 0
+        if (out.max_b < 0)
+            out.max_b := 0
+        return out
+    }
+
+    _MainTipFor(hit) {
+        if (hit == "fillet")
+            return "倒圆角"
+        if (hit == "chamfer")
+            return "斜角"
+        return ""
+    }
+
+    _SetTip(text) {
+        t := String(text)
+        if (t == "")
+            return
+        if (this._tip_active && this._tip_last == t)
+            return
+        this._tip_active := true
+        this._tip_last := t
+        try ToolTip(t)
+    }
+
+    _ClearTip() {
+        if (!this._tip_active)
+            return
+        this._tip_active := false
+        this._tip_last := ""
+        try ToolTip()
+    }
+
+    _UpdateTip(text) {
+        if (text == "")
+            this._ClearTip()
+        else
+            this._SetTip(text)
+    }
+
     ; ---------------- 布局数据 ----------------
 
     _VisibleButtons() {
         all := [
-            { id: "fillet", label: "倒圆角", icon: "icons/normal/I_FilletEdge.bmp", fallback: "fillet", w: 86.0 },
-            { id: "chamfer", label: "斜角", icon: "icons/normal/I_Chamfer.bmp", fallback: "chamfer", w: 78.0 },
-            { id: "similar", label: "相似边 ▸", icon: "icons/normal/I_Select.bmp", fallback: "similar", w: 98.0 },
-            { id: "config", label: "", icon: "icons/normal/I_Properties.bmp", fallback: "config", w: 36.0 }
+            { id: "fillet", label: "", icon: "icons/normal/I_FilletEdge.bmp", fallback: "fillet", w: 34.0 },
+            { id: "chamfer", label: "", icon: "icons/normal/I_Chamfer.bmp", fallback: "chamfer", w: 34.0 },
+            { id: "similar", label: "相似边 ▸", icon: "icons/normal/I_Select.bmp", fallback: "similar", w: 98.0 }
         ]
         out := []
         for btn in all {
             if (this._mode == "multi_edge") {
-                if (btn.id != "fillet" && btn.id != "chamfer" && btn.id != "config")
+                if (btn.id != "fillet" && btn.id != "chamfer")
                     continue
             } else if (this._mode == "dialog_edge") {
-                if (btn.id != "similar" && btn.id != "config")
+                if (btn.id != "similar")
                     continue
             }
             out.Push(btn)
@@ -461,11 +564,8 @@ class EdgeAdvisorHud {
     _SubmenuItems() {
         if (this._is_line) {
             return [
-                { id: "parallel_same_len", label: "a. 同向同长", icon: "icons/normal/I_Parallel.bmp", fallback: "parallel_same_len" },
-                { id: "parallel_sharp", label: "b. 同向任意长", icon: "icons/normal/I_QsrSharpEdges.bmp", fallback: "parallel_sharp" },
-                { id: "draft_angle", label: "c. 同长近平行", icon: "icons/normal/I_DesPropagation.bmp", fallback: "draft_angle" },
-                { id: "dir_and_len", label: "d. 方向 + 长度阈值", icon: "icons/normal/I_Parallel.bmp", fallback: "dir_and_len" },
-                { id: "loop", label: "e1. Loop 首尾串接 (>90°)", icon: "icons/normal/I_Loop.bmp", fallback: "loop" },
+                { id: "similar", label: "相似边", icon: "icons/normal/I_Parallel.bmp", fallback: "similar" },
+                { id: "loop", label: "e1. Loop 首尾串接", icon: "icons/normal/I_Loop.bmp", fallback: "loop" },
                 { id: "ring", label: "e2. Ring 对边环形", icon: "icons/normal/I_DesPrim2D_Ring.bmp", fallback: "ring" }
             ]
         }
@@ -479,36 +579,64 @@ class EdgeAdvisorHud {
 
     _SubLayout() {
         items := this._SubmenuItems()
-        n := items.Length
-        param_y := 58.0
-        param_h := 22.0
-        rows_y := 86.0
-        step := 27.0
+        row_x := 8.0
+        row_w := EdgeAdvisorHud.SUB_W - 16.0
         row_h := 26.0
-        last_bottom := rows_y + (n > 0 ? ((n - 1) * step + row_h) : 0.0)
-        hint_y := last_bottom + 6.0
-        status_y := hint_y + 20.0
-        total_h := status_y + 20.0 + 7.0
-        return {
+        ctrl_x := 8.0
+        ctrl_w := EdgeAdvisorHud.SUB_W - 16.0
+        ctrl_h := 24.0
+        group_gap := 6.0
+        group_w := (ctrl_w - group_gap) / 2.0
+        lay := {
             items: items,
-            scope_y: 8.0,
-            scope_h: 28.0,
-            section_y: 40.0,
-            param_y: param_y,
-            param_h: param_h,
-            angle_x: 8.0,
-            angle_w: 82.0,
-            len_x: 94.0,
-            len_w: 82.0,
-            toggle_x: 180.0,
-            toggle_w: 72.0,
-            rows_y: rows_y,
-            step: step,
+            item_ys: [],
+            row_x: row_x,
+            row_w: row_w,
             row_h: row_h,
-            hint_y: hint_y,
-            status_y: status_y,
-            h: total_h
+            ctrl_x: ctrl_x,
+            ctrl_w: ctrl_w,
+            ctrl_h: ctrl_h,
+            group_w: group_w,
+            group_gap: group_gap,
+            show_params: this._is_line ? true : false,
+            param_y: 0.0,
+            loop_ctrl_y: 0.0,
+            hint_y: 0.0,
+            status_y: 0.0,
+            h: 0.0
         }
+        y := 8.0
+        if (this._is_line) {
+            ; 相似边主行
+            lay.item_ys.Push(y)
+            y += row_h + 4.0
+            ; 阈值调节行（∠ / L）
+            lay.param_y := y
+            y += ctrl_h + 5.0
+            ; e1 Loop 行
+            lay.item_ys.Push(y)
+            y += row_h + 4.0
+            ; Loop A侧/B侧 控制行
+            lay.loop_ctrl_y := y
+            y += ctrl_h + 5.0
+            ; e2 Ring 行
+            lay.item_ys.Push(y)
+            y += row_h + 5.0
+        } else {
+            for idx, item in items {
+                lay.item_ys.Push(y)
+                y += row_h + 4.0
+            }
+            ; curve_loop 行下方的 A侧/B侧 控制行
+            lay.loop_ctrl_y := y
+            y += ctrl_h + 5.0
+        }
+        lay.hint_y := y
+        y += 16.0
+        lay.status_y := y + 3.0
+        y += 20.0
+        lay.h := y + 8.0
+        return lay
     }
 
     ; ---------------- 渲染主流程 ----------------
@@ -520,7 +648,7 @@ class EdgeAdvisorHud {
         mr := this._main_rect
         gap := Round(2 * scale)
         margin := Round(2 * scale)
-        ; 优先对齐到「相似边 ▸」按钮正下方贴边展开，不被右侧 ⚙ 按钮阻挡
+        ; 优先对齐到「相似边 ▸」按钮正下方贴边展开
         anchor_x := (this._similar_btn_rect.w > 0) ? (mr.x + this._similar_btn_rect.x) : mr.x
         x := anchor_x
         y := mr.y + mr.h + gap
@@ -625,6 +753,7 @@ class EdgeAdvisorHud {
 
     _PaintMain(gfx, w, h, scale) {
         this._main_hits := []
+        this._similar_btn_rect := { x: 0, y: 0, w: 0, h: 0 }
         r := Round(6 * scale)
         ; 半透明圆角底板 + CATIA 浅蓝灰渐变
         this._FillRoundRectGradient(gfx, 0, 0, w, h, r, 0xF2F6F8FD, 0xF3C6CCE3)
@@ -652,7 +781,7 @@ class EdgeAdvisorHud {
             }
 
             icon_size := Round(20 * scale)
-            if (btn.id == "config") {
+            if (btn.label == "") {
                 ix := bx + Round((bw - icon_size) / 2)
                 iy := by + Round((bh - icon_size) / 2)
                 this._DrawIcon(gfx, btn.icon, btn.fallback, ix, iy, icon_size, fg)
@@ -679,56 +808,13 @@ class EdgeAdvisorHud {
         this._StrokeRoundRect(gfx, 0.5, 0.5, w - 1, h - 1, r, 0xFF7F86A4, Max(1, Round(1 * scale)))
         this._FillRoundRect(gfx, 1 * scale, 1 * scale, w - 2 * scale, Max(1, Round(1 * scale)), 2 * scale, 0x88FFFFFF)
 
-        ; 顶部作用域切换行
-        sx := Round(8 * scale)
-        sy := Round(lay.scope_y * scale)
-        sw := Round((EdgeAdvisorHud.SUB_W - 16) * scale)
-        sh := Round(lay.scope_h * scale)
-        hovered_scope := (this._sub_hover == "scope:scope")
-        this._FillRoundRect(gfx, sx, sy, sw, sh, Round(4 * scale), hovered_scope ? 0x99E4EEFB : 0x55FFFFFF)
-        this._StrokeRoundRect(gfx, sx, sy, sw, sh, Round(4 * scale), hovered_scope ? 0xFF6F93C4 : 0x66A6ADC4, Max(1, Round(1 * scale)))
-        this._DrawText(gfx, "范围:", this._font_bold, sx + Round(7 * scale), sy, Round(40 * scale), sh, this._fmt_near, 0xFF2A3555)
-
-        ; 两个分段 Pill
-        pill_y := sy + Round((sh - 20 * scale) / 2)
-        pill_h := Round(20 * scale)
-        pill1_x := sx + Round(46 * scale)
-        pill1_w := Round(86 * scale)
-        pill2_x := sx + Round(136 * scale)
-        pill2_w := Round(74 * scale)
-        is_body := (this._scope == "body")
-        this._DrawScopePill(gfx, pill1_x, pill_y, pill1_w, pill_h, "当前 Body", is_body, scale)
-        this._DrawScopePill(gfx, pill2_x, pill_y, pill2_w, pill_h, "全部可见", !is_body, scale)
-        this._sub_hits.Push({ kind: "scope", id: "scope", x: sx, y: sy, w: sw, h: sh })
-
-        ; 分区标题
-        sec_y := Round(lay.section_y * scale)
-        sec_text := this._is_line ? "直线边" : "非直边（曲面/曲线）"
-        this._DrawText(gfx, sec_text, this._font_small, Round(18 * scale), sec_y, Round(200 * scale), Round(16 * scale), this._fmt_near, 0xFF5D6785)
-
-        ; 阈值/相切过滤参数胶囊
-        py := Round(lay.param_y * scale)
-        ph := Round(lay.param_h * scale)
-        chip_specs := [
-            { id: "angle", x: lay.angle_x, w: lay.angle_w, text: "∠" . Format("{:.1f}°", this._angle_tol_deg) },
-            { id: "len", x: lay.len_x, w: lay.len_w, text: "L" . this._FormatLenTol(this._len_tol_mm) . "mm" },
-            { id: "toggle", x: lay.toggle_x, w: lay.toggle_w, text: this._filter_tangent ? "过滤相切:开" : "过滤相切:关" }
-        ]
-        for spec in chip_specs {
-            cx := Round(spec.x * scale)
-            cw := Round(spec.w * scale)
-            hov := (this._sub_hover == ("param:" . spec.id))
-            active := (spec.id == "toggle") ? this._filter_tangent : (this._edit_field == spec.id)
-            this._DrawParamChip(gfx, cx, py, cw, ph, spec.text, hov, active, scale)
-            this._sub_hits.Push({ kind: "param", id: spec.id, x: cx, y: py, w: cw, h: ph })
-        }
-
-        ; 模式行
-        row_x := Round(8 * scale)
-        row_w := Round((EdgeAdvisorHud.SUB_W - 16) * scale)
+        row_x := Round(lay.row_x * scale)
+        row_w := Round(lay.row_w * scale)
         row_h := Round(lay.row_h * scale)
+        isz := Round(18 * scale)
+
         for idx, item in lay.items {
-            ry := Round((lay.rows_y + (idx - 1) * lay.step) * scale)
+            ry := Round(lay.item_ys[idx] * scale)
             hov := (this._sub_hover == ("mode:" . item.id))
             if (hov) {
                 this._FillRoundRectGradient(gfx, row_x, ry, row_w, row_h, Round(3 * scale), 0xFF4B82C4, 0xFF2D5C9B)
@@ -739,7 +825,6 @@ class EdgeAdvisorHud {
                 this._FillRoundRect(gfx, row_x, ry, row_w, row_h, Round(3 * scale), 0x22FFFFFF)
                 fg := 0xFF1E2940
             }
-            isz := Round(18 * scale)
             ix := row_x + Round(8 * scale)
             iy := ry + Round((row_h - isz) / 2)
             this._DrawIcon(gfx, item.icon, item.fallback, ix, iy, isz, fg)
@@ -749,21 +834,175 @@ class EdgeAdvisorHud {
             this._sub_hits.Push({ kind: "mode", id: item.id, x: row_x, y: ry, w: row_w, h: row_h })
         }
 
+        if (lay.show_params) {
+            py := Round(lay.param_y * scale)
+            ph := Round(lay.ctrl_h * scale)
+            this._PaintParamGroup(gfx, lay, lay.ctrl_x, py, ph, scale, "angle", "∠")
+            this._PaintParamGroup(gfx, lay, lay.ctrl_x + lay.group_w + lay.group_gap, py, ph, scale, "len", "L")
+        }
+
+        lpy := Round(lay.loop_ctrl_y * scale)
+        lph := Round(lay.ctrl_h * scale)
+        this._PaintLoopGroup(gfx, lay, lay.ctrl_x, lpy, lph, scale, "a", "A侧")
+        this._PaintLoopGroup(gfx, lay, lay.ctrl_x + lay.group_w + lay.group_gap, lpy, lph, scale, "b", "B侧")
+
         ; 底部提示 + 动态状态行
         hint_y := Round(lay.hint_y * scale)
-        this._DrawText(gfx, "点击替换选区 | Shift+点击追加", this._font_small, Round(12 * scale), hint_y, Round(244 * scale), Round(16 * scale), this._fmt_near, 0xFF59627E)
+        this._DrawText(gfx, "点击替换选区 | Shift+点击追加", this._font_small, Round(12 * scale), hint_y, Round((EdgeAdvisorHud.SUB_W - 24) * scale), Round(16 * scale), this._fmt_near, 0xFF59627E)
 
         status := (this._status_text != "") ? this._status_text : "请选择相似边匹配模式"
         status_fg := 0xFF255D9E
         if (InStr(status, "失败") || InStr(status, "超限") || InStr(status, "超时") || InStr(status, "异常"))
             status_fg := 0xFFB03A2E
         status_y := Round(lay.status_y * scale)
-        this._DrawText(gfx, "● " . status, this._font_bold, Round(12 * scale), status_y, Round(246 * scale), Round(20 * scale), this._fmt_near, status_fg)
+        this._DrawText(gfx, "● " . status, this._font_bold, Round(12 * scale), status_y, Round((EdgeAdvisorHud.SUB_W - 22) * scale), Round(20 * scale), this._fmt_near, status_fg)
     }
 
-    _DrawParamChip(gfx, x, y, w, h, text, hovered, active, scale) {
+    _PaintParamGroup(gfx, lay, gx_logical, py, ph, scale, field, label) {
+        gx := Round(gx_logical * scale)
+        gw := Round(lay.group_w * scale)
+        lbl_w := Round(18 * scale)
+        btn_w := Round(20 * scale)
+        gap := Round(2 * scale)
+        dec_x := gx + lbl_w
+        plus_x := gx + gw - btn_w
+        val_x := dec_x + btn_w + gap
+        val_w := Max(Round(20 * scale), plus_x - gap - val_x)
+        is_angle := (field == "angle")
+
+        this._DrawText(gfx, label, this._font_bold, gx, py, lbl_w, ph, this._fmt_center, 0xFF2A3555)
+
+        dec_enabled := true
+        inc_enabled := true
+        if (is_angle) {
+            dec_enabled := (this._angle_tol_deg > 0)
+            inc_enabled := (this._angle_tol_deg < 89)
+        } else {
+            dec_enabled := (this._len_tol_mm >= 0)
+            inc_enabled := (this._len_tol_mm < 1000)
+        }
+        dec_tip := ""
+        inc_tip := ""
+        if (is_angle) {
+            dec_tip := dec_enabled ? "∠ −1°" : "已是最小值 0°"
+            inc_tip := inc_enabled ? "∠ +1°" : "已达上限 89°"
+        } else {
+            dec_tip := dec_enabled ? "L −1mm" : "已是不限长度"
+            inc_tip := inc_enabled ? "L +1mm" : "已达上限 1000mm"
+        }
+        dec_hov := (this._sub_hover == ("param:" . field . "_dec"))
+        inc_hov := (this._sub_hover == ("param:" . field . "_inc"))
+        this._DrawMiniBtn(gfx, dec_x, py, btn_w, ph, "−", dec_hov, dec_enabled, false, scale)
+        this._DrawMiniBtn(gfx, plus_x, py, btn_w, ph, "+", inc_hov, inc_enabled, false, scale)
+
+        val_text := ""
+        val_tip := ""
+        if (is_angle) {
+            val_text := this._FormatNumShort(this._angle_tol_deg) . "°"
+            val_tip := "∠: 0=最高精度, 上限89°"
+        } else {
+            if (this._len_tol_mm < 0)
+                val_text := "不限"
+            else
+                val_text := this._FormatNumShort(this._len_tol_mm) . "mm"
+            val_tip := "L: -1=不限, 0=最高精度, 上限1000mm"
+        }
+        val_hov := (this._sub_hover == ("param:" . field . "_val"))
+        editing := (this._edit_field == field && IsObject(this._edit_popup))
+        this._DrawValueCapsule(gfx, val_x, py, val_w, ph, val_text, val_hov, editing, true, scale)
+
+        this._sub_hits.Push({ kind: "param", id: field . "_dec", enabled: dec_enabled, x: dec_x, y: py, w: btn_w, h: ph, tip: dec_tip })
+        this._sub_hits.Push({ kind: "param", id: field . "_val", enabled: true, x: val_x, y: py, w: val_w, h: ph, tip: val_tip })
+        this._sub_hits.Push({ kind: "param", id: field . "_inc", enabled: inc_enabled, x: plus_x, y: py, w: btn_w, h: ph, tip: inc_tip })
+    }
+
+    _PaintLoopGroup(gfx, lay, gx_logical, py, ph, scale, side, label) {
+        gx := Round(gx_logical * scale)
+        gw := Round(lay.group_w * scale)
+        lbl_w := Round(26 * scale)
+        btn_w := Round(20 * scale)
+        gap := Round(2 * scale)
+        dec_x := gx + lbl_w
+        plus_x := gx + gw - btn_w
+        cnt_x := dec_x + btn_w + gap
+        cnt_w := Max(Round(24 * scale), plus_x - gap - cnt_x)
+
+        info := this._LoopSideInfo(side)
+        active := info.active ? true : false
+        closed_full := info.closed_full ? true : false
+        lbl_fg := active ? 0xFF2A3555 : 0xFF9AA3B8
+        this._DrawText(gfx, label, this._font_small, gx, py, lbl_w, ph, this._fmt_center, lbl_fg)
+
+        dec_hov := (this._sub_hover == ("loop:" . side . "_dec"))
+        inc_hov := (this._sub_hover == ("loop:" . side . "_inc"))
+        this._DrawMiniBtn(gfx, dec_x, py, btn_w, ph, "−", dec_hov, info.can_dec, active && info.can_dec, scale)
+        this._DrawMiniBtn(gfx, plus_x, py, btn_w, ph, "+", inc_hov, info.can_inc, active && info.can_inc, scale)
+
+        cnt_text := ""
+        if (!active)
+            cnt_text := "-/-"
+        else if (closed_full)
+            cnt_text := "闭环 " . info.count . "/" . info.max
+        else
+            cnt_text := info.count . "/" . info.max
+        pr := Round(ph / 2)
+        if (!active) {
+            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFF1F3F8)
+            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
+            cnt_fg := 0xFF9AA3B8
+        } else if (closed_full) {
+            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFFFF3DA)
+            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFD79A3A, Max(1, Round(1 * scale)))
+            cnt_fg := 0xFF8A5A10
+        } else if (info.count > 0) {
+            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFDCE9FB)
+            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFF6F93C4, Max(1, Round(1 * scale)))
+            cnt_fg := 0xFF1F4E8C
+        } else {
+            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFEDF0F7)
+            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
+            cnt_fg := 0xFF33405F
+        }
+        this._DrawText(gfx, cnt_text, this._font_small, cnt_x, py, cnt_w, ph, this._fmt_center, cnt_fg)
+
+        dec_tip := ""
+        if (!active)
+            dec_tip := "Loop 未激活"
+        else if (info.count <= 0)
+            dec_tip := "已是最小（0）"
+        this._sub_hits.Push({ kind: "loop", id: side . "_dec", side: side, delta: -1, enabled: info.can_dec, x: dec_x, y: py, w: btn_w, h: ph, tip: dec_tip })
+        this._sub_hits.Push({ kind: "loop", id: side . "_inc", side: side, delta: 1, enabled: info.can_inc, x: plus_x, y: py, w: btn_w, h: ph, tip: info.inc_tip })
+    }
+
+    _DrawMiniBtn(gfx, x, y, w, h, label, hovered, enabled, emphasis, scale) {
+        pr := Round(3 * scale)
+        if (!enabled) {
+            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFF1F3F8)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
+            fg := 0xFFA6AEC0
+        } else if (hovered) {
+            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
+            fg := 0xFFFFFFFF
+        } else if (emphasis) {
+            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFFE1EDFB, 0xFFCEDBEF)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF7A9CCB, Max(1, Round(1 * scale)))
+            fg := 0xFF1F4E8C
+        } else {
+            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFEDF0F7)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
+            fg := 0xFF33405F
+        }
+        this._DrawText(gfx, label, this._font_text, x, y, w, h, this._fmt_center, fg)
+    }
+
+    _DrawValueCapsule(gfx, x, y, w, h, text, hovered, active, enabled, scale) {
         pr := Round(h / 2)
-        if (active) {
+        if (!enabled) {
+            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFF1F3F8)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
+            fg := 0xFF9AA3B8
+        } else if (active) {
             this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B)
             this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
             fg := 0xFFFFFFFF
@@ -779,25 +1018,62 @@ class EdgeAdvisorHud {
         this._DrawText(gfx, text, this._font_small, x, y, w, h, this._fmt_center, fg)
     }
 
-    _FormatLenTol(v) {
-        s := Format("{:.2f}", v + 0.0)
+    _LoopActive() {
+        st := this._loop_state
+        if !IsObject(st)
+            return false
+        if !st.active
+            return false
+        if (st.max_a <= 0 || st.max_b <= 0)
+            return false
+        return true
+    }
+
+    _LoopSideInfo(side) {
+        st := this._loop_state
+        active := this._LoopActive()
+        maxv := 0
+        cnt := 0
+        stop := false
+        if IsObject(st) {
+            if (side == "a") {
+                maxv := st.max_a
+                cnt := st.count_a
+                stop := st.stop_a
+            } else {
+                maxv := st.max_b
+                cnt := st.count_b
+                stop := st.stop_b
+            }
+        }
+        if (cnt < 0)
+            cnt := 0
+        closed_full := (active && st.is_closed && cnt >= maxv) ? true : false
+        can_dec := (active && cnt > 0) ? true : false
+        can_inc := false
+        inc_tip := ""
+        if (!active) {
+            inc_tip := "Loop 未激活"
+        } else if (cnt >= maxv) {
+            can_inc := false
+            inc_tip := st.is_closed ? "闭环：不可继续 +" : "已达最大延伸数"
+        } else if (stop) {
+            can_inc := false
+            inc_tip := "该侧已停止扩展"
+        } else {
+            can_inc := true
+        }
+        return { active: active, count: cnt, max: maxv, stop: stop, can_dec: can_dec, can_inc: can_inc, closed_full: closed_full, inc_tip: inc_tip }
+    }
+
+    _FormatNumShort(v) {
+        s := Format("{:.4f}", v + 0.0)
         s := RTrim(s, "0")
         if (SubStr(s, -1) == ".")
             s := SubStr(s, 1, -1)
+        if (s == "-0" || s == "")
+            s := "0"
         return s
-    }
-
-    _DrawScopePill(gfx, x, y, w, h, text, active, scale) {
-        pr := Round(3 * scale)
-        if (active) {
-            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
-            this._DrawText(gfx, text, this._font_bold, x, y, w, h, this._fmt_center, 0xFFFFFFFF)
-        } else {
-            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFEDF0F7)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
-            this._DrawText(gfx, text, this._font_small, x, y, w, h, this._fmt_center, 0xFF33405F)
-        }
     }
 
     ; ---------------- GDI+ 绘制基元 ----------------
@@ -1092,7 +1368,7 @@ class EdgeAdvisorHud {
         this._font_scale := -1.0
     }
 
-    ; ---------------- 图标（B27 BMP 缓存 + 矢量降级） ----------------
+    ; ---------------- 图标（CATIA BMP 缓存 + 精确透明抠色 + 矢量降级） ----------------
 
     _ResolveRelPath(rel) {
         return StrReplace(String(rel), "/", "\")
@@ -1108,8 +1384,10 @@ class EdgeAdvisorHud {
         if (InStr(rel, "/normal/"))
             candidates.Push(StrReplace(rel, "/normal/", "/small/"))
         for cand in candidates {
+            if (this._graphic_dir == "")
+                break
             full := RTrim(this._graphic_dir, "\/") . "\" . this._ResolveRelPath(cand)
-            if (this._graphic_dir == "" || !FileExist(full))
+            if !FileExist(full)
                 continue
             bmp := 0
             st := DllCall("gdiplus\GdipCreateBitmapFromFile", "WStr", full, "Ptr*", &bmp)
@@ -1119,20 +1397,30 @@ class EdgeAdvisorHud {
             h := 0
             DllCall("gdiplus\GdipGetImageWidth", "Ptr", bmp, "UInt*", &w)
             DllCall("gdiplus\GdipGetImageHeight", "Ptr", bmp, "UInt*", &h)
-            attrs := 0
+            if (w <= 0 || h <= 0) {
+                try DllCall("gdiplus\GdipDisposeImage", "Ptr", bmp)
+                continue
+            }
             key_argb := 0
-            if (w > 0 && h > 0) {
-                st_px := DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", bmp, "Int", 0, "Int", 0, "UInt*", &key_argb)
-                if (st_px == 0) {
-                    st_attr := DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", &attrs)
-                    if (st_attr == 0 && attrs) {
-                        DllCall("gdiplus\GdipSetImageAttributesWrapMode", "Ptr", attrs, "Int", 3, "UInt", 0, "Int", 0)
-                        st_key := DllCall("gdiplus\GdipSetImageAttributesColorKeys", "Ptr", attrs, "Int", 1, "Int", 1, "UInt", key_argb, "UInt", key_argb)
-                        if (st_key != 0) {
-                            DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", attrs)
-                            attrs := 0
-                        }
-                    }
+            st_px := DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", bmp, "Int", 0, "Int", 0, "UInt*", &key_argb)
+            if (st_px != 0) {
+                try DllCall("gdiplus\GdipDisposeImage", "Ptr", bmp)
+                continue
+            }
+            ; 采样校验：若整张图只剩 (0,0) 底色（空白/全透明键色），视为无效并尝试下一候选/矢量兜底
+            if this._IsBlankKeyedBitmap(bmp, w, h, key_argb) {
+                try DllCall("gdiplus\GdipDisposeImage", "Ptr", bmp)
+                continue
+            }
+            attrs := 0
+            st_attr := DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", &attrs)
+            if (st_attr == 0 && attrs) {
+                DllCall("gdiplus\GdipSetImageAttributesWrapMode", "Ptr", attrs, "Int", 3, "UInt", 0, "Int", 0)
+                ; 精确单色透明：low == high == (0,0) 像素色，仅抠除背景底色，不吞掉浅色前景
+                st_key := DllCall("gdiplus\GdipSetImageAttributesColorKeys", "Ptr", attrs, "Int", 1, "Int", 1, "UInt", key_argb, "UInt", key_argb)
+                if (st_key != 0) {
+                    try DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", attrs)
+                    attrs := 0
                 }
             }
             entry := { bmp: bmp, attrs: attrs, w: w, h: h, ok: true }
@@ -1140,6 +1428,44 @@ class EdgeAdvisorHud {
         }
         this._icon_cache[rel] := entry
         return entry
+    }
+
+    _IsBlankKeyedBitmap(bmp, w, h, key_argb) {
+        if (w < 2 || h < 2)
+            return true
+        if (w * h <= 4096) {
+            y := 0
+            while (y < h) {
+                x := 0
+                while (x < w) {
+                    c := 0
+                    st := DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", bmp, "Int", x, "Int", y, "UInt*", &c)
+                    if (st != 0)
+                        return false
+                    if (c != key_argb)
+                        return false
+                    x += 1
+                }
+                y += 1
+            }
+            return true
+        }
+        grid := 17
+        Loop grid {
+            iy := A_Index - 1
+            py := Integer(Round(iy * (h - 1) / (grid - 1)))
+            Loop grid {
+                ix := A_Index - 1
+                px := Integer(Round(ix * (w - 1) / (grid - 1)))
+                c := 0
+                st := DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", bmp, "Int", px, "Int", py, "UInt*", &c)
+                if (st != 0)
+                    return false
+                if (c != key_argb)
+                    return false
+            }
+        }
+        return true
     }
 
     _ReleaseIconCache() {
@@ -1155,11 +1481,6 @@ class EdgeAdvisorHud {
     }
 
     _DrawIcon(gfx, rel, fallback_key, x, y, size, color_argb) {
-        ; Ring 原生 BMP 前景过于浅淡，易被透明色键吃掉，直接绘高对比度双环矢量图标
-        if (fallback_key == "ring") {
-            this._DrawVectorIcon(gfx, fallback_key, x, y, size, color_argb)
-            return
-        }
         entry := this._GetIcon(rel)
         if IsObject(entry) && entry.ok && entry.bmp {
             if (entry.attrs)
@@ -1194,16 +1515,6 @@ class EdgeAdvisorHud {
                 this._DrawLine(gfx, l, b - size * 0.14, r - size * 0.14, b - size * 0.14, color, lw)
                 this._DrawLine(gfx, l + size * 0.32, t + size * 0.20, l + size * 0.32, b - size * 0.34, color, lw * 0.8)
                 this._DrawLine(gfx, r - size * 0.18, t + size * 0.20, r - size * 0.18, b - size * 0.34, color, lw * 0.8)
-            case "config":
-                this._DrawEllipse(gfx, x + size * 0.28, y + size * 0.28, size * 0.44, size * 0.44, color, lw)
-                Loop 8 {
-                    a := (A_Index - 1) * 45 * 3.1415926535 / 180
-                    x1 := mx + Cos(a) * size * 0.27
-                    y1 := my + Sin(a) * size * 0.27
-                    x2 := mx + Cos(a) * size * 0.40
-                    y2 := my + Sin(a) * size * 0.40
-                    this._DrawLine(gfx, x1, y1, x2, y2, color, lw)
-                }
             case "parallel_sharp", "parallel_same_len", "dir_and_len":
                 this._DrawLine(gfx, l, b, r, t, color, lw)
                 this._DrawLine(gfx, l, t, r, b, color, lw * 0.82)
@@ -1301,6 +1612,7 @@ class EdgeAdvisorHud {
             return
         if (hwnd == this._main_hwnd) {
             this._CloseEditPopup()
+            this._ClearTip()
             pt := this._ClientXYFromLParam(lParam)
             hit := this._HitTestMain(pt.x, pt.y)
             if (hit == "")
@@ -1314,10 +1626,6 @@ class EdgeAdvisorHud {
                     this._submenu_pinned := true
                     this.SetSubmenuVisible(true)
                 }
-            } else if (hit == "config") {
-                this._CancelSubHide()
-                this._submenu_pinned := false
-                this._InvokeCallback("on_open_config")
             } else {
                 this._CancelSubHide()
                 this._submenu_pinned := false
@@ -1327,33 +1635,91 @@ class EdgeAdvisorHud {
         }
         if (hwnd == this._sub_hwnd) {
             this._CloseEditPopup()
+            this._ClearTip()
             pt := this._ClientXYFromLParam(lParam)
             hit := this._HitTestSub(pt.x, pt.y)
             if !IsObject(hit)
                 return 0
-            if (hit.kind == "scope") {
-                this._scope := (this._scope == "body") ? "part_visible" : "body"
-                this._InvokeCallback("on_scope_toggle")
-                if (this._visible && this._submenu_shown)
-                    this._RedrawSubOnly()
-            } else if (hit.kind == "mode") {
+            if (hit.kind == "mode") {
                 is_shift := ((Integer(wParam) & 0x0004) != 0)
                 this._InvokeCallback("on_similar_mode", hit.id, is_shift)
             } else if (hit.kind == "param") {
-                if (hit.id == "toggle") {
-                    this._filter_tangent := !this._filter_tangent
-                    this._InvokeCallback("on_param_change", "filter_tangent", this._filter_tangent)
-                    if (this._visible && this._submenu_shown)
-                        this._RedrawSubOnly()
-                } else if (hit.id == "angle") {
-                    this._BeginParamEdit("angle", hit, Format("{:.2f}", this._angle_tol_deg))
-                } else if (hit.id == "len") {
-                    this._BeginParamEdit("len", hit, Format("{:.2f}", this._len_tol_mm))
-                }
+                this._OnParamHitClick(hit)
+            } else if (hit.kind == "loop") {
+                enabled := this._BoolVal(this._StateVal(hit, "enabled", false), false)
+                delta := Integer(this._NumVal(this._StateVal(hit, "delta", 0), 0))
+                side := String(this._StateVal(hit, "side", ""))
+                if (enabled && delta != 0 && (side == "a" || side == "b"))
+                    this._InvokeCallback("on_loop_step", side, delta)
             }
             return 1
         }
         return
+    }
+
+    _OnParamHitClick(hit) {
+        if !this._BoolVal(this._StateVal(hit, "enabled", true), true)
+            return
+        id := String(this._StateVal(hit, "id", ""))
+        if (id == "angle_dec") {
+            this._StepAngle(-1)
+        } else if (id == "angle_inc") {
+            this._StepAngle(1)
+        } else if (id == "angle_val") {
+            this._BeginParamEdit("angle", hit, this._FormatNumShort(this._angle_tol_deg))
+        } else if (id == "len_dec") {
+            this._StepLen(-1)
+        } else if (id == "len_inc") {
+            this._StepLen(1)
+        } else if (id == "len_val") {
+            this._BeginParamEdit("len", hit, this._FormatNumShort(this._len_tol_mm))
+        }
+    }
+
+    _StepAngle(delta) {
+        cur := this._angle_tol_deg + 0.0
+        nxt := cur + delta
+        if (nxt < 0)
+            nxt := 0.0
+        else if (nxt > 89)
+            nxt := 89.0
+        nxt := Round(nxt, 6)
+        if (nxt == cur)
+            return
+        this._angle_tol_deg := nxt
+        this._InvokeCallback("on_param_change", "angle_tol_deg", nxt)
+        if (this._visible && this._submenu_shown)
+            this._RedrawSubOnly()
+    }
+
+    _StepLen(delta) {
+        cur := this._len_tol_mm + 0.0
+        nxt := cur
+        if (delta < 0) {
+            if (cur <= 0)
+                nxt := -1
+            else {
+                nxt := cur - 1
+                if (nxt < 0)
+                    nxt := -1
+            }
+        } else {
+            if (cur < 0)
+                nxt := 0.0
+            else {
+                nxt := cur + 1
+                if (nxt > 1000)
+                    nxt := 1000.0
+            }
+        }
+        if IsFloat(nxt)
+            nxt := Round(nxt, 6)
+        if (nxt == cur)
+            return
+        this._len_tol_mm := nxt
+        this._InvokeCallback("on_param_change", "len_tol_mm", nxt)
+        if (this._visible && this._submenu_shown)
+            this._RedrawSubOnly()
     }
 
     _OnMouseMove(wParam, lParam, msg, hwnd) {
@@ -1365,6 +1731,7 @@ class EdgeAdvisorHud {
             hit := this._HitTestMain(pt.x, pt.y)
             if (hit != this._main_hover) {
                 this._main_hover := hit
+                this._UpdateTip(this._MainTipFor(hit))
                 if (this._visible)
                     this._RedrawMainOnly()
                 if (hit == "similar") {
@@ -1395,6 +1762,8 @@ class EdgeAdvisorHud {
             new_hover := IsObject(hit) ? (hit.kind . ":" . hit.id) : ""
             if (new_hover != this._sub_hover) {
                 this._sub_hover := new_hover
+                tip := IsObject(hit) ? String(this._StateVal(hit, "tip", "")) : ""
+                this._UpdateTip(tip)
                 if (this._visible && this._submenu_shown)
                     this._RedrawSubOnly()
             }
@@ -1407,12 +1776,14 @@ class EdgeAdvisorHud {
         if (this._destroyed)
             return
         if (hwnd == this._main_hwnd) {
+            this._ClearTip()
             if (this._main_hover != "") {
                 this._main_hover := ""
                 if (this._visible)
                     this._RedrawMainOnly()
             }
         } else if (hwnd == this._sub_hwnd) {
+            this._ClearTip()
             if (this._sub_hover != "") {
                 this._sub_hover := ""
                 if (this._visible && this._submenu_shown)
@@ -1434,8 +1805,8 @@ class EdgeAdvisorHud {
             return
         this._CloseEditPopup()
         sr := this._sub_rect
-        sw := Max(88, Integer(chip.w))
-        sh := Max(26, Integer(chip.h))
+        sw := Max(44, Integer(chip.w))
+        sh := Max(24, Integer(chip.h))
         sx := sr.x + Integer(chip.x)
         sy := sr.y + Integer(chip.y)
         if (sx + sw > sr.x + sr.w)
@@ -1462,6 +1833,7 @@ class EdgeAdvisorHud {
     }
 
     _CloseEditPopup() {
+        had_field := (this._edit_field != "")
         try OnMessage(0x0100, this._cb_edit_key, 0)
         try OnMessage(0x0008, this._cb_edit_blur, 0)
         pop := this._edit_popup
@@ -1471,6 +1843,8 @@ class EdgeAdvisorHud {
         this._edit_field := ""
         if IsObject(pop)
             try pop.Destroy()
+        if (had_field && !this._destroyed && !this._released && this._visible && this._submenu_shown)
+            this._RedrawSubOnly()
     }
 
     _CommitEditPopup() {
@@ -1484,11 +1858,17 @@ class EdgeAdvisorHud {
             return
         val := txt + 0.0
         if (field == "angle") {
-            val := Max(0.0, Min(45.0, val))
+            if (val < 0)
+                return
+            if (val > 89)
+                val := 89.0
             this._angle_tol_deg := val
             this._InvokeCallback("on_param_change", "angle_tol_deg", val)
         } else if (field == "len") {
-            val := Max(0.0, Min(100.0, val))
+            if (val < 0)
+                val := -1
+            else if (val > 1000)
+                val := 1000.0
             this._len_tol_mm := val
             this._InvokeCallback("on_param_change", "len_tol_mm", val)
         } else {
@@ -1576,6 +1956,7 @@ class EdgeAdvisorHud {
         this._released := true
         this._CancelSubHide()
         try this._CloseEditPopup()
+        try this._ClearTip()
         try OnMessage(0x0201, this._cb_down, 0)
         try OnMessage(0x0200, this._cb_move, 0)
         try OnMessage(0x02A3, this._cb_leave, 0)

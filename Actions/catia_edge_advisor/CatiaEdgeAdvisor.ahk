@@ -83,8 +83,8 @@ class CatiaEdgeAdvisor {
             "allow_dialog_mode", false,
             "debounce_ms", 200,
             "poll_ms", 200,
-            "max_edges", 800,
-            "max_ms", 2000,
+            "max_edges", 2500,
+            "max_ms", 3500,
             "b27_graphic_dir", ""
         )
     }
@@ -128,8 +128,8 @@ class CatiaEdgeAdvisor {
         cfg["allow_dialog_mode"] := this._ToBool(cfg["allow_dialog_mode"], false)
         cfg["debounce_ms"] := this._ClampInt(cfg["debounce_ms"], 50, 2000, 200)
         cfg["poll_ms"] := this._ClampInt(cfg["poll_ms"], 100, 2000, 200)
-        cfg["max_edges"] := this._ClampInt(cfg["max_edges"], 50, 5000, 800)
-        cfg["max_ms"] := this._ClampInt(cfg["max_ms"], 200, 15000, 2000)
+        cfg["max_edges"] := this._ClampInt(cfg["max_edges"], 50, 10000, 2500)
+        cfg["max_ms"] := this._ClampInt(cfg["max_ms"], 200, 20000, 3500)
         cfg["b27_graphic_dir"] := Trim(String(cfg["b27_graphic_dir"]))
         return cfg
     }
@@ -420,7 +420,8 @@ class CatiaEdgeAdvisor {
         this._loop_hwnd := sess.loop_hwnd
         this._loop_inst_key := sess.loop_inst_key
         this._loop_all_edges := sess.loop_all_edges
-        this._restore_hud_pending := sess.hud_was_visible ? true : false
+        ; 切回旧实例必须保持静默：不得仅凭历史可见标记自动重弹 HUD
+        this._restore_hud_pending := false
     }
 
     static _ClearWorkingSessionState() {
@@ -568,6 +569,11 @@ class CatiaEdgeAdvisor {
                     this._hud.Hide()
             } catch as e {
             }
+            try {
+                if (this._hud.HasMethod("ClearSessionVisualState"))
+                    this._hud.ClearSessionVisualState()
+            } catch as e {
+            }
             ; 多版本 CATIA 并存时按目标窗口刷新图标目录
             try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, h ? h : this._active_hwnd))
         }
@@ -698,12 +704,25 @@ class CatiaEdgeAdvisor {
         this._hooks_installed := false
     }
 
+    static _IsBifrostModeActive() {
+        mode := ""
+        try mode := AppSettings.CATIA_Engine_Mode
+        return mode == "com_bifrost"
+    }
+
     static _IsClickWatchActive(*) {
         try {
-            if (!this._running)
+            if (!this._running || !this._IsBifrostModeActive())
                 return false
             if (IsObject(this._hud) && this._hud.IsVisible() && this._hud.IsSubmenuPinned())
                 return true
+            pt := this._CursorPos()
+            target_hwnd := this._ResolveCursorRootWindow(pt)
+            if (target_hwnd) {
+                ; 直接跨窗口点击到非激活 CATIA 实例时，前台窗口仍是旧窗口；
+                ; 以 WindowFromPoint + GA_ROOT 命中的实际目标窗口为准。
+                return this._IsCatiaProcessWindow(target_hwnd)
+            }
             fg := 0
             try fg := DllCall("GetForegroundWindow", "Ptr")
             if (!fg)
@@ -730,7 +749,7 @@ class CatiaEdgeAdvisor {
     }
 
     static _OnLButtonDownHook(*) {
-        if (!this._running)
+        if (!this._running || !this._IsBifrostModeActive())
             return
         pt := this._CursorPos()
         on_hud := (IsObject(this._hud) && this._hud.IsVisible() && this._hud.IsPointInside(pt.x, pt.y))
@@ -747,15 +766,35 @@ class CatiaEdgeAdvisor {
         try fg := DllCall("GetForegroundWindow", "Ptr")
         if (!fg)
             try fg := WinExist("A")
-        ev := this._EvaluateForeground(fg)
-        if (!ev.allowed) {
+        target_hwnd := this._ResolveCursorRootWindow(pt)
+        if (!target_hwnd)
+            target_hwnd := fg
+        if (!target_hwnd || !this._IsCatiaProcessWindow(target_hwnd)) {
             this._click_down := ""
-            this._Diag("CLICK_DOWN_DENY", "label=" . ev.label, true)
+            this._Diag("CLICK_DOWN_DENY", "label=Not_CATIA", true)
             return
+        }
+        if (target_hwnd == fg) {
+            ev := this._EvaluateForeground(target_hwnd)
+            if (!ev.allowed) {
+                this._click_down := ""
+                this._Diag("CLICK_DOWN_DENY", "label=" . ev.label, true)
+                return
+            }
+        } else {
+            ; 跨窗口直接点击未激活 CATIA 实例：跳过非激活窗口的控件焦点拒绝，
+            ; 仅校验进程与模态弹窗阻断。
+            fg_class := ""
+            try fg_class := StrLower(WinGetClass("ahk_id " . target_hwnd))
+            if HudFocusGuard._IsForegroundBlockedDialog(target_hwnd, fg_class) {
+                this._click_down := ""
+                this._Diag("CLICK_DOWN_DENY", "label=DIALOG", true)
+                return
+            }
         }
         ; 新按下即丢弃上一次残留单击，避免边2消费边1的旧坐标
         this._last_click := ""
-        this._click_down := { x: pt.x, y: pt.y, tick: A_TickCount, hwnd: fg, on_hud: false }
+        this._click_down := { x: pt.x, y: pt.y, tick: A_TickCount, hwnd: target_hwnd, on_hud: false }
     }
 
     static _OnLButtonUpHook(*) {
@@ -769,7 +808,8 @@ class CatiaEdgeAdvisor {
         dist := Sqrt(dx * dx + dy * dy)
         dur := A_TickCount - d.tick
         if (dist <= CatiaEdgeAdvisor.CLICK_MAX_DRAG_PX && dur <= CatiaEdgeAdvisor.CLICK_MAX_DOWN_MS) {
-            this._last_click := { x: pt.x, y: pt.y, tick: A_TickCount, hwnd: d.hwnd }
+            click_hwnd := (d.hwnd && this._IsCatiaProcessWindow(d.hwnd)) ? d.hwnd : this._ResolveCursorRootWindow(pt)
+            this._last_click := { x: pt.x, y: pt.y, tick: A_TickCount, hwnd: click_hwnd }
             this._Diag("CLICK_OK", Format("pt={1},{2} dist={3:.1f} dur={4}", pt.x, pt.y, dist, dur))
         } else {
             this._Diag("CLICK_DROP", Format("dist={1:.1f} dur={2}", dist, dur))
@@ -802,6 +842,30 @@ class CatiaEdgeAdvisor {
         return (age >= 0 && age <= CatiaEdgeAdvisor.CLICK_VALID_MS) ? true : false
     }
 
+    static _NormalizeRootWindow(hwnd) {
+        h := hwnd ? Integer(hwnd) : 0
+        if (!h)
+            return 0
+        try {
+            if DllCall("IsWindow", "Ptr", h, "Int") {
+                root := DllCall("GetAncestor", "Ptr", h, "UInt", 2, "Ptr")
+                if (root)
+                    return Integer(root)
+            }
+        } catch {
+        }
+        return h
+    }
+
+    static _GetWindowPid(hwnd) {
+        h := hwnd ? Integer(hwnd) : 0
+        if (!h)
+            return 0
+        pid := 0
+        try DllCall("GetWindowThreadProcessId", "Ptr", h, "UInt*", &pid, "UInt")
+        return pid ? Integer(pid) : 0
+    }
+
     static _ConsumeValidClick(fg_hwnd) {
         if (!IsObject(this._last_click))
             return ""
@@ -812,12 +876,12 @@ class CatiaEdgeAdvisor {
             this._Diag("CLICK_EXPIRED", "age=" . age)
             return ""
         }
-        c_hwnd := Integer(this._ToNum(this._Val(c, "hwnd", 0), 0))
-        fg_h := Integer(this._ToNum(fg_hwnd ? fg_hwnd : 0, 0))
+        c_hwnd := this._NormalizeRootWindow(Integer(this._ToNum(this._Val(c, "hwnd", 0), 0)))
+        fg_h := this._NormalizeRootWindow(Integer(this._ToNum(fg_hwnd ? fg_hwnd : 0, 0)))
         if (c_hwnd && fg_h && c_hwnd != fg_h) {
-            c_allowed := false
-            try c_allowed := this._EvaluateForeground(c_hwnd).allowed ? true : false
-            if (!c_allowed || c_hwnd != fg_h) {
+            ; 同一 CATIA 实例内的子窗口/MDI 子帧与主框架同 PID，必须允许匹配；
+            ; 仅跨进程窗口差异才判为 CLICK_HWND_MISMATCH。
+            if (this._GetWindowPid(c_hwnd) != this._GetWindowPid(fg_h)) {
                 this._last_click := ""
                 this._Diag("CLICK_HWND_MISMATCH", Format("click={1} fg={2}", c_hwnd, fg_h))
                 return ""
@@ -946,22 +1010,12 @@ class CatiaEdgeAdvisor {
                 }
             }
             fg := hwnd ? Integer(hwnd) : 0
-            if (this._busy_com || this._IsInteractingHud()) {
+            if (this._busy_com || this._in_flight || this._IsInteractingHud()) {
                 this._Diag("FG_SKIP_BUSY_OR_HUD", "hwnd=" . fg, true)
                 return
             }
-            allowed := false
-            label := this._PredictLabel(fg)
-            if (label == "Main_Interface") {
-                allowed := true
-            } else if (this._CfgBool("allow_dialog_mode", false)) {
-                try {
-                    if (fg && CatiaEdgeService.IsFilletOrChamferDialogActive(fg))
-                        allowed := true
-                } catch as e {
-                    allowed := false
-                }
-            }
+            ev := this._EvaluateForeground(fg)
+            allowed := ev.allowed ? true : false
             if (allowed) {
                 this._paused_by_fg := false
                 ; 切回旧实例时仅静默恢复会话，不立刻强制弹 HUD，交由下一拍 _PollTick 复核
@@ -976,7 +1030,7 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) {
                 try this._hud.Hide()
             }
-            this._Diag("HIDE_FG_EVT", "hwnd=" . fg . " label=" . label, true)
+            this._Diag("HIDE_FG_EVT", "hwnd=" . fg . " label=" . this._Val(ev, "label", ""), true)
             ; 保留 _last_sel_sig 与 _dismissed_sig，避免短暂失焦回焦后原地反复弹出
         } catch as e {
         }
@@ -1067,7 +1121,19 @@ class CatiaEdgeAdvisor {
             this._SwitchSession(fg_key, fg_hwnd)
         }
 
-        snap := this._ReadSnapshot(fg_hwnd)
+        ; COM 读取期间持有 _busy_com，阻止 OnForegroundChanged 回调切会话打断轮询
+        snap := ""
+        this._busy_com := true
+        try {
+            snap := this._ReadSnapshot(fg_hwnd)
+        } finally {
+            this._busy_com := false
+        }
+        ; 若读取期间会话被切换，丢弃本次快照，绝不把旧实例结果写入新会话
+        if (this._active_inst_key != fg_key) {
+            this._Diag("POLL_SNAPSHOT_STALE", "fg_key=" . fg_key . " active=" . this._active_inst_key, true)
+            return
+        }
         if !IsObject(snap) {
             this._snap_null_streak += 1
             if (this._snap_null_streak < 2) {
@@ -1089,8 +1155,8 @@ class CatiaEdgeAdvisor {
         snap_ok := this._HasKey(snap, "ok") ? this._ToBool(this._Val(snap, "ok", true), true) : true
         if (!snap_ok) {
             reason := String(this._Val(snap, "reason", ""))
-            if (reason == "NOT_ALL_EDGES") {
-                this._ResetSelectionState("NOT_ALL_EDGES")
+            if (reason == "NOT_ALL_EDGES" || reason == "NON_SOLID_EDGE") {
+                this._ResetSelectionState(reason)
                 return
             }
             this._CancelDebounce()
@@ -1351,63 +1417,63 @@ class CatiaEdgeAdvisor {
 
     ; ---------------- 前台守卫与快照解析 ----------------
 
-    static _GetWinInfo(hwnd) {
-        info := Object()
-        info.hwnd := hwnd
-        info.title := ""
-        info.class := ""
-        info.exe := ""
-        try info.title := WinGetTitle("ahk_id " . hwnd)
-        try info.class := WinGetClass("ahk_id " . hwnd)
-        try info.exe := WinGetProcessName("ahk_id " . hwnd)
-        return info
+    static _IsCatiaProcessWindow(hwnd) {
+        if (!hwnd)
+            return false
+        h := Integer(hwnd)
+        try {
+            if !DllCall("IsWindow", "Ptr", h, "Int")
+                return false
+        } catch {
+            return false
+        }
+        try {
+            return StrLower(WinGetProcessName("ahk_id " . h)) == "cnext.exe"
+        } catch {
+            return false
+        }
     }
 
-    static _PredictLabel(hwnd) {
-        if (!hwnd)
-            return ""
-        info := this._GetWinInfo(hwnd)
-        try {
-            if IsSet(FeatureMatcher) {
-                pred := FeatureMatcher.predict(info)
-                if IsObject(pred) {
-                    lbl := this._Val(pred, "label", "")
-                    if (lbl != "")
-                        return String(lbl)
-                }
-            }
-        } catch as e {
-        }
-        return ""
+    static _ResolveCursorRootWindow(pt := "") {
+        if !IsObject(pt)
+            pt := this._CursorPos()
+        px := Integer(this._ToNum(this._Val(pt, "x", 0), 0))
+        py := Integer(this._ToNum(this._Val(pt, "y", 0), 0))
+        lparam := (Integer(px) & 0xFFFFFFFF) | (Integer(py) << 32)
+        w := 0
+        try w := DllCall("WindowFromPoint", "Int64", lparam, "Ptr")
+        if (!w)
+            return 0
+        root := 0
+        try root := DllCall("GetAncestor", "Ptr", w, "UInt", 2, "Ptr")
+        return root ? Integer(root) : Integer(w)
     }
 
     static _EvaluateForeground(fg_hwnd) {
-        allow_dialog_mode := this._CfgBool("allow_dialog_mode", false)
-        dialog_active := false
-        if (allow_dialog_mode) {
-            try {
-                if (fg_hwnd && CatiaEdgeService.IsFilletOrChamferDialogActive(fg_hwnd))
-                    dialog_active := true
-            } catch as e {
-                dialog_active := false
-            }
-        }
-        label := this._PredictLabel(fg_hwnd)
-        if (label == "Main_Interface") {
+        if (!fg_hwnd || !this._IsCatiaProcessWindow(fg_hwnd))
+            return { allowed: false, dialog: false, label: "Not_CATIA" }
+        res := ""
+        allow := false
+        try {
+            res := HudFocusGuard.Evaluate(fg_hwnd)
+            if IsObject(res)
+                allow := this._Val(res, "allow", false) ? true : false
+        } catch as e {
             allow := false
-            try {
-                res := HudFocusGuard.Evaluate(fg_hwnd)
-                if IsObject(res)
-                    allow := this._Val(res, "allow", false) ? true : false
-            } catch as e {
-                allow := false
-            }
-            if (allow)
-                return { allowed: true, dialog: false, label: label }
         }
-        if (allow_dialog_mode && dialog_active)
-            return { allowed: true, dialog: true, label: label }
-        return { allowed: false, dialog: false, label: label }
+        if (allow)
+            return { allowed: true, dialog: false, label: "Main_Interface" }
+        if (this._CfgBool("allow_dialog_mode", false)) {
+            try {
+                if (CatiaEdgeService.IsFilletOrChamferDialogActive(fg_hwnd))
+                    return { allowed: true, dialog: true, label: "Dialog_Mode" }
+            } catch as e {
+            }
+        }
+        reason := ""
+        if IsObject(res)
+            reason := String(this._Val(res, "reason", ""))
+        return { allowed: false, dialog: false, label: reason }
     }
 
     static _IsInteractingHud() {
@@ -1914,7 +1980,7 @@ class CatiaEdgeAdvisor {
         this._OnSimilarMode("similar", this._last_similar_shift)
     }
 
-    static _OnSimilarMode(mode, is_shift) {
+    static _OnSimilarMode(mode, is_shift := false) {
         mode := String(mode)
         if (this._busy_com) {
             this._Diag("BUSY_SKIP", "similar mode=" . mode, true)
@@ -1958,7 +2024,13 @@ class CatiaEdgeAdvisor {
             }
             ; 扫描固定仅限当前 Body，禁止任何范围回退
             scan_t0 := A_TickCount
-            scan := CatiaEdgeService.ScanCandidateEdges(hwnd, "body", seed_edge, this._cfg)
+            scan_cfg := Map()
+            if (this._cfg is Map) {
+                for ck, cv in this._cfg
+                    scan_cfg[ck] := cv
+            }
+            scan_cfg["scan_mode"] := mode
+            scan := CatiaEdgeService.ScanCandidateEdges(hwnd, "body", seed_edge, scan_cfg)
             scan_cost := A_TickCount - scan_t0
             scan_ok_d := IsObject(scan) ? this._ToBool(this._Val(scan, "ok", true), true) : true
             scan_reason_d := IsObject(scan) ? String(this._Val(scan, "reason", "")) : ""
@@ -1967,8 +2039,17 @@ class CatiaEdgeAdvisor {
             scan_cache_d := IsObject(scan) ? this._Val(scan, "from_cache", false) : false
             this._Diag("SCAN_DONE", Format("ok={1} reason={2} elapsed_ms={3} total_seen={4} from_cache={5}", scan_ok_d, scan_reason_d, scan_elapsed_d, scan_seen_d, scan_cache_d))
             if (this._IsScanFused(scan)) {
-                this._hud.SetStatus("超限熔断")
-                this._status_text := "超限熔断"
+                scan_msg_d := IsObject(scan) ? String(this._Val(scan, "message", "")) : ""
+                scan_seen_i := Integer(Round(this._ToNum(scan_seen_d, 0)))
+                fmsg := "超限熔断"
+                if (scan_reason_d == "TOO_MANY_EDGES" || InStr(scan_msg_d, "超限")) {
+                    if (scan_seen_i > 0)
+                        fmsg := Format("超限熔断 ({1}边)", scan_seen_i)
+                } else if (scan_msg_d != "") {
+                    fmsg := scan_msg_d
+                }
+                this._hud.SetStatus(fmsg)
+                this._status_text := fmsg
                 return
             }
             if IsObject(scan) && !(scan is Array) && this._HasKey(scan, "ok") {

@@ -385,18 +385,32 @@ class CATIAConnector {
     ; 统一对外接口（按 mode 自动路由 com_standard / com_bifrost）
     ; =========================================================================
 
+    static _get_pid_by_hwnd(hwnd) {
+        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd, "Int"))
+            return 0
+        pid := 0
+        tid := DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "UInt*", &pid, "UInt")
+        return (tid && pid) ? pid : 0
+    }
+
     static get_app_by_hwnd(hwnd, timeout_ms := 0, mode := "") {
         m := this._active_mode(mode)
         if (m == "com_standard") {
-            pid := (hwnd && DllCall("IsWindow", "Ptr", hwnd)) ? WinGetPID("ahk_id " . hwnd) : 0
+            pid := this._get_pid_by_hwnd(hwnd)
             return this.get_standard_app(pid)
         }
         if (m != "com_bifrost")
             return ""
         if (!this._ensure_loaded())
             return ""
-        pid := (hwnd && DllCall("IsWindow", "Ptr", hwnd)) ? WinGetPID("ahk_id " . hwnd) : 0
-        app := this._bridge.get_by_hwnd(hwnd, timeout_ms)
+        pid := this._get_pid_by_hwnd(hwnd)
+        if (!pid) {
+            this._last_error := "无法从窗口句柄解析目标进程 PID"
+            return ""
+        }
+        ; CATIA 单进程单 STA：按 PID 路由到 OleMainThreadWndClass STA 查找器，
+        ; 避免 hwnd 指向浮动/附属非 STA 窗口时握手超时。
+        app := this._bridge.get_by_pid(pid, timeout_ms)
         if (!app) {
             err := this._bridge.get_last_error(pid)
             hr := this._bridge.get_last_hr(pid)
@@ -466,7 +480,7 @@ class CATIAConnector {
         if (m != "com_standard" && m != "com_bifrost")
             return 0
 
-        pid := is_hwnd ? (target && DllCall("IsWindow", "Ptr", target) ? WinGetPID("ahk_id " . target) : 0) : target
+        pid := is_hwnd ? this._get_pid_by_hwnd(target) : target
         app := is_hwnd ? this.get_app_by_hwnd(target, timeout_ms, m) : this.get_app_by_pid(target, timeout_ms, m)
         if (!app)
             return 0

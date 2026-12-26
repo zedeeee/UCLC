@@ -697,6 +697,59 @@ class EdgeGeometry {
                 }
                 extras.Push(idx)
             }
+        } else if (mode == "similar") {
+            if !this._PropGet(seed_edge, "is_line", false)
+                return { ok: true, mode: "similar", matched_indices: [seed_idx], unknown_count: 0, message: "相似边仅支持直线边" }
+
+            seed_dir := this._EdgeDir(seed_edge)
+            if (this.VecLen(seed_dir) <= this._EPS)
+                return this._BuildMatchResult(seed_idx, [], "similar", 0, "")
+            seed_len := this._EdgeLen(seed_edge)
+
+            raw_ang := this._CfgGet(cfg, "angle_tol_deg", 5.0)
+            angle_tol := this.Clamp(Number(raw_ang + 0.0), 0.0, 89.0)
+            eff_ang := (angle_tol == 0.0) ? 0.01 : angle_tol
+
+            raw_len := this._CfgGet(cfg, "len_tol_mm", 0.1)
+            raw_len_num := Number(raw_len + 0.0)
+            ignore_len := false
+            eff_len := -1.0
+            if (raw_len_num < 0) {
+                ignore_len := true
+                eff_len := -1.0
+            } else {
+                len_tol := this.Clamp(raw_len_num, 0.0, 1000.0)
+                eff_len := (len_tol == 0.0) ? 0.001 : len_tol
+            }
+
+            sharp_tol := this._CfgGet(cfg, "sharp_angle_tol_deg", this._CfgGet(cfg, "sharp_tol_deg", 5.0))
+            keep_unknown := this._CfgGet(cfg, "keep_unknown_sharp", true)
+
+            Loop n {
+                idx := A_Index
+                if (idx == seed_idx)
+                    continue
+                e := all_edges[idx]
+                if !IsObject(e)
+                    continue
+                if !this._PropGet(e, "is_line", false)
+                    continue
+
+                ang := this.AngleDegBetweenDirs(seed_dir, this._EdgeDir(e), true)
+                if (ang > eff_ang)
+                    continue
+
+                if (!ignore_len && Abs(this._EdgeLen(e) - seed_len) > eff_len)
+                    continue
+
+                chk := this._IsExcludedNonSharpEdge(e, face_geom_map, sharp_tol, keep_unknown)
+                if (chk.is_unknown)
+                    unknown_count += 1
+                if (chk.excluded)
+                    continue
+
+                extras.Push(idx)
+            }
         } else if (mode == "loop") {
             res := this._MatchLoop(seed_edge, all_edges, cfg, face_geom_map)
             res.mode := "loop"

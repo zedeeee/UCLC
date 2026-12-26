@@ -340,7 +340,8 @@ class CatiaEdgeService {
                 rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn)
                 all_edges.Push(rec)
             } else {
-                rec := this._BasicEdgeRecord(ref, val, idx, dn)
+                bk := this._ExtractBodyKey(part, val, ref, dn)
+                rec := this._BasicEdgeRecord(ref, val, idx, dn, bk)
                 all_edges.Push(rec)
             }
         }
@@ -358,22 +359,23 @@ class CatiaEdgeService {
     ; =========================================================================
 
     static ScanCandidateEdges(hwnd, scope, seed_info, cfg) {
-        scope := String(scope)
-        if (scope != "body" && scope != "part_visible")
-            scope := "part_visible"
+        ; 强制仅扫描所属 Body，禁止全文档 / part_visible 回退
+        scope := "body"
         max_edges := this._CfgGetNum(cfg, "max_edges", 800)
         max_ms := this._CfgGetNum(cfg, "max_ms", 2000)
 
         res := {
             ok: false,
             reason: "",
+            message: "",
             scope: scope,
             edges: [],
             truncated: false,
             elapsed_ms: 0.0,
             from_cache: false,
             total_seen: 0,
-            body_key: ""
+            body_key: "",
+            fused: false
         }
 
         app := this._GetApp(hwnd)
@@ -411,43 +413,79 @@ class CatiaEdgeService {
             return res
         }
 
-        ; body_key
-        body_key := ""
-        if (scope == "part_visible") {
-            body_key := "ALL"
-        } else {
-            if IsObject(seed_info) {
-                try {
-                    if (seed_info is Map) {
-                        if (seed_info.Has("body_key") && seed_info["body_key"] != "")
-                            body_key := String(seed_info["body_key"])
-                    } else if (seed_info.HasOwnProp("body_key") && seed_info.body_key != "") {
-                        body_key := String(seed_info.body_key)
+        ; 解析目标 Body（key + 对象）
+        target_body_key := ""
+        target_body_obj := ""
+        seed_ref := ""
+        seed_val := ""
+        if IsObject(seed_info) {
+            try {
+                if (seed_info is Map) {
+                    if (seed_info.Has("body_key") && seed_info["body_key"] != "")
+                        target_body_key := String(seed_info["body_key"])
+                    if seed_info.Has("ref")
+                        seed_ref := seed_info["ref"]
+                    if seed_info.Has("val")
+                        seed_val := seed_info["val"]
+                    else if seed_info.Has("value")
+                        seed_val := seed_info["value"]
+                } else {
+                    if (seed_info.HasOwnProp("body_key") && seed_info.body_key != "")
+                        target_body_key := String(seed_info.body_key)
+                    try {
+                        if (seed_info.HasOwnProp("ref"))
+                            seed_ref := seed_info.ref
+                    } catch {
                     }
-                } catch {
-                    body_key := ""
+                    try {
+                        if (seed_info.HasOwnProp("val"))
+                            seed_val := seed_info.val
+                        else if (seed_info.HasOwnProp("value"))
+                            seed_val := seed_info.value
+                    } catch {
+                    }
                 }
-            }
-            if (body_key == "") {
-                try {
-                    in_obj := part.InWorkObject
-                    if IsObject(in_obj)
-                        body_key := String(in_obj.Name)
-                } catch {
-                    body_key := ""
-                }
-            }
-            if (body_key == "") {
-                try {
-                    main_body := part.MainBody
-                    if IsObject(main_body)
-                        body_key := String(main_body.Name)
-                } catch {
-                    body_key := ""
-                }
+            } catch {
             }
         }
-        res.body_key := body_key
+        own := ""
+        try {
+            own := this._FindOwningBodyObj(part, seed_val, seed_ref)
+        } catch {
+            own := ""
+        }
+        if IsObject(own) && own.name != "" {
+            if (target_body_key == "") {
+                target_body_key := own.name
+                if IsObject(own.obj)
+                    target_body_obj := own.obj
+            } else if (!IsObject(target_body_obj) && own.name == target_body_key) {
+                target_body_obj := own.obj
+            }
+        }
+        if (target_body_key == "") {
+            try {
+                in_obj := part.InWorkObject
+                if IsObject(in_obj)
+                    target_body_key := this._ObjName(in_obj)
+            } catch {
+                target_body_key := ""
+            }
+        }
+        if (target_body_key == "") {
+            try {
+                main_body := part.MainBody
+                if IsObject(main_body)
+                    target_body_key := this._ObjName(main_body)
+            } catch {
+                target_body_key := ""
+            }
+        }
+        if (!IsObject(target_body_obj) && target_body_key != "") {
+            target_body_obj := this._FindBodyObjByKey(part, target_body_key)
+        }
+        body_key := target_body_key
+        res.body_key := target_body_key
 
         ; 签名：doc_name|scope|body_key + Shapes.Count / Bodies.Count
         sig := ""
@@ -459,11 +497,15 @@ class CatiaEdgeService {
             sig .= "|B" . (part.Bodies.Count + 0)
         } catch {
         }
-        if (scope == "body" && body_key != "" && body_key != "ALL") {
+        if (body_key != "") {
             try {
-                body_obj := part.Bodies.Item(body_key)
-                if IsObject(body_obj)
-                    sig .= "|BS" . (body_obj.Shapes.Count + 0)
+                if IsObject(target_body_obj)
+                    sig .= "|BS" . (target_body_obj.Shapes.Count + 0)
+                else {
+                    body_obj := part.Bodies.Item(body_key)
+                    if IsObject(body_obj)
+                        sig .= "|BS" . (body_obj.Shapes.Count + 0)
+                }
             } catch {
             }
         }
@@ -473,6 +515,7 @@ class CatiaEdgeService {
             cached := this._cache[cache_key]
             res.ok := true
             res.reason := ""
+            res.message := ""
             res.edges := cached.edges
             res.truncated := cached.truncated
             res.total_seen := cached.total_seen
@@ -481,16 +524,14 @@ class CatiaEdgeService {
             return res
         }
 
-        queries := []
-        if (scope == "body")
-            queries := ["'拓扑'.'边线',in", "'Topology'.'Edge',in", "CATSearch.Topology.Edge,in", "Topology.Edge,in", "'拓扑'.'边线',all", "CATSearch.Topology.Edge,all", "Topology.Edge,all"]
-        else
-            queries := ["'拓扑'.'边线' & Visibility=Visible,all", "'拓扑'.'边线',all", "CATSearch.Topology.Edge & Visibility=Visible,all", "CATSearch.Topology.Edge,all", "Topology.Edge,all"]
+        ; 严格仅 Body 内查询，严禁任何 ,all
+        queries := ["'拓扑'.'边线',in", "'Topology'.'Edge',in", "CATSearch.Topology.Edge,in", "Topology.Edge,in"]
 
         t0 := this._QPC()
         backup := []
         ok := false
         reason := ""
+        message := ""
         edges := []
         truncated := false
         total_seen := 0
@@ -498,14 +539,38 @@ class CatiaEdgeService {
 
         try {
             backup := this._CaptureSelectionRefs(sel)
-            found := this._SearchSelection(sel, queries, cfg)
+            found := false
+            if IsObject(target_body_obj) {
+                for q in queries {
+                    try {
+                        sel.Clear()
+                        sel.Add(target_body_obj)
+                        sel.Search(q)
+                    } catch {
+                        continue
+                    }
+                    cnt := 0
+                    try {
+                        cnt := Floor(sel.Count + 0.0)
+                    } catch {
+                        cnt := 0
+                    }
+                    if (cnt > 0) {
+                        found := true
+                        break
+                    }
+                }
+            } else {
+                found := this._SearchSelection(sel, queries, cfg)
+            }
             elapsed := this._ElapsedMs(t0)
 
-            if (elapsed > max_ms) {
+            if (!found) {
+                reason := "BODY_SEARCH_FAILED"
+                message := "当前 Body 边线搜索失败，已中止（禁止回退全文档）"
+            } else if (elapsed > max_ms) {
                 reason := "TIMEOUT"
                 truncated := true
-            } else if (!found) {
-                reason := "SEARCH_FAILED"
             } else {
                 cnt := 0
                 try {
@@ -513,8 +578,8 @@ class CatiaEdgeService {
                 } catch {
                     cnt := 0
                 }
-                total_seen := cnt
                 if (cnt > max_edges) {
+                    total_seen := cnt
                     reason := "TOO_MANY_EDGES"
                     truncated := true
                 } else {
@@ -534,29 +599,47 @@ class CatiaEdgeService {
                         } catch {
                             item := ""
                         }
+                        if !IsObject(item)
+                            continue
+                        it_type := ""
+                        try {
+                            it_type := String(item.Type)
+                        } catch {
+                            it_type := ""
+                        }
+                        if (it_type != "" && !InStr(it_type, "Edge"))
+                            continue
                         val := ""
                         ref := ""
-                        if IsObject(item) {
-                            try {
-                                val := item.Value
-                            } catch {
-                                val := ""
-                            }
-                            try {
-                                ref := item.Reference
-                            } catch {
-                                ref := ""
-                            }
+                        try {
+                            val := item.Value
+                        } catch {
+                            val := ""
+                        }
+                        try {
+                            ref := item.Reference
+                        } catch {
+                            ref := ""
                         }
                         if (!IsObject(ref))
                             ref := IsObject(val) ? val : item
                         dn := this._ReadDisplayName(item, val, ref)
                         rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn)
+                        if (target_body_key != "" && rec.body_key != "" && rec.body_key != target_body_key)
+                            continue
                         edges.Push(rec)
+                        total_seen += 1
                     }
                     if (!broken) {
-                        ok := true
-                        reason := ""
+                        if (edges.Length == 0) {
+                            ok := false
+                            reason := "BODY_SEARCH_FAILED"
+                            message := "当前 Body 边线搜索失败，已中止（禁止回退全文档）"
+                        } else {
+                            ok := true
+                            reason := ""
+                            message := ""
+                        }
                     }
                 }
                 elapsed := this._ElapsedMs(t0)
@@ -569,11 +652,14 @@ class CatiaEdgeService {
 
         res.ok := ok
         res.reason := reason
+        res.message := message
         res.edges := edges
         res.truncated := truncated
         res.total_seen := total_seen
         res.elapsed_ms := elapsed
         res.from_cache := false
+        res.body_key := target_body_key
+        res.fused := false
 
         if (ok)
             this._CacheStore(cache_key, { edges: edges, truncated: truncated, total_seen: total_seen })
@@ -1044,16 +1130,353 @@ class CatiaEdgeService {
     }
 
     ; =========================================================================
+    ; 内部：Body 归属解析
+    ; =========================================================================
+
+    static _ComPtr(obj) {
+        if !IsObject(obj)
+            return 0
+        ptr := 0
+        try {
+            ptr := ComObjValue(obj)
+        } catch {
+            ptr := 0
+        }
+        return ptr
+    }
+
+    static _ObjName(obj) {
+        if !IsObject(obj)
+            return ""
+        nm := ""
+        try {
+            nm := obj.Name
+        } catch {
+            nm := ""
+        }
+        if IsObject(nm) {
+            try {
+                nm := nm.Value
+            } catch {
+                nm := ""
+            }
+        }
+        if IsObject(nm)
+            return ""
+        return Trim(String(nm))
+    }
+
+    static _ObjTypeName(obj) {
+        if !IsObject(obj)
+            return ""
+        tn := ""
+        try {
+            tn := obj.TypeName
+        } catch {
+            tn := ""
+        }
+        if IsObject(tn) {
+            try {
+                tn := tn.Value
+            } catch {
+                tn := ""
+            }
+        }
+        if IsObject(tn)
+            tn := ""
+        if Trim(String(tn)) != ""
+            return Trim(String(tn))
+        tn := ""
+        try {
+            tn := obj.Type
+        } catch {
+            tn := ""
+        }
+        if IsObject(tn) {
+            try {
+                tn := tn.Value
+            } catch {
+                tn := ""
+            }
+        }
+        if IsObject(tn)
+            return ""
+        return Trim(String(tn))
+    }
+
+    static _IsBodyTypeName(tn) {
+        t := Trim(String(tn))
+        if (t == "")
+            return false
+        return RegExMatch(t, "i)^(Body|HybridBody|OrderedGeometricalSet)$") > 0
+    }
+
+    static _CollectBodyObjects(part) {
+        out := []
+        if !IsObject(part)
+            return out
+        for coll_name in ["Bodies", "HybridBodies"] {
+            coll := ""
+            try {
+                coll := part.%coll_name%
+            } catch {
+                coll := ""
+            }
+            if !IsObject(coll)
+                continue
+            cnt := 0
+            try {
+                cnt := Floor(coll.Count + 0.0)
+            } catch {
+                cnt := 0
+            }
+            if (cnt <= 0 || cnt > 4096)
+                continue
+            i := 1
+            while (i <= cnt) {
+                b := ""
+                try {
+                    b := coll.Item(i)
+                } catch {
+                    b := ""
+                }
+                if IsObject(b)
+                    out.Push(b)
+                i += 1
+            }
+        }
+        return out
+    }
+
+    static _FindBodyObjByKey(part, key) {
+        k := Trim(String(key))
+        if (k == "" || !IsObject(part))
+            return ""
+        lk := StrLower(k)
+        for coll_name in ["Bodies", "HybridBodies"] {
+            coll := ""
+            try {
+                coll := part.%coll_name%
+            } catch {
+                coll := ""
+            }
+            if !IsObject(coll)
+                continue
+            try {
+                b := coll.Item(k)
+                if IsObject(b)
+                    return b
+            } catch {
+            }
+            cnt := 0
+            try {
+                cnt := Floor(coll.Count + 0.0)
+            } catch {
+                cnt := 0
+            }
+            if (cnt > 0 && cnt <= 4096) {
+                i := 1
+                while (i <= cnt) {
+                    b := ""
+                    try {
+                        b := coll.Item(i)
+                    } catch {
+                        b := ""
+                    }
+                    if IsObject(b) {
+                        bn := this._ObjName(b)
+                        if (bn != "" && (bn == k || StrLower(bn) == lk))
+                            return b
+                    }
+                    i += 1
+                }
+            }
+        }
+        return ""
+    }
+
+    static _FindOwningBodyObj(part, val, ref) {
+        starts := []
+        if IsObject(val)
+            starts.Push(val)
+        if IsObject(ref)
+            starts.Push(ref)
+        if (starts.Length == 0)
+            return ""
+        bodies := this._CollectBodyObjects(part)
+        part_ptr := this._ComPtr(part)
+        for start in starts {
+            cur := start
+            seen := Map()
+            depth := 0
+            while IsObject(cur) && depth < 16 {
+                depth += 1
+                ptr := this._ComPtr(cur)
+                id := ptr
+                if (id == 0) {
+                    try {
+                        id := ObjPtr(cur)
+                    } catch {
+                        id := 0
+                    }
+                }
+                if (id != 0) {
+                    if seen.Has(id)
+                        break
+                    seen[id] := true
+                }
+                if (part_ptr != 0 && ptr == part_ptr)
+                    break
+                tn := this._ObjTypeName(cur)
+                if (tn != "" && RegExMatch(tn, "i)^(Part|PartDocument|Application)$") > 0)
+                    break
+                cn := this._ObjName(cur)
+
+                ; 1) COM 指针匹配已知 Body
+                matched := ""
+                for b in bodies {
+                    bptr := this._ComPtr(b)
+                    if (ptr != 0 && bptr != 0 && ptr == bptr) {
+                        matched := b
+                        break
+                    }
+                }
+                ; 2) 名称匹配 part.Bodies / part.HybridBodies
+                if (!IsObject(matched) && cn != "") {
+                    for b in bodies {
+                        bn := this._ObjName(b)
+                        if (bn != "" && (bn == cn || StrLower(bn) == StrLower(cn))) {
+                            matched := b
+                            break
+                        }
+                    }
+                }
+                if IsObject(matched) {
+                    bn := this._ObjName(matched)
+                    if (bn == "")
+                        bn := cn
+                    if (bn != "")
+                        return { obj: matched, name: bn }
+                }
+                if this._IsBodyTypeName(tn) {
+                    if (cn != "")
+                        return { obj: cur, name: cn }
+                }
+                nxt := ""
+                try {
+                    nxt := cur.Parent
+                } catch {
+                    nxt := ""
+                }
+                if !IsObject(nxt)
+                    break
+                cur := nxt
+            }
+        }
+        return ""
+    }
+
+    static _DnHasToken(hay, token) {
+        if (token == "")
+            return false
+        h := StrLower(String(hay))
+        t := StrLower(String(token))
+        tl := StrLen(t)
+        hl := StrLen(h)
+        bs := Chr(92)
+        pos := 1
+        while (pos := InStr(h, t, true, pos)) {
+            before := (pos > 1) ? SubStr(h, pos - 1, 1) : ""
+            after := (pos + tl <= hl) ? SubStr(h, pos + tl, 1) : ""
+            ok_b := (before == "" || before == "/" || before == bs || before == " " || before == "(")
+            ok_a := (after == "" || after == "/" || after == bs || after == " " || after == ")")
+            if (ok_b && ok_a)
+                return true
+            pos += 1
+        }
+        return false
+    }
+
+    static _ExtractDnBodyKey(part, dn) {
+        d := Trim(String(dn))
+        if (d == "")
+            return ""
+        bodies := this._CollectBodyObjects(part)
+        for b in bodies {
+            bn := this._ObjName(b)
+            if (bn != "" && this._DnHasToken(d, bn))
+                return bn
+        }
+        if RegExMatch(d, "i)(?:^|[\\/])((?:HybridBody|OrderedGeometricalSet|Body)(?:\.?\d+)?)(?=[\\/]|$)", &m) {
+            tok := Trim(String(m[1]))
+            if (tok == "")
+                return ""
+            if (bodies.Length > 0) {
+                lk := StrLower(tok)
+                for b in bodies {
+                    bn := this._ObjName(b)
+                    if (bn != "" && StrLower(bn) == lk)
+                        return bn
+                }
+                return ""
+            }
+            return tok
+        }
+        return ""
+    }
+
+    static _ExtractBodyKey(part, val, ref, dn := "") {
+        own := ""
+        try {
+            own := this._FindOwningBodyObj(part, val, ref)
+        } catch {
+            own := ""
+        }
+        if IsObject(own) && own.name != ""
+            return own.name
+        dk := ""
+        try {
+            dk := this._ExtractDnBodyKey(part, dn)
+        } catch {
+            dk := ""
+        }
+        if (dk != "")
+            return dk
+        if IsObject(part) {
+            try {
+                in_obj := part.InWorkObject
+                if IsObject(in_obj) {
+                    nm := this._ObjName(in_obj)
+                    if (nm != "")
+                        return nm
+                }
+            } catch {
+            }
+            try {
+                main_body := part.MainBody
+                if IsObject(main_body) {
+                    nm := this._ObjName(main_body)
+                    if (nm != "")
+                        return nm
+                }
+            } catch {
+            }
+        }
+        return ""
+    }
+
+    ; =========================================================================
     ; 内部：边/面测量
     ; =========================================================================
 
-    static _BasicEdgeRecord(ref, val, idx, dn) {
+    static _BasicEdgeRecord(ref, val, idx, dn, body_key := "") {
         parsed := EdgeGeometry.ParseBRepDisplayName(dn)
         return {
             index: idx,
             ref: ref,
             value: val,
             display_name: dn,
+            body_key: (body_key != "") ? String(body_key) : this._ExtractBodyKey("", val, ref, dn),
             edge_kind: parsed.edge_kind,
             face_keys: parsed.face_keys,
             is_line: false,
@@ -1068,12 +1491,15 @@ class CatiaEdgeService {
             end: [0.0, 0.0, 0.0],
             center: [0.0, 0.0, 0.0],
             measured: false,
+            points_ok: false,
             type_name: ""
         }
     }
 
-    static _MeasureEdgeRecord(part, spa, ref, val, idx, dn) {
-        rec := this._BasicEdgeRecord(ref, val, idx, dn)
+    static _MeasureEdgeRecord(part, spa, ref, val, idx, dn, body_key := "") {
+        rec := this._BasicEdgeRecord(ref, val, idx, dn, body_key)
+        rec.body_key := (body_key != "") ? String(body_key) : this._ExtractBodyKey(part, val, ref, dn)
+        rec.points_ok := false
         try {
             rec.type_name := String(Type(val))
         } catch {
@@ -1119,10 +1545,12 @@ class CatiaEdgeService {
 
         ; 端点与中点（9 double => start / mid / end）
         pts := this._MeasGetPointsOnCurve(meas)
+        rec.points_ok := false
         if (this._PointsLookValid(pts)) {
             rec.start := [pts[1] + 0.0, pts[2] + 0.0, pts[3] + 0.0]
             rec.mid := [pts[4] + 0.0, pts[5] + 0.0, pts[6] + 0.0]
             rec.end := [pts[7] + 0.0, pts[8] + 0.0, pts[9] + 0.0]
+            rec.points_ok := true
         }
 
         ; 方向（RectilinearTriDimFeatEdge 可直调 GetDirection）

@@ -156,6 +156,133 @@ class PEFactoryFinder {
         }
     }
 
+    ; 枚举同可执行文件名的所有存活进程 PID（纯只读，不注入）
+    static ListSameExePids(pid) {
+        pid_u := 0
+        try pid_u := Integer(pid)
+        exe_name := ""
+        if (pid_u > 0) {
+            try exe_name := Trim(String(ProcessGetName(pid_u)))
+        }
+        if (exe_name == "")
+            return { exe_name: "", pids: pid_u > 0 ? [pid_u] : [] }
+
+        pids := []
+        seen := Map()
+        if (pid_u > 0) {
+            seen[pid_u] := true
+            pids.Push(pid_u)
+        }
+        target_lower := StrLower(exe_name)
+        snap := DllCall("CreateToolhelp32Snapshot", "UInt", 0x02, "UInt", 0, "Ptr")
+        if (snap && snap != -1) {
+            try {
+                cb := (A_PtrSize == 8) ? 568 : 556
+                off_pid := 8
+                off_exe := (A_PtrSize == 8) ? 44 : 36
+                me := Buffer(cb, 0)
+                NumPut("UInt", cb, me, 0)
+                ok := DllCall("Process32FirstW", "Ptr", snap, "Ptr", me.Ptr, "Int")
+                while (ok) {
+                    p := NumGet(me, off_pid, "UInt")
+                    name := StrGet(me.Ptr + off_exe, 260, "UTF-16")
+                    if (p > 0 && StrLower(name) == target_lower && !seen.Has(p)) {
+                        seen[p] := true
+                        pids.Push(p)
+                    }
+                    ok := DllCall("Process32NextW", "Ptr", snap, "Ptr", me.Ptr, "Int")
+                }
+            } finally {
+                DllCall("CloseHandle", "Ptr", snap)
+            }
+        } else {
+            try {
+                for hwnd in WinGetList() {
+                    p := 0
+                    try p := WinGetPID("ahk_id " . hwnd)
+                    if (!p || seen.Has(p))
+                        continue
+                    nm := ""
+                    try nm := ProcessGetName(p)
+                    if (nm != "" && StrLower(nm) == target_lower) {
+                        seen[p] := true
+                        pids.Push(p)
+                    }
+                }
+            }
+        }
+
+        n := pids.Length
+        Loop n - 1 {
+            i := A_Index + 1
+            cur := pids[i]
+            j := i - 1
+            while (j >= 1 && pids[j] > cur) {
+                pids[j + 1] := pids[j]
+                j--
+            }
+            pids[j + 1] := cur
+        }
+        return { exe_name: exe_name, pids: pids }
+    }
+
+    ; 统计同类实例中每个模块的常驻覆盖率（可按传入枚举函数离线测试）
+    static ComputeModulePresence(target_pid, peer_pids := "", list_modules_fn := "") {
+        if !IsObject(list_modules_fn)
+            list_modules_fn := ObjBindMethod(this, "ListLoadedModules")
+
+        peers := []
+        if (peer_pids is Array) {
+            for p in peer_pids
+                peers.Push(p)
+        }
+        if (peers.Length == 0) {
+            same := this.ListSameExePids(target_pid)
+            for p in same.pids
+                peers.Push(p)
+        }
+
+        counts := Map()
+        total_instances := 0
+        sampled_pids := []
+        for p in peers {
+            pid_u := 0
+            try pid_u := Integer(p)
+            if (pid_u <= 0)
+                continue
+            sampled_pids.Push(pid_u)
+            res := ""
+            try res := list_modules_fn.Call(pid_u)
+            if !IsObject(res)
+                continue
+            paths := []
+            if (res is Map)
+                paths := res.Has("paths") ? res["paths"] : []
+            else if res.HasOwnProp("paths")
+                paths := res.paths
+            if !(paths is Array) || paths.Length == 0
+                continue
+            total_instances++
+            seen_in_pid := Map()
+            for path in paths {
+                fname := ""
+                SplitPath(String(path), &fname)
+                if (fname == "")
+                    continue
+                key := StrLower(fname)
+                if (seen_in_pid.Has(key))
+                    continue
+                seen_in_pid[key] := true
+                counts[key] := counts.Has(key) ? counts[key] + 1 : 1
+            }
+        }
+        return {
+            total_instances: total_instances,
+            counts: counts,
+            sampled_pids: sampled_pids
+        }
+    }
+
     ; 通用可见顶层窗口进程枚举（零进程名过滤）
     static ListCandidateProcesses() {
         list := []
@@ -379,6 +506,31 @@ class PEFactoryFinder {
         }
     }
 
+    static _cmp_candidates(a, b) {
+        c_abi := StrCompare(a.abi_group, b.abi_group, true)
+        if (c_abi != 0)
+            return c_abi
+
+        a_partial := this._get_opt(a, "is_partial_loaded", false) ? 1 : 0
+        b_partial := this._get_opt(b, "is_partial_loaded", false) ? 1 : 0
+        if (a_partial != b_partial)
+            return a_partial - b_partial
+
+        a_total := this._get_opt(a, "total_instances", 0)
+        b_total := this._get_opt(b, "total_instances", 0)
+        if (a_partial || (a_total > 1 && b_total > 1)) {
+            a_loaded := this._get_opt(a, "loaded_instances", 0)
+            b_loaded := this._get_opt(b, "loaded_instances", 0)
+            if (a_loaded != b_loaded)
+                return (a_loaded < b_loaded) ? 1 : -1
+        }
+
+        c_mod := StrCompare(a.module, b.module)
+        if (c_mod != 0)
+            return c_mod
+        return StrCompare(a.symbol, b.symbol, true)
+    }
+
     static _sort_candidates(arr) {
         n := arr.Length
         if (n <= 1)
@@ -388,22 +540,8 @@ class PEFactoryFinder {
             i := A_Index + 1
             cur := arr[i]
             j := i - 1
-            while (j >= 1) {
-                prev := arr[j]
-                cmp_abi := StrCompare(prev.abi_group, cur.abi_group, true)
-                cmp := false
-                if (cmp_abi > 0)
-                    cmp := true
-                else if (cmp_abi == 0) {
-                    cmp_mod := StrCompare(prev.module, cur.module)
-                    if (cmp_mod > 0)
-                        cmp := true
-                    else if (cmp_mod == 0 && StrCompare(prev.symbol, cur.symbol, true) > 0)
-                        cmp := true
-                }
-                if (!cmp)
-                    break
-                arr[j + 1] := prev
+            while (j >= 1 && this._cmp_candidates(arr[j], cur) > 0) {
+                arr[j + 1] := arr[j]
                 j--
             }
             arr[j + 1] := cur
@@ -421,6 +559,8 @@ class PEFactoryFinder {
         progid := Trim(String(this._get_opt(opts, "progid", "")))
         keyword := Trim(String(this._get_opt(opts, "keyword", "Application")))
         include_incompat := !!this._get_opt(opts, "include_incompatible", false)
+        opt_peer_pids := this._get_opt(opts, "peer_pids", "")
+        opt_list_modules_fn := this._get_opt(opts, "list_modules_fn", "")
 
         notes := []
         clsid := ""
@@ -451,6 +591,7 @@ class PEFactoryFinder {
         dll_paths := []
         scope := "none"
         err := ""
+        presence := { total_instances: 0, counts: Map() }
 
         if (pid > 0) {
             mod_res := this.ListLoadedModules(pid)
@@ -460,6 +601,12 @@ class PEFactoryFinder {
             } else if (mod_res.err != "") {
                 notes.Push(mod_res.err)
             }
+        }
+
+        if (scope == "loaded_module" && pid > 0) {
+            presence := this.ComputeModulePresence(pid, opt_peer_pids, opt_list_modules_fn)
+            if (presence.total_instances > 1)
+                notes.Push(Format("同类实例共 {} 个，已按多实例常驻覆盖率优先排序", presence.total_instances))
         }
 
         if (dll_paths.Length == 0) {
@@ -510,6 +657,16 @@ class PEFactoryFinder {
             if (has_cb && (idx == 1 || Mod(idx, 50) == 0 || idx == total_dlls))
                 progress_cb(idx, total_dlls, dll_name)
 
+            loaded_instances := 0
+            total_instances := 0
+            is_partial_loaded := false
+            if (scope == "loaded_module") {
+                lower_mod := StrLower(dll_name)
+                loaded_instances := presence.counts.Has(lower_mod) ? presence.counts[lower_mod] : 1
+                total_instances := Max(1, presence.total_instances)
+                is_partial_loaded := (total_instances > 1 && loaded_instances < total_instances)
+            }
+
             exps := []
             try {
                 exps := this.ListPEExports(dll_path)
@@ -533,7 +690,10 @@ class PEFactoryFinder {
                             symbol: sym,
                             out_type: out_type,
                             abi_group: "hresult_outptr",
-                            source_scope: scope
+                            source_scope: scope,
+                            loaded_instances: loaded_instances,
+                            total_instances: total_instances,
+                            is_partial_loaded: is_partial_loaded
                         })
                     }
                     continue
@@ -547,7 +707,10 @@ class PEFactoryFinder {
                             symbol: sym,
                             out_type: out_type,
                             abi_group: "ret_ptr_incompatible",
-                            source_scope: scope
+                            source_scope: scope,
+                            loaded_instances: loaded_instances,
+                            total_instances: total_instances,
+                            is_partial_loaded: is_partial_loaded
                         })
                     }
                 }
@@ -612,6 +775,9 @@ class PEFactoryFinder {
             j .= ',"out_type":"' . this._json_escape(c.out_type) . '"'
             j .= ',"abi_group":"' . this._json_escape(c.abi_group) . '"'
             j .= ',"source_scope":"' . this._json_escape(c.source_scope) . '"'
+            j .= ',"loaded_instances":' . this._get_opt(c, "loaded_instances", 0)
+            j .= ',"total_instances":' . this._get_opt(c, "total_instances", 0)
+            j .= ',"is_partial_loaded":' . (this._get_opt(c, "is_partial_loaded", false) ? "true" : "false")
             j .= "}"
         }
         j .= "]}"

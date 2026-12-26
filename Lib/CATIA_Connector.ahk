@@ -393,6 +393,26 @@ class CATIAConnector {
         return (tid && pid) ? pid : 0
     }
 
+    static format_bifrost_error(err_text, hr := 0) {
+        err := Trim(String(err_text))
+        hr_u := 0
+        if (hr) {
+            try hr_u := Integer(hr) & 0xFFFFFFFF
+            catch
+                hr_u := 0
+        }
+        if (hr_u != 0) {
+            hex := Format("0x{1:08X}", hr_u)
+            if !InStr(err, hex, false)
+                err := (err != "" ? err . " " : "") . Format("(hr=0x{1:08X})", hr_u)
+        }
+        is_mod_not_found := (hr_u == 0x8007007E) || (InStr(err, "0x8007007E", false) != 0)
+        hint := " — 目标模块未在该实例中加载（可能为延迟加载 DLL，建议改选进程启动即常驻的核心模块）"
+        if (is_mod_not_found && !InStr(err, "目标模块未在该实例中加载", false))
+            err .= hint
+        return err
+    }
+
     static get_app_by_hwnd(hwnd, timeout_ms := 0, mode := "") {
         m := this._active_mode(mode)
         if (m == "com_standard") {
@@ -412,10 +432,7 @@ class CATIAConnector {
         ; 避免 hwnd 指向浮动/附属非 STA 窗口时握手超时。
         app := this._bridge.get_by_pid(pid, timeout_ms)
         if (!app) {
-            err := this._bridge.get_last_error(pid)
-            hr := this._bridge.get_last_hr(pid)
-            if (hr != 0)
-                err := (err != "" ? err . " " : "") . Format("(hr=0x{1:08X})", hr & 0xFFFFFFFF)
+            err := this.format_bifrost_error(this._bridge.get_last_error(pid), this._bridge.get_last_hr(pid))
             this._last_error := err
             if (err != "")
                 this._log("HWND 握手失败: " . err)
@@ -433,10 +450,7 @@ class CATIAConnector {
             return ""
         app := this._bridge.get_by_pid(pid, timeout_ms)
         if (!app) {
-            err := this._bridge.get_last_error(pid)
-            hr := this._bridge.get_last_hr(pid)
-            if (hr != 0)
-                err := (err != "" ? err . " " : "") . Format("(hr=0x{1:08X})", hr & 0xFFFFFFFF)
+            err := this.format_bifrost_error(this._bridge.get_last_error(pid), this._bridge.get_last_hr(pid))
             this._last_error := err
             if (err != "")
                 this._log(Format("PID {1} 握手失败: {2}", pid, err))

@@ -91,6 +91,7 @@ class EdgeAdvisorHud {
         this._cb_leave := ObjBindMethod(this, "_OnMouseLeave")
         this._cb_edit_key := ObjBindMethod(this, "_OnEditKeyDown")
         this._cb_edit_blur := ObjBindMethod(this, "_OnEditBlur")
+        this._cb_mouseact := ObjBindMethod(this, "_OnMouseActivate")
 
         _GdipRuntime.Acquire()
         this._runtime_acquired := true
@@ -1607,6 +1608,14 @@ class EdgeAdvisorHud {
         DllCall("TrackMouseEvent", "Ptr", tet.Ptr)
     }
 
+    _OnMouseActivate(wParam, lParam, msg, hwnd) {
+        if (this._destroyed)
+            return
+        if (hwnd == this._main_hwnd || hwnd == this._sub_hwnd)
+            return 3
+        return
+    }
+
     _OnLButtonDown(wParam, lParam, msg, hwnd) {
         if (this._destroyed)
             return
@@ -1940,6 +1949,7 @@ class EdgeAdvisorHud {
         OnMessage(0x0201, this._cb_down)
         OnMessage(0x0200, this._cb_move)
         OnMessage(0x02A3, this._cb_leave)
+        OnMessage(0x0021, this._cb_mouseact)
     }
 
     _NewHost(options) {
@@ -1960,6 +1970,7 @@ class EdgeAdvisorHud {
         try OnMessage(0x0201, this._cb_down, 0)
         try OnMessage(0x0200, this._cb_move, 0)
         try OnMessage(0x02A3, this._cb_leave, 0)
+        try OnMessage(0x0021, this._cb_mouseact, 0)
         if (this._main_hwnd)
             try DllCall("ShowWindow", "Ptr", this._main_hwnd, "Int", 0)
         if (this._sub_hwnd)

@@ -42,6 +42,8 @@ class EdgeAdvisorHud {
         this._edit_edit := ""
         this._edit_ctrl := 0
         this._edit_field := ""
+        this._edit_pending := ""
+        this._edit_open_timer_fn := ObjBindMethod(this, "_OpenEditPopupDeferred")
         this._graphic_dir := ""
         cfg_dir := ""
         if IsObject(cfg) {
@@ -200,7 +202,7 @@ class EdgeAdvisorHud {
     }
 
     IsEditPopupActive() {
-        return IsObject(this._edit_popup) ? true : false
+        return (IsObject(this._edit_popup) || IsObject(this._edit_pending)) ? true : false
     }
 
     IsSubmenuHovered() {
@@ -1619,6 +1621,8 @@ class EdgeAdvisorHud {
     _OnLButtonDown(wParam, lParam, msg, hwnd) {
         if (this._destroyed)
             return
+        if (hwnd != this._main_hwnd && hwnd != this._sub_hwnd)
+            return
         if (hwnd == this._main_hwnd) {
             this._CloseEditPopup()
             this._ClearTip()
@@ -1813,26 +1817,42 @@ class EdgeAdvisorHud {
         if (this._destroyed)
             return
         this._CloseEditPopup()
+        this._edit_pending := { field: field, chip: chip, text: initial_text }
+        try SetTimer(this._edit_open_timer_fn, -1)
+    }
+
+    _OpenEditPopupDeferred() {
+        pending := this._edit_pending
+        this._edit_pending := ""
+        if !IsObject(pending)
+            return
+        if (this._destroyed || !this._visible || !this._submenu_shown)
+            return
+        this._CloseEditPopup()
         sr := this._sub_rect
-        sw := Max(44, Integer(chip.w))
+        chip := pending.chip
+        sw := Max(50, Integer(chip.w))
         sh := Max(24, Integer(chip.h))
         sx := sr.x + Integer(chip.x)
         sy := sr.y + Integer(chip.y)
         if (sx + sw > sr.x + sr.w)
             sx := Max(sr.x, sr.x + sr.w - sw)
-        opts := "-Caption +ToolWindow +AlwaysOnTop +Owner" . this._main_hwnd . " -DPIScale"
+        opts := "-Caption +ToolWindow +AlwaysOnTop +Border -DPIScale"
         try {
             pop := _AdvisorLayeredHost(opts)
             pop.MarginX := 0
             pop.MarginY := 0
-            ed := pop.Add("Edit", "x0 y0 w" . sw . " h" . sh, initial_text)
+            ed := pop.Add("Edit", "x0 y0 w" . sw . " h" . sh . " -WantReturn -Multi Center", pending.text)
             ed.SetFont("s10", "Microsoft YaHei UI")
             this._edit_popup := pop
             this._edit_edit := ed
             this._edit_ctrl := ed.Hwnd
-            this._edit_field := field
+            this._edit_field := pending.field
             pop.Show("x" . sx . " y" . sy . " w" . sw . " h" . sh)
+            try WinActivate("ahk_id " . pop.Hwnd)
+            try DllCall("SetForegroundWindow", "Ptr", pop.Hwnd)
             try ed.Focus()
+            try DllCall("SetFocus", "Ptr", ed.Hwnd)
             try DllCall("SendMessage", "Ptr", ed.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", -1)
             OnMessage(0x0100, this._cb_edit_key)
             OnMessage(0x0008, this._cb_edit_blur)
@@ -1843,6 +1863,8 @@ class EdgeAdvisorHud {
 
     _CloseEditPopup() {
         had_field := (this._edit_field != "")
+        try SetTimer(this._edit_open_timer_fn, 0)
+        this._edit_pending := ""
         try OnMessage(0x0100, this._cb_edit_key, 0)
         try OnMessage(0x0008, this._cb_edit_blur, 0)
         pop := this._edit_popup
@@ -1908,10 +1930,9 @@ class EdgeAdvisorHud {
         if (this._destroyed || !IsObject(this._edit_popup))
             return
         pop_hwnd := this._edit_popup.Hwnd
-        lost := Integer(wParam)
-        if (lost != this._edit_ctrl && lost != pop_hwnd)
+        if (hwnd != this._edit_ctrl && hwnd != pop_hwnd)
             return
-        nf := Integer(lParam)
+        nf := Integer(wParam)
         if (nf == this._edit_ctrl || nf == pop_hwnd)
             return
         this._CloseEditPopup()
@@ -1965,6 +1986,8 @@ class EdgeAdvisorHud {
             return
         this._released := true
         this._CancelSubHide()
+        try SetTimer(this._edit_open_timer_fn, 0)
+        this._edit_pending := ""
         try this._CloseEditPopup()
         try this._ClearTip()
         try OnMessage(0x0201, this._cb_down, 0)

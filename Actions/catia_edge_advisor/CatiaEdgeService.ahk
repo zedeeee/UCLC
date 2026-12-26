@@ -13,6 +13,8 @@
 class CatiaEdgeService {
     static PART_WORKBENCHES := Map("PartDesign", 1, "CATPrtWorkbench", 1, "PrtCfg", 1)
     static _cache := Map()
+    static _working_edge_query := Map()
+    static _working_face_query := Map()
     static _qpc_freq := 0
 
     ; =========================================================================
@@ -35,10 +37,16 @@ class CatiaEdgeService {
 
     static InvalidateCache() {
         this._cache := Map()
+        this._working_edge_query := Map()
+        this._working_face_query := Map()
     }
 
     static ClearCache() {
         this._cache.Clear()
+        if IsObject(this._working_edge_query)
+            this._working_edge_query.Clear()
+        if IsObject(this._working_face_query)
+            this._working_face_query.Clear()
     }
 
     static _GetProcessCreationTime(pid) {
@@ -121,11 +129,16 @@ class CatiaEdgeService {
         }
         for k in keys
             this._cache.Delete(k)
+        if IsObject(this._working_edge_query) && this._working_edge_query.Has(inst_key)
+            this._working_edge_query.Delete(inst_key)
+        if IsObject(this._working_face_query) && this._working_face_query.Has(inst_key)
+            this._working_face_query.Delete(inst_key)
         return keys.Length
     }
 
     static EvictDeadCache(alive_keys_map := "") {
         keys := []
+        dead_inst := Map()
         ctime_map := Map()
         for k, entry in this._cache {
             if !IsObject(entry) {
@@ -150,11 +163,49 @@ class CatiaEdgeService {
                 try ctime := this._QueryProcessCreationTime(pid)
                 ctime_map[pid_key] := ctime
             }
-            if (!ctime || String(ctime) != String(entry_ctime))
+            if (!ctime || String(ctime) != String(entry_ctime)) {
                 keys.Push(k)
+                alive_ik := ""
+                try alive_ik := entry.inst_key
+                if (alive_ik != "")
+                    dead_inst[alive_ik] := true
+            }
         }
         for k in keys
             this._cache.Delete(k)
+
+        if IsObject(this._working_edge_query) {
+            if IsObject(alive_keys_map) {
+                qkeys := []
+                for qk, qv in this._working_edge_query {
+                    if !alive_keys_map.Has(qk)
+                        qkeys.Push(qk)
+                }
+                for qk in qkeys
+                    this._working_edge_query.Delete(qk)
+            } else {
+                for ik, _v in dead_inst {
+                    if this._working_edge_query.Has(ik)
+                        this._working_edge_query.Delete(ik)
+                }
+            }
+        }
+        if IsObject(this._working_face_query) {
+            if IsObject(alive_keys_map) {
+                qkeys := []
+                for qk, qv in this._working_face_query {
+                    if !alive_keys_map.Has(qk)
+                        qkeys.Push(qk)
+                }
+                for qk in qkeys
+                    this._working_face_query.Delete(qk)
+            } else {
+                for ik, _v in dead_inst {
+                    if this._working_face_query.Has(ik)
+                        this._working_face_query.Delete(ik)
+                }
+            }
+        }
         return keys.Length
     }
 
@@ -417,6 +468,12 @@ class CatiaEdgeService {
                 snap.count := 0
                 return snap
             }
+            if (!InStr(it_type, "TriDimFeatEdge")) {
+                snap.ok := false
+                snap.reason := "NON_SOLID_EDGE"
+                snap.count := 0
+                return snap
+            }
         }
 
         backup_refs := []
@@ -458,7 +515,16 @@ class CatiaEdgeService {
 
             dn := this._ReadDisplayName(item, val, ref)
             if (count == 1) {
-                rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn)
+                body_info := ""
+                try {
+                    body_info := this._ResolveOwningSolidBody(part, val, ref, dn)
+                } catch {
+                    body_info := ""
+                }
+                bk := IsObject(body_info) ? String(body_info.name) : ""
+                rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn, bk)
+                rec.body_key := bk
+                rec.result_tag := IsObject(body_info) ? String(body_info.result_tag) : ""
                 all_edges.Push(rec)
             } else {
                 bk := this._ExtractBodyKey(part, val, ref, dn)
@@ -479,11 +545,71 @@ class CatiaEdgeService {
     ; 扫描候选边（带签名缓存 + 熔断 + Selection 备份恢复）
     ; =========================================================================
 
+    static _SeedGet(seed_info, key, default := "") {
+        if !IsObject(seed_info)
+            return default
+        if (seed_info is Map) {
+            if seed_info.Has(key)
+                return seed_info[key]
+            return default
+        }
+        try {
+            if seed_info.HasOwnProp(key)
+                return seed_info.%key%
+        } catch {
+        }
+        return default
+    }
+
+    static _PrioritizeQuery(queries, working_q) {
+        out := [working_q]
+        for q in queries {
+            if (q != working_q)
+                out.Push(q)
+        }
+        return out
+    }
+
+    /**
+     * 严格限定于 ,sel（当前 Selection 内）的查询串，零 ,in / 零 ,all。
+     * 已命中的工作查询按 inst_key 记忆并提升到第 1 位（中文 CATIA 首次即命中）。
+     */
+    static _BuildScopedQueries(kind, inst_key := "") {
+        k := StrLower(Trim(String(kind)))
+        if (k == "face") {
+            queries := [
+                "Topology.Face,sel",
+                "CATSearch.Topology.Face,sel",
+                "'Topology'.'Face',sel",
+                "'拓扑'.'面',sel"
+            ]
+            if IsObject(this._working_face_query) && this._working_face_query.Has(inst_key) {
+                wq := String(this._working_face_query[inst_key])
+                if (wq != "")
+                    queries := this._PrioritizeQuery(queries, wq)
+            }
+            return queries
+        }
+        queries := [
+            "Topology.Edge,sel",
+            "CATSearch.Topology.Edge,sel",
+            "'Topology'.'Edge',sel",
+            "'拓扑'.'边线',sel"
+        ]
+        if IsObject(this._working_edge_query) && this._working_edge_query.Has(inst_key) {
+            wq := String(this._working_edge_query[inst_key])
+            if (wq != "")
+                queries := this._PrioritizeQuery(queries, wq)
+        }
+        return queries
+    }
+
     static ScanCandidateEdges(hwnd, scope, seed_info, cfg) {
         ; 强制仅扫描所属 Body，禁止全文档 / part_visible 回退
         scope := "body"
-        max_edges := this._CfgGetNum(cfg, "max_edges", 800)
-        max_ms := this._CfgGetNum(cfg, "max_ms", 2000)
+        max_edges := this._CfgGetNum(cfg, "max_edges", 2500)
+        max_ms := this._CfgGetNum(cfg, "max_ms", 3500)
+        scan_mode := StrLower(Trim(String(this._CfgGet(cfg, "scan_mode", ""))))
 
         res := {
             ok: false,
@@ -534,81 +660,41 @@ class CatiaEdgeService {
             return res
         }
 
-        ; 解析目标 Body（key + 对象）
-        target_body_key := ""
-        target_body_obj := ""
-        seed_ref := ""
-        seed_val := ""
-        if IsObject(seed_info) {
+        ; 解析目标 Body（key + 对象），严格由 B-Rep 特征归属解析，禁止 MainBody / InWorkObject 兜底
+        seed_ref := this._SeedGet(seed_info, "ref", "")
+        seed_val := this._SeedGet(seed_info, "val", "")
+        if (!IsObject(seed_val))
+            seed_val := this._SeedGet(seed_info, "value", "")
+        seed_dn := String(this._SeedGet(seed_info, "display_name", ""))
+        seed_result_tag_hint := String(this._SeedGet(seed_info, "result_tag", ""))
+        if (seed_dn == "") {
             try {
-                if (seed_info is Map) {
-                    if (seed_info.Has("body_key") && seed_info["body_key"] != "")
-                        target_body_key := String(seed_info["body_key"])
-                    if seed_info.Has("ref")
-                        seed_ref := seed_info["ref"]
-                    if seed_info.Has("val")
-                        seed_val := seed_info["val"]
-                    else if seed_info.Has("value")
-                        seed_val := seed_info["value"]
-                } else {
-                    if (seed_info.HasOwnProp("body_key") && seed_info.body_key != "")
-                        target_body_key := String(seed_info.body_key)
-                    try {
-                        if (seed_info.HasOwnProp("ref"))
-                            seed_ref := seed_info.ref
-                    } catch {
-                    }
-                    try {
-                        if (seed_info.HasOwnProp("val"))
-                            seed_val := seed_info.val
-                        else if (seed_info.HasOwnProp("value"))
-                            seed_val := seed_info.value
-                    } catch {
-                    }
-                }
+                seed_dn := this._ReadDisplayName("", seed_val, seed_ref)
             } catch {
+                seed_dn := ""
             }
         }
-        own := ""
+
+        body_info := ""
         try {
-            own := this._FindOwningBodyObj(part, seed_val, seed_ref)
+            body_info := this._ResolveOwningSolidBody(part, seed_val, seed_ref, seed_dn)
         } catch {
-            own := ""
+            body_info := ""
         }
-        if IsObject(own) && own.name != "" {
-            if (target_body_key == "") {
-                target_body_key := own.name
-                if IsObject(own.obj)
-                    target_body_obj := own.obj
-            } else if (!IsObject(target_body_obj) && own.name == target_body_key) {
-                target_body_obj := own.obj
-            }
+        if (!IsObject(body_info) || !IsObject(body_info.obj)) {
+            res.ok := false
+            res.reason := "BODY_RESOLVE_FAILED"
+            res.message := "无法识别选中边所属实体，已中止"
+            return res
         }
-        if (target_body_key == "") {
-            try {
-                in_obj := part.InWorkObject
-                if IsObject(in_obj)
-                    target_body_key := this._ObjName(in_obj)
-            } catch {
-                target_body_key := ""
-            }
-        }
-        if (target_body_key == "") {
-            try {
-                main_body := part.MainBody
-                if IsObject(main_body)
-                    target_body_key := this._ObjName(main_body)
-            } catch {
-                target_body_key := ""
-            }
-        }
-        if (!IsObject(target_body_obj) && target_body_key != "") {
-            target_body_obj := this._FindBodyObjByKey(part, target_body_key)
-        }
-        body_key := target_body_key
+        target_body_key := String(body_info.name)
+        target_body_obj := body_info.obj
+        seed_result_tag := String(body_info.result_tag)
+        if (seed_result_tag == "")
+            seed_result_tag := seed_result_tag_hint
         res.body_key := target_body_key
 
-        ; 签名：doc_name|scope|body_key + Shapes.Count / Bodies.Count
+        ; 签名：Shapes.Count / Bodies.Count / target Body Shapes.Count
         sig := ""
         try {
             sig .= "S" . (part.Shapes.Count + 0)
@@ -618,15 +704,9 @@ class CatiaEdgeService {
             sig .= "|B" . (part.Bodies.Count + 0)
         } catch {
         }
-        if (body_key != "") {
+        if (target_body_key != "") {
             try {
-                if IsObject(target_body_obj)
-                    sig .= "|BS" . (target_body_obj.Shapes.Count + 0)
-                else {
-                    body_obj := part.Bodies.Item(body_key)
-                    if IsObject(body_obj)
-                        sig .= "|BS" . (body_obj.Shapes.Count + 0)
-                }
+                sig .= "|BS" . (target_body_obj.Shapes.Count + 0)
             } catch {
             }
         }
@@ -641,9 +721,27 @@ class CatiaEdgeService {
                 try ctime := Integer(parts[2])
             }
         }
-        cache_key := this.MakeCacheKey(inst_key, doc_name, scope, body_key, sig)
-        if (cache_key != "" && this._cache.Has(cache_key)) {
-            cached := this._cache[cache_key]
+
+        is_local_bfs_mode := (scan_mode == "loop" || scan_mode == "curve_loop" || scan_mode == "ring")
+        full_cache_key := this.MakeCacheKey(inst_key, doc_name, "body_full", target_body_key, sig)
+        bfs_cache_key := ""
+        if is_local_bfs_mode
+            bfs_cache_key := this.MakeCacheKey(inst_key, doc_name, "body_bfs|" . seed_dn, target_body_key, sig)
+
+        if (full_cache_key != "" && this._cache.Has(full_cache_key)) {
+            cached := this._cache[full_cache_key]
+            res.ok := true
+            res.reason := ""
+            res.message := ""
+            res.edges := cached.edges
+            res.truncated := cached.truncated
+            res.total_seen := cached.total_seen
+            res.from_cache := true
+            res.elapsed_ms := 0.0
+            return res
+        }
+        if (is_local_bfs_mode && bfs_cache_key != "" && this._cache.Has(bfs_cache_key)) {
+            cached := this._cache[bfs_cache_key]
             res.ok := true
             res.reason := ""
             res.message := ""
@@ -655,10 +753,6 @@ class CatiaEdgeService {
             return res
         }
 
-        ; 严格仅 Body 内查询，严禁任何 ,all
-        ; 内部语言无关类型名优先，中文本地名仅作最后兜底
-        queries := ["Topology.Edge,in", "CATSearch.Topology.Edge,in", "'Topology'.'Edge',in", "'拓扑'.'边线',in"]
-
         t0 := this._QPC()
         backup := []
         ok := false
@@ -666,10 +760,12 @@ class CatiaEdgeService {
         message := ""
         edges := []
         truncated := false
+        fused_result := false
         total_seen := 0
         elapsed := 0.0
         prev_hso := true
         prev_rd := true
+        store_key := ""
 
         try {
             backup := this._CaptureSelectionRefs(sel)
@@ -680,29 +776,34 @@ class CatiaEdgeService {
             try prev_rd := app.RefreshDisplay
             try app.HSOSynchronized := false
             try app.RefreshDisplay := false
+
+            ; 严格限定单实体：sel.Clear -> sel.Add(target_body_obj) -> sel.Search(q)
             found := false
-            if IsObject(target_body_obj) {
-                for q in queries {
-                    try {
-                        sel.Clear()
-                        sel.Add(target_body_obj)
-                        sel.Search(q)
-                    } catch {
-                        continue
-                    }
-                    cnt := 0
-                    try {
-                        cnt := Floor(sel.Count + 0.0)
-                    } catch {
-                        cnt := 0
-                    }
-                    if (cnt > 0) {
-                        found := true
-                        break
-                    }
+            used_q := ""
+            queries := this._BuildScopedQueries("edge", inst_key)
+            for q in queries {
+                try {
+                    sel.Clear()
+                    sel.Add(target_body_obj)
+                    sel.Search(q)
+                } catch {
+                    continue
                 }
-            } else {
-                found := this._SearchSelection(sel, queries, cfg)
+                cnt := 0
+                try {
+                    cnt := Floor(sel.Count + 0.0)
+                } catch {
+                    cnt := 0
+                }
+                if (cnt > 0) {
+                    found := true
+                    used_q := q
+                    break
+                }
+            }
+            if (found && used_q != "") {
+                if IsObject(this._working_edge_query)
+                    this._working_edge_query[inst_key] := used_q
             }
             elapsed := this._ElapsedMs(t0)
 
@@ -718,7 +819,7 @@ class CatiaEdgeService {
                 } catch {
                     cnt_to := 0
                 }
-                message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, total_seen, cnt_to)
+                message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, 0, cnt_to)
             } else {
                 cnt := 0
                 try {
@@ -726,30 +827,36 @@ class CatiaEdgeService {
                 } catch {
                     cnt := 0
                 }
-                if (cnt > max_edges) {
+                raw_cap := Max(max_edges * 4, 12000)
+                if (cnt > raw_cap) {
                     total_seen := cnt
                     reason := "TOO_MANY_EDGES"
                     truncated := true
+                    fused_result := true
                     message := Format("Body 边数超限（{1} 条 > 上限 {2} 条）", cnt, max_edges)
                 } else {
-                    ; 已限定在 target_body_obj 内搜索时，直接复用 target_body_key 跳过逐边 COM .Parent 回溯
-                    searched_in_body_obj := IsObject(target_body_obj)
-                    broken := false
+                    ; ---- Pass 1: 零 SPA 元数据过滤（TriDimFeatEdge 硬过滤 + 线框/边界排除 + ResultOUT 标签一致性） ----
+                    raw_recs := []
+                    broken_timeout := false
                     Loop cnt {
                         idx := A_Index
                         elapsed := this._ElapsedMs(t0)
                         if (elapsed > max_ms) {
-                            broken := true
+                            broken_timeout := true
                             truncated := true
                             reason := "TIMEOUT"
-                            message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, total_seen, cnt)
+                            message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, raw_recs.Length, cnt)
                             break
                         }
                         item := ""
                         try {
-                            item := sel.Item(idx)
+                            item := sel.Item2(idx)
                         } catch {
-                            item := ""
+                            try {
+                                item := sel.Item(idx)
+                            } catch {
+                                item := ""
+                            }
                         }
                         if !IsObject(item)
                             continue
@@ -759,7 +866,8 @@ class CatiaEdgeService {
                         } catch {
                             it_type := ""
                         }
-                        if (it_type != "" && !InStr(it_type, "Edge"))
+                        ; 严格仅保留三维实体棱边：排除草图/线框 (*MonoDimFeatEdge) 与 GSD 曲面 (*BiDimFeatEdge)
+                        if (!InStr(it_type, "TriDimFeatEdge"))
                             continue
                         val := ""
                         ref := ""
@@ -776,24 +884,118 @@ class CatiaEdgeService {
                         if (!IsObject(ref))
                             ref := IsObject(val) ? val : item
                         dn := this._ReadDisplayName(item, val, ref)
-                        if (searched_in_body_obj)
-                            rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn, target_body_key)
-                        else
-                            rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn)
-                        if (target_body_key != "" && rec.body_key != "" && rec.body_key != target_body_key)
+                        if (InStr(dn, "Selection_WireREdge:", false) || InStr(dn, "BorderREdge", false) || InStr(dn, "BEdge:", false))
                             continue
-                        edges.Push(rec)
-                        total_seen += 1
+                        item_cand := EdgeGeometry.ExtractBRepFeatureCandidates(dn)
+                        if (seed_result_tag != "" && item_cand.result_tag != "" && item_cand.result_tag != seed_result_tag)
+                            continue
+                        parsed_item := EdgeGeometry.ParseBRepDisplayName(dn)
+                        rec := this._BasicEdgeRecord(ref, val, raw_recs.Length + 1, dn, target_body_key)
+                        rec.measured := false
+                        rec.result_tag := item_cand.result_tag
+                        rec.faces := parsed_item.faces
+                        raw_recs.Push(rec)
                     }
-                    if (!broken) {
-                        if (edges.Length == 0) {
+
+                    if (!broken_timeout) {
+                        solid_cnt := raw_recs.Length
+                        elapsed := this._ElapsedMs(t0)
+                        if (solid_cnt == 0) {
                             ok := false
                             reason := "BODY_SEARCH_FAILED"
-                            message := "当前 Body 边线搜索失败，已中止（禁止回退全文档）"
+                            message := "当前实体未搜到有效棱边"
+                        } else if (is_local_bfs_mode && solid_cnt > 250) {
+                            ; ---- Branch A: 局部面图 BFS 懒测量（loop/curve_loop/ring 大实体） ----
+                            seed_idx := 0
+                            if (seed_dn != "") {
+                                Loop solid_cnt {
+                                    r_tmp := raw_recs[A_Index]
+                                    if (String(r_tmp.display_name) == seed_dn) {
+                                        seed_idx := A_Index
+                                        break
+                                    }
+                                }
+                            }
+                            if (seed_idx == 0)
+                                seed_idx := 1
+                            bfs_max_hops := (scan_mode == "ring") ? 48 : 10
+                            bfs_max_nodes := (scan_mode == "ring") ? 280 : 320
+                            bfs := EdgeGeometry.BuildFaceGraphBfsIndices(raw_recs, seed_idx, bfs_max_hops, bfs_max_nodes)
+                            measured_edges := []
+                            timed_out := false
+                            for bi in bfs.indices {
+                                if (bi < 1 || bi > solid_cnt)
+                                    continue
+                                elapsed := this._ElapsedMs(t0)
+                                if (elapsed > max_ms) {
+                                    timed_out := true
+                                    truncated := true
+                                    reason := "TIMEOUT"
+                                    message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, measured_edges.Length, solid_cnt)
+                                    break
+                                }
+                                r := raw_recs[bi]
+                                rec_m := this._MeasureEdgeRecord(part, spa, r.ref, r.value, measured_edges.Length + 1, r.display_name, target_body_key)
+                                rec_m.result_tag := r.result_tag
+                                rec_m.faces := r.faces
+                                measured_edges.Push(rec_m)
+                            }
+                            edges := measured_edges
+                            total_seen := solid_cnt
+                            if (!timed_out) {
+                                if (edges.Length == 0) {
+                                    ok := false
+                                    reason := "BODY_SEARCH_FAILED"
+                                    message := "当前实体未搜到有效棱边"
+                                } else {
+                                    ok := true
+                                    reason := ""
+                                    message := ""
+                                    store_key := bfs_cache_key
+                                }
+                            }
                         } else {
-                            ok := true
-                            reason := ""
-                            message := ""
+                            ; ---- Branch B: 全单实体测量 ----
+                            if (solid_cnt > max_edges) {
+                                ok := false
+                                truncated := true
+                                fused_result := true
+                                reason := "TOO_MANY_EDGES"
+                                total_seen := solid_cnt
+                                message := Format("单实体棱边超限（{1} 条 > 上限 {2} 条）", solid_cnt, max_edges)
+                            } else {
+                                measured_edges := []
+                                timed_out := false
+                                Loop solid_cnt {
+                                    r := raw_recs[A_Index]
+                                    elapsed := this._ElapsedMs(t0)
+                                    if (elapsed > max_ms) {
+                                        timed_out := true
+                                        truncated := true
+                                        reason := "TIMEOUT"
+                                        message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, measured_edges.Length, solid_cnt)
+                                        break
+                                    }
+                                    rec_m := this._MeasureEdgeRecord(part, spa, r.ref, r.value, measured_edges.Length + 1, r.display_name, target_body_key)
+                                    rec_m.result_tag := r.result_tag
+                                    rec_m.faces := r.faces
+                                    measured_edges.Push(rec_m)
+                                }
+                                edges := measured_edges
+                                total_seen := solid_cnt
+                                if (!timed_out) {
+                                    if (edges.Length == 0) {
+                                        ok := false
+                                        reason := "BODY_SEARCH_FAILED"
+                                        message := "当前实体未搜到有效棱边"
+                                    } else {
+                                        ok := true
+                                        reason := ""
+                                        message := ""
+                                        store_key := full_cache_key
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -808,6 +1010,7 @@ class CatiaEdgeService {
             try app.RefreshDisplay := (prev_rd ? true : false)
         }
 
+        elapsed := this._ElapsedMs(t0)
         res.ok := ok
         res.reason := reason
         res.message := message
@@ -817,10 +1020,10 @@ class CatiaEdgeService {
         res.elapsed_ms := elapsed
         res.from_cache := false
         res.body_key := target_body_key
-        res.fused := false
+        res.fused := fused_result
 
-        if (ok && cache_key != "")
-            this._CacheStore(cache_key, {
+        if (ok && store_key != "")
+            this._CacheStore(store_key, {
                 inst_key: inst_key,
                 pid: pid,
                 ctime: ctime,
@@ -886,15 +1089,37 @@ class CatiaEdgeService {
 
         missing := Map()
         missing_list := []
+        missing_frags := Map()
+        first_edge := ""
         for e in matched_edges {
             if !IsObject(e)
                 continue
+            if !IsObject(first_edge)
+                first_edge := e
             fks := EdgeGeometry._EnsureFaceKeys(e)
-            for fk in fks {
-                if (fk == "" || face_geom_map.Has(fk) || missing.Has(fk))
+            dn_e := ""
+            try {
+                dn_e := String(e.display_name)
+            } catch {
+                dn_e := ""
+            }
+            faces_e := []
+            if (dn_e != "") {
+                parsed_e := EdgeGeometry.ParseBRepDisplayName(dn_e)
+                if IsObject(parsed_e) && (parsed_e.faces is Array)
+                    faces_e := parsed_e.faces
+            }
+            for i, fk in fks {
+                if (fk == "")
                     continue
-                missing[fk] := true
-                missing_list.Push(fk)
+                if (face_geom_map.Has(fk))
+                    continue
+                if (!missing.Has(fk)) {
+                    missing[fk] := true
+                    missing_list.Push(fk)
+                }
+                if (!missing_frags.Has(fk) && i <= faces_e.Length && String(faces_e[i]) != "")
+                    missing_frags[fk] := String(faces_e[i])
             }
         }
         if (missing_list.Length == 0)
@@ -909,84 +1134,204 @@ class CatiaEdgeService {
         spa := this._GetWorkbenchSpa(doc)
         if !IsObject(spa)
             return face_geom_map
-        sel := this._GetSelection(doc)
-        if !IsObject(sel)
-            return face_geom_map
+        part := this._GetPart(doc)
 
-        max_ms := this._CfgGetNum(cfg, "max_ms", 2000)
-        max_faces := this._CfgGetNum(cfg, "max_faces", 800)
-        queries := [
-            "'拓扑'.'面',in",
-            "'Topology'.'Face',in",
-            "CATSearch.Topology.Face,in",
-            "Topology.Face,in",
-            "'拓扑'.'面',all",
-            "CATSearch.Topology.Face,all",
-            "Topology.Face,all"
-        ]
-
-        t0 := this._QPC()
-        backup := []
-        try {
-            backup := this._CaptureSelectionRefs(sel)
-            found := this._SearchSelection(sel, queries, cfg)
-            if (found) {
-                cnt := 0
+        ; 解析所属实体（严格单实体归属；用于 BRep 面直接引用与 ,sel 单实体回退）
+        body_info := ""
+        if IsObject(part) && IsObject(first_edge) {
+            e_val := ""
+            e_ref := ""
+            e_dn := ""
+            try {
+                e_val := first_edge.value
+            } catch {
+                e_val := ""
+            }
+            if (!IsObject(e_val)) {
                 try {
-                    cnt := Floor(sel.Count + 0.0)
+                    e_val := first_edge.val
                 } catch {
-                    cnt := 0
-                }
-                if (cnt > max_faces)
-                    cnt := max_faces
-                Loop cnt {
-                    if (this._ElapsedMs(t0) > max_ms)
-                        break
-                    item := ""
-                    try {
-                        item := sel.Item(A_Index)
-                    } catch {
-                        item := ""
-                    }
-                    val := ""
-                    ref := ""
-                    if IsObject(item) {
-                        try {
-                            val := item.Value
-                        } catch {
-                            val := ""
-                        }
-                        try {
-                            ref := item.Reference
-                        } catch {
-                            ref := ""
-                        }
-                    }
-                    if (!IsObject(ref))
-                        ref := IsObject(val) ? val : item
-
-                    dn := this._ReadDisplayName(item, val, ref)
-                    fk := EdgeGeometry._ExtractFaceKey(dn)
-                    if (fk == "" || !missing.Has(fk) || face_geom_map.Has(fk))
-                        continue
-
-                    meas := this._GetMeasurable(spa, ref, val)
-                    if !IsObject(meas)
-                        continue
-                    gname := ""
-                    try {
-                        gname := meas.GeometryName
-                    } catch {
-                        gname := ""
-                    }
-                    geom := this._MeasureFaceGeom(meas, gname)
-                    if (geom.kind != "")
-                        face_geom_map[fk] := geom
+                    e_val := ""
                 }
             }
-        } finally {
             try {
-                this._RestoreSelection(sel, backup)
+                e_ref := first_edge.ref
+            } catch {
+                e_ref := ""
+            }
+            try {
+                e_dn := String(first_edge.display_name)
+            } catch {
+                e_dn := ""
+            }
+            try {
+                body_info := this._ResolveOwningSolidBody(part, e_val, e_ref, e_dn)
+            } catch {
+                body_info := ""
+            }
+        }
+
+        ; ---- Step 1: 直接 BRep 面引用（零 Selection 搜索、零 SPA 全文档扫描） ----
+        if IsObject(part) && IsObject(body_info) && IsObject(body_info.obj) {
+            ctx_obj := IsObject(body_info.result_feat_obj) ? body_info.result_feat_obj : body_info.obj
+            for fk, frag in missing_frags {
+                if (fk == "" || frag == "" || !missing.Has(fk) || face_geom_map.Has(fk))
+                    continue
+                fref := ""
+                try {
+                    fref := part.CreateReferenceFromBRepName("RSur:(" . frag . ";WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR15)", ctx_obj)
+                } catch {
+                    fref := ""
+                }
+                if !IsObject(fref) {
+                    try {
+                        fref := part.CreateReferenceFromBRepName("RSur:(" . frag . ");WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR15", ctx_obj)
+                    } catch {
+                        fref := ""
+                    }
+                }
+                if !IsObject(fref)
+                    continue
+                meas := ""
+                try {
+                    meas := spa.GetMeasurable(fref)
+                } catch {
+                    meas := ""
+                }
+                if !IsObject(meas)
+                    continue
+                gname := ""
+                try {
+                    gname := meas.GeometryName
+                } catch {
+                    gname := ""
+                }
+                geom := this._MeasureFaceGeom(meas, gname)
+                if (geom.kind != "") {
+                    face_geom_map[fk] := geom
+                    missing.Delete(fk)
+                }
+            }
+        }
+
+        ; ---- Step 2: 仍缺失的面仅用单实体 ,sel 面查询回退（零 ,in / 零 ,all） ----
+        if (missing.Count > 0 && IsObject(body_info) && IsObject(body_info.obj)) {
+            sel := this._GetSelection(doc)
+            if IsObject(sel) {
+                max_ms := this._CfgGetNum(cfg, "max_ms", 3500)
+                max_faces := this._CfgGetNum(cfg, "max_faces", 2500)
+                inst_key := ""
+                try {
+                    inst_key := this.GetInstanceKey(hwnd)
+                } catch {
+                    inst_key := ""
+                }
+                queries := this._BuildScopedQueries("face", inst_key)
+
+                t0 := this._QPC()
+                backup := []
+                prev_hso := true
+                prev_rd := true
+                try {
+                    backup := this._CaptureSelectionRefs(sel)
+                    prev_hso := true
+                    try prev_hso := app.HSOSynchronized
+                    prev_rd := true
+                    try prev_rd := app.RefreshDisplay
+                    try app.HSOSynchronized := false
+                    try app.RefreshDisplay := false
+
+                    found := false
+                    used_q := ""
+                    for q in queries {
+                        try {
+                            sel.Clear()
+                            sel.Add(body_info.obj)
+                            sel.Search(q)
+                        } catch {
+                            continue
+                        }
+                        cnt_q := 0
+                        try {
+                            cnt_q := Floor(sel.Count + 0.0)
+                        } catch {
+                            cnt_q := 0
+                        }
+                        if (cnt_q > 0) {
+                            found := true
+                            used_q := q
+                            break
+                        }
+                    }
+                    if (found && used_q != "") {
+                        if IsObject(this._working_face_query)
+                            this._working_face_query[inst_key] := used_q
+                        cnt := 0
+                        try {
+                            cnt := Floor(sel.Count + 0.0)
+                        } catch {
+                            cnt := 0
+                        }
+                        if (cnt > max_faces)
+                            cnt := max_faces
+                        Loop cnt {
+                            if (missing.Count <= 0)
+                                break
+                            if (this._ElapsedMs(t0) > max_ms)
+                                break
+                            item := ""
+                            try {
+                                item := sel.Item2(A_Index)
+                            } catch {
+                                try {
+                                    item := sel.Item(A_Index)
+                                } catch {
+                                    item := ""
+                                }
+                            }
+                            if !IsObject(item)
+                                continue
+                            val := ""
+                            ref := ""
+                            try {
+                                val := item.Value
+                            } catch {
+                                val := ""
+                            }
+                            try {
+                                ref := item.Reference
+                            } catch {
+                                ref := ""
+                            }
+                            if (!IsObject(ref))
+                                ref := IsObject(val) ? val : item
+                            dn := this._ReadDisplayName(item, val, ref)
+                            fk := EdgeGeometry._ExtractFaceKey(dn)
+                            if (fk == "" || !missing.Has(fk) || face_geom_map.Has(fk))
+                                continue
+                            meas := this._GetMeasurable(spa, ref, val)
+                            if !IsObject(meas)
+                                continue
+                            gname := ""
+                            try {
+                                gname := meas.GeometryName
+                            } catch {
+                                gname := ""
+                            }
+                            geom := this._MeasureFaceGeom(meas, gname)
+                            if (geom.kind != "") {
+                                face_geom_map[fk] := geom
+                                missing.Delete(fk)
+                            }
+                        }
+                    }
+                } finally {
+                    try {
+                        this._RestoreSelection(sel, backup)
+                    }
+                    try app.HSOSynchronized := (prev_hso ? true : false)
+                    try app.RefreshDisplay := (prev_rd ? true : false)
+                }
             }
         }
         return face_geom_map
@@ -1041,6 +1386,14 @@ class CatiaEdgeService {
         }
         if (!pid)
             return false
+        root_hwnd := hwnd
+        try {
+            r := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+            if (r)
+                root_hwnd := r
+        } catch {
+            root_hwnd := hwnd
+        }
         list := []
         try {
             list := WinGetList("ahk_pid " . pid)
@@ -1048,7 +1401,27 @@ class CatiaEdgeService {
             list := []
         }
         for w in list {
+            if (!w)
+                continue
             if !DllCall("IsWindowVisible", "Ptr", w)
+                continue
+            ; 主 CATIA 根窗口（标题常含当前文档名）绝不可能作为命令对话框匹配
+            if (w == root_hwnd)
+                continue
+            owner := 0
+            try {
+                owner := DllCall("GetWindow", "Ptr", w, "UInt", 4, "Ptr")
+            } catch {
+                owner := 0
+            }
+            cls := ""
+            try {
+                cls := StrLower(String(WinGetClass("ahk_id " . w)))
+            } catch {
+                cls := ""
+            }
+            ; 仅 owned 子窗口或 #32770 标准对话框才可能是 Fillet/Chamfer 命令对话框
+            if (owner == 0 && cls != "#32770")
                 continue
             title := ""
             try {
@@ -1058,10 +1431,30 @@ class CatiaEdgeService {
             }
             if (title == "")
                 continue
-            low := StrLower(title)
-            if (InStr(low, "fillet") || InStr(low, "chamfer") || InStr(title, "倒圆角") || InStr(title, "倒角"))
+            if this._IsDialogCandidateWindow(w, root_hwnd, owner, cls, title)
                 return true
         }
+        return false
+    }
+
+    /**
+     * 纯判定：仅 owned 子窗口 / #32770 对话框才可能是倒圆角/倒角命令对话框；
+     * 根主窗口（标题可能含文档名）与无主非对话框顶层窗口一律排除。
+     */
+    static _IsDialogCandidateWindow(w, root_hwnd, owner_hwnd, cls, title) {
+        if (!w)
+            return false
+        if (root_hwnd && w == root_hwnd)
+            return false
+        lcls := StrLower(Trim(String(cls)))
+        if (!owner_hwnd && lcls != "#32770")
+            return false
+        t := String(title)
+        if (t == "")
+            return false
+        low := StrLower(t)
+        if (InStr(low, "fillet") || InStr(low, "chamfer") || InStr(t, "倒圆角") || InStr(t, "倒角"))
+            return true
         return false
     }
 
@@ -1429,6 +1822,265 @@ class CatiaEdgeService {
         return out
     }
 
+    /**
+     * 仅收集 part.Bodies（三维实体 Body），严禁包含 part.HybridBodies。
+     */
+    static _CollectSolidBodies(part) {
+        out := []
+        if !IsObject(part)
+            return out
+        coll := ""
+        try {
+            coll := part.Bodies
+        } catch {
+            coll := ""
+        }
+        if !IsObject(coll)
+            return out
+        cnt := 0
+        try {
+            cnt := Floor(coll.Count + 0.0)
+        } catch {
+            cnt := 0
+        }
+        if (cnt <= 0 || cnt > 4096)
+            return out
+        i := 1
+        while (i <= cnt) {
+            b := ""
+            try {
+                b := coll.Item(i)
+            } catch {
+                b := ""
+            }
+            if IsObject(b)
+                out.Push(b)
+            i += 1
+        }
+        return out
+    }
+
+    /**
+     * 将节点匹配到 part.Bodies 中的实体（COM 指针 / 对象指针 / 名称大小写不敏感）。
+     */
+    static _MatchSolidBodyByObj(obj, bodies) {
+        if (!IsObject(obj) || !(bodies is Array))
+            return ""
+        ptr := this._ComPtr(obj)
+        optr := 0
+        try {
+            optr := ObjPtr(obj)
+        } catch {
+            optr := 0
+        }
+        for b in bodies {
+            if !IsObject(b)
+                continue
+            bptr := this._ComPtr(b)
+            if (ptr != 0 && bptr != 0 && ptr == bptr)
+                return b
+            if (optr != 0) {
+                boptr := 0
+                try {
+                    boptr := ObjPtr(b)
+                } catch {
+                    boptr := 0
+                }
+                if (boptr != 0 && boptr == optr)
+                    return b
+            }
+        }
+        cn := this._ObjName(obj)
+        if (cn != "") {
+            lcn := StrLower(cn)
+            for b in bodies {
+                bn := this._ObjName(b)
+                if (bn != "" && StrLower(bn) == lcn)
+                    return b
+            }
+        }
+        return ""
+    }
+
+    static _ObjInBooleanOperation(obj) {
+        in_bool := false
+        if !IsObject(obj)
+            return false
+        try {
+            in_bool := obj.InBooleanOperation ? true : false
+        } catch {
+            in_bool := false
+        }
+        return in_bool
+    }
+
+    /**
+     * 沿 .Parent 向上攀爬（最多 24 步，环保护）：
+     *   - 遇到 Body（COM 指针 / Bodies 名称匹配 / _ObjTypeName == "Body"）时记录为 best_body；
+     *   - InBooleanOperation == true 的子实体（布尔装配子 Body）继续向上穿透布尔特征链；
+     *   - InBooleanOperation == false 且命中 part.Bodies 的顶层实体立即返回；
+     *   - 遇到 Part / 循环 / 链尾则返回 best_body 或 ""。
+     */
+    static _ClimbToTopLevelBody(part, start_obj, bodies) {
+        if !IsObject(start_obj)
+            return ""
+        if !(bodies is Array)
+            bodies := []
+        part_ptr := this._ComPtr(part)
+        part_optr := 0
+        try {
+            part_optr := ObjPtr(part)
+        } catch {
+            part_optr := 0
+        }
+        seen := Map()
+        cur := start_obj
+        best_body := ""
+        depth := 0
+        while (IsObject(cur) && depth < 24) {
+            depth += 1
+            ptr := this._ComPtr(cur)
+            oid := 0
+            try {
+                oid := ObjPtr(cur)
+            } catch {
+                oid := 0
+            }
+            id := (ptr != 0) ? ptr : oid
+            if (id != 0) {
+                if seen.Has(id)
+                    break
+                seen[id] := true
+            }
+            if ((part_ptr != 0 && ptr != 0 && ptr == part_ptr) || (part_optr != 0 && oid != 0 && oid == part_optr))
+                break
+            tn := this._ObjTypeName(cur)
+            if (tn != "" && RegExMatch(tn, "i)^(Part|PartDocument|Application)$") > 0)
+                break
+
+            matched_b := this._MatchSolidBodyByObj(cur, bodies)
+            is_body := IsObject(matched_b) || (tn != "" && StrLower(Trim(tn)) == "body")
+            if (is_body) {
+                node := IsObject(matched_b) ? matched_b : cur
+                in_bool := this._ObjInBooleanOperation(node)
+                if (!in_bool && node != cur)
+                    in_bool := this._ObjInBooleanOperation(cur)
+                best_body := node
+                if (!in_bool && IsObject(matched_b)) {
+                    nm := this._ObjName(matched_b)
+                    if (nm == "")
+                        nm := this._ObjName(cur)
+                    return { obj: matched_b, name: nm }
+                }
+            }
+            nxt := ""
+            try {
+                nxt := cur.Parent
+            } catch {
+                nxt := ""
+            }
+            if !IsObject(nxt)
+                break
+            cur := nxt
+        }
+        if IsObject(best_body)
+            return { obj: best_body, name: this._ObjName(best_body) }
+        return ""
+    }
+
+    /**
+     * 解析棱边所属顶层实体（严格归属，绝不回退 MainBody / InWorkObject / 全文档）：
+     *   1) 外层 _ResultOUT 特征 -> FindObjectByName -> .Parent 上溯（穿透布尔子实体）
+     *   2) 内层 Brp:(Feat;...) 特征 -> FindObjectByName -> .Parent 上溯
+     *   3) COM .Parent 上溯（仅匹配 part.Bodies）
+     *   4) 仅当 part.Bodies.Length == 1 时回退单实体；多实体歧义返回 ""
+     */
+    static _ResolveOwningSolidBody(part, val, ref, dn := "") {
+        if !IsObject(part)
+            return ""
+        d := String(dn)
+        if (d == "") {
+            try {
+                d := this._ReadDisplayName("", val, ref)
+            } catch {
+                d := ""
+            }
+        }
+        cand := EdgeGeometry.ExtractBRepFeatureCandidates(d)
+        bodies := this._CollectSolidBodies(part)
+
+        ; Priority 1: 外层 <Feat>_ResultOUT
+        if (cand.result_feat != "") {
+            feat := ""
+            try {
+                feat := part.FindObjectByName(cand.result_feat)
+            } catch {
+                feat := ""
+            }
+            if IsObject(feat) {
+                top := ""
+                try {
+                    top := this._ClimbToTopLevelBody(part, feat, bodies)
+                } catch {
+                    top := ""
+                }
+                if IsObject(top) && top.name != ""
+                    return { obj: top.obj, name: top.name, result_tag: cand.result_tag, result_feat_obj: feat, source: "result_out" }
+            }
+        }
+
+        ; Priority 2: 内层 Brp:(Feat;...) 特征
+        for fname in cand.brp_features {
+            if (fname == "")
+                continue
+            feat := ""
+            try {
+                feat := part.FindObjectByName(fname)
+            } catch {
+                feat := ""
+            }
+            if IsObject(feat) {
+                top := ""
+                try {
+                    top := this._ClimbToTopLevelBody(part, feat, bodies)
+                } catch {
+                    top := ""
+                }
+                if IsObject(top) && top.name != ""
+                    return { obj: top.obj, name: top.name, result_tag: cand.result_tag, result_feat_obj: feat, source: "brp_feature" }
+            }
+        }
+
+        ; Priority 3: COM .Parent 上溯（仅 val / ref）
+        starts := []
+        if IsObject(val)
+            starts.Push(val)
+        if IsObject(ref)
+            starts.Push(ref)
+        for start in starts {
+            top := ""
+            try {
+                top := this._ClimbToTopLevelBody(part, start, bodies)
+            } catch {
+                top := ""
+            }
+            if IsObject(top) && top.name != ""
+                return { obj: top.obj, name: top.name, result_tag: cand.result_tag, result_feat_obj: "", source: "com_parent" }
+        }
+
+        ; Priority 4: 仅严格单实体回退
+        if (bodies.Length == 1) {
+            return {
+                obj: bodies[1],
+                name: this._ObjName(bodies[1]),
+                result_tag: cand.result_tag,
+                result_feat_obj: "",
+                source: "single_body_fallback"
+            }
+        }
+        return ""
+    }
+
     static _FindBodyObjByKey(part, key) {
         k := Trim(String(key))
         if (k == "" || !IsObject(part))
@@ -1609,40 +2261,12 @@ class CatiaEdgeService {
     static _ExtractBodyKey(part, val, ref, dn := "") {
         own := ""
         try {
-            own := this._FindOwningBodyObj(part, val, ref)
+            own := this._ResolveOwningSolidBody(part, val, ref, dn)
         } catch {
             own := ""
         }
         if IsObject(own) && own.name != ""
             return own.name
-        dk := ""
-        try {
-            dk := this._ExtractDnBodyKey(part, dn)
-        } catch {
-            dk := ""
-        }
-        if (dk != "")
-            return dk
-        if IsObject(part) {
-            try {
-                in_obj := part.InWorkObject
-                if IsObject(in_obj) {
-                    nm := this._ObjName(in_obj)
-                    if (nm != "")
-                        return nm
-                }
-            } catch {
-            }
-            try {
-                main_body := part.MainBody
-                if IsObject(main_body) {
-                    nm := this._ObjName(main_body)
-                    if (nm != "")
-                        return nm
-                }
-            } catch {
-            }
-        }
         return ""
     }
 

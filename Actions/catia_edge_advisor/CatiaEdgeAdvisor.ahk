@@ -422,7 +422,11 @@ class CatiaEdgeAdvisor {
 
     static _IsEscInterceptActive(*) {
         try {
-            return this._running && IsObject(this._hud) && this._hud.IsVisible() && this._hud.IsSubmenuPinned()
+            if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible() || !this._hud.IsSubmenuPinned())
+                return false
+            if (this._hud.HasMethod("IsEditPopupActive") && this._hud.IsEditPopupActive())
+                return false
+            return true
         } catch as e {
             return false
         }

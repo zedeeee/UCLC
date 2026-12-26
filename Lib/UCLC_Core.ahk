@@ -282,8 +282,8 @@ class AppSettings {
     static EdgeAdvisor_AllowDialogMode := 0
     static EdgeAdvisor_DebounceMs := 200
     static EdgeAdvisor_PollMs := 200
-    static EdgeAdvisor_MaxEdges := 800
-    static EdgeAdvisor_MaxMs := 2000
+    static EdgeAdvisor_MaxEdges := 2500
+    static EdgeAdvisor_MaxMs := 3500
     static EdgeAdvisor_B27GraphicDir := ""
 
     static GetDefaultEdgeAdvisorConfig() {
@@ -298,8 +298,8 @@ class AppSettings {
             allow_dialog_mode: false,
             debounce_ms: 200,
             poll_ms: 200,
-            max_edges: 800,
-            max_ms: 2000,
+            max_edges: 2500,
+            max_ms: 3500,
             b27_graphic_dir: ""
         }
     }
@@ -359,8 +359,8 @@ class AppSettings {
             allow_dialog_mode: allow_dlg,
             debounce_ms: this._ClampInt(getv("debounce_ms", d.debounce_ms), 50, 2000, d.debounce_ms),
             poll_ms: this._ClampInt(getv("poll_ms", d.poll_ms), 100, 2000, d.poll_ms),
-            max_edges: this._ClampInt(getv("max_edges", d.max_edges), 50, 5000, d.max_edges),
-            max_ms: this._ClampInt(getv("max_ms", d.max_ms), 200, 15000, d.max_ms),
+            max_edges: this._ClampInt(getv("max_edges", d.max_edges), 50, 10000, d.max_edges),
+            max_ms: this._ClampInt(getv("max_ms", d.max_ms), 200, 20000, d.max_ms),
             b27_graphic_dir: b27_dir
         }
     }
@@ -1182,6 +1182,13 @@ class AppSettings {
         }
         ea_cfg := (this.config_obj.Has("EdgeAdvisor") && Type(this.config_obj["EdgeAdvisor"]) == "Map")
             ? this.config_obj["EdgeAdvisor"] : Map()
+        ; 旧版默认对 (800 / 2000) 自动升级为新默认上限，保留用户自定义值
+        if (ea_cfg is Map && ea_cfg.Has("max_edges") && ea_cfg.Has("max_ms")
+            && IsNumber(ea_cfg["max_edges"]) && IsNumber(ea_cfg["max_ms"])
+            && Integer(ea_cfg["max_edges"]) == 800 && Integer(ea_cfg["max_ms"]) == 2000) {
+            ea_cfg["max_edges"] := 2500
+            ea_cfg["max_ms"] := 3500
+        }
         this._ApplyEdgeAdvisorNorm(this.NormalizeEdgeAdvisorConfig(ea_cfg))
 
         this.current_workbench := ""

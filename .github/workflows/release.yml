@@ -481,6 +481,7 @@ jobs:
           $ahkCopyItems = @(
             'UCLC.ahk',
             'Lib',
+            'Actions',
             'data',
             'icon',
             'LICENSE',

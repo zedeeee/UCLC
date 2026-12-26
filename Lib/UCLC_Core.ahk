@@ -270,6 +270,159 @@ class AppSettings {
     static HUD_BottomHoverTransparency := 10
     static hud_index := []
 
+    static Actions_States := Map()
+    static Actions_Disabled := []
+    static EdgeAdvisor_Scope := "body"
+    static EdgeAdvisor_AngleTolDeg := 5.0
+    static EdgeAdvisor_LenTolMm := 0.1
+    static EdgeAdvisor_SharpAngleTolDeg := 5.0
+    static EdgeAdvisor_StrictDirTolDeg := 0.1
+    static EdgeAdvisor_StrictLenTolMm := 0.01
+    static EdgeAdvisor_KeepUnknownSharp := 1
+    static EdgeAdvisor_AllowDialogMode := 0
+    static EdgeAdvisor_DebounceMs := 200
+    static EdgeAdvisor_PollMs := 200
+    static EdgeAdvisor_MaxEdges := 800
+    static EdgeAdvisor_MaxMs := 2000
+    static EdgeAdvisor_B27GraphicDir := "C:\Program Files\Dassault Systemes\B27\win_b64\resources\graphic"
+
+    static GetDefaultEdgeAdvisorConfig() {
+        return {
+            scope: "body",
+            angle_tol_deg: 5.0,
+            len_tol_mm: 0.1,
+            sharp_angle_tol_deg: 5.0,
+            strict_dir_tol_deg: 0.1,
+            strict_len_tol_mm: 0.01,
+            keep_unknown_sharp: true,
+            allow_dialog_mode: false,
+            debounce_ms: 200,
+            poll_ms: 200,
+            max_edges: 800,
+            max_ms: 2000,
+            b27_graphic_dir: "C:\Program Files\Dassault Systemes\B27\win_b64\resources\graphic"
+        }
+    }
+
+    static _ClampFloat(val, lo, hi, fallback) {
+        s := Trim(String(val))
+        if (s == "" || !IsNumber(s))
+            return fallback
+        n := Number(s)
+        if (n < lo)
+            return lo
+        if (n > hi)
+            return hi
+        return n
+    }
+
+    static _ClampInt(val, lo, hi, fallback) {
+        s := Trim(String(val))
+        if (s == "" || !IsNumber(s))
+            return fallback
+        n := Integer(Round(Number(s)))
+        if (n < lo)
+            return lo
+        if (n > hi)
+            return hi
+        return n
+    }
+
+    static NormalizeEdgeAdvisorConfig(raw) {
+        d := this.GetDefaultEdgeAdvisorConfig()
+        getv := (k, fb) => (Type(raw) == "Map" ? (raw.Has(k) ? raw[k] : fb) : (IsObject(raw) && HasProp(raw, k) ? raw.%k% : fb))
+        scope_raw := StrLower(Trim(String(getv("scope", d.scope))))
+        scope := (scope_raw == "part_visible") ? "part_visible" : "body"
+        keep_raw := getv("keep_unknown_sharp", d.keep_unknown_sharp)
+        keep_unknown := IsNumber(keep_raw) ? (Number(keep_raw) != 0) : (StrLower(Trim(String(keep_raw))) != "false" && StrLower(Trim(String(keep_raw))) != "0")
+        dlg_raw := getv("allow_dialog_mode", d.allow_dialog_mode)
+        allow_dlg := IsNumber(dlg_raw) ? (Number(dlg_raw) != 0) : (StrLower(Trim(String(dlg_raw))) == "true" || StrLower(Trim(String(dlg_raw))) == "1")
+        b27_dir := Trim(String(getv("b27_graphic_dir", d.b27_graphic_dir)))
+        if (b27_dir == "")
+            b27_dir := d.b27_graphic_dir
+        return {
+            scope: scope,
+            angle_tol_deg: this._ClampFloat(getv("angle_tol_deg", d.angle_tol_deg), 0.0, 45.0, d.angle_tol_deg),
+            len_tol_mm: this._ClampFloat(getv("len_tol_mm", d.len_tol_mm), 0.0, 100.0, d.len_tol_mm),
+            sharp_angle_tol_deg: this._ClampFloat(getv("sharp_angle_tol_deg", d.sharp_angle_tol_deg), 0.5, 89.0, d.sharp_angle_tol_deg),
+            strict_dir_tol_deg: this._ClampFloat(getv("strict_dir_tol_deg", d.strict_dir_tol_deg), 0.01, 10.0, d.strict_dir_tol_deg),
+            strict_len_tol_mm: this._ClampFloat(getv("strict_len_tol_mm", d.strict_len_tol_mm), 0.001, 10.0, d.strict_len_tol_mm),
+            keep_unknown_sharp: keep_unknown,
+            allow_dialog_mode: allow_dlg,
+            debounce_ms: this._ClampInt(getv("debounce_ms", d.debounce_ms), 50, 2000, d.debounce_ms),
+            poll_ms: this._ClampInt(getv("poll_ms", d.poll_ms), 100, 2000, d.poll_ms),
+            max_edges: this._ClampInt(getv("max_edges", d.max_edges), 50, 5000, d.max_edges),
+            max_ms: this._ClampInt(getv("max_ms", d.max_ms), 200, 15000, d.max_ms),
+            b27_graphic_dir: b27_dir
+        }
+    }
+
+    static GetEdgeAdvisorConfig() {
+        return {
+            scope: this.EdgeAdvisor_Scope,
+            angle_tol_deg: this.EdgeAdvisor_AngleTolDeg,
+            len_tol_mm: this.EdgeAdvisor_LenTolMm,
+            sharp_angle_tol_deg: this.EdgeAdvisor_SharpAngleTolDeg,
+            strict_dir_tol_deg: this.EdgeAdvisor_StrictDirTolDeg,
+            strict_len_tol_mm: this.EdgeAdvisor_StrictLenTolMm,
+            keep_unknown_sharp: this.EdgeAdvisor_KeepUnknownSharp ? true : false,
+            allow_dialog_mode: this.EdgeAdvisor_AllowDialogMode ? true : false,
+            debounce_ms: this.EdgeAdvisor_DebounceMs,
+            poll_ms: this.EdgeAdvisor_PollMs,
+            max_edges: this.EdgeAdvisor_MaxEdges,
+            max_ms: this.EdgeAdvisor_MaxMs,
+            b27_graphic_dir: this.EdgeAdvisor_B27GraphicDir
+        }
+    }
+
+    static _ApplyEdgeAdvisorNorm(norm) {
+        this.EdgeAdvisor_Scope := norm.scope
+        this.EdgeAdvisor_AngleTolDeg := norm.angle_tol_deg
+        this.EdgeAdvisor_LenTolMm := norm.len_tol_mm
+        this.EdgeAdvisor_SharpAngleTolDeg := norm.sharp_angle_tol_deg
+        this.EdgeAdvisor_StrictDirTolDeg := norm.strict_dir_tol_deg
+        this.EdgeAdvisor_StrictLenTolMm := norm.strict_len_tol_mm
+        this.EdgeAdvisor_KeepUnknownSharp := norm.keep_unknown_sharp ? 1 : 0
+        this.EdgeAdvisor_AllowDialogMode := norm.allow_dialog_mode ? 1 : 0
+        this.EdgeAdvisor_DebounceMs := norm.debounce_ms
+        this.EdgeAdvisor_PollMs := norm.poll_ms
+        this.EdgeAdvisor_MaxEdges := norm.max_edges
+        this.EdgeAdvisor_MaxMs := norm.max_ms
+        this.EdgeAdvisor_B27GraphicDir := norm.b27_graphic_dir
+    }
+
+    static SaveEdgeAdvisorConfig(new_cfg) {
+        norm := this.NormalizeEdgeAdvisorConfig(new_cfg)
+        this._ApplyEdgeAdvisorNorm(norm)
+        this.config_obj["EdgeAdvisor"] := Map(
+            "scope", norm.scope,
+            "angle_tol_deg", norm.angle_tol_deg,
+            "len_tol_mm", norm.len_tol_mm,
+            "sharp_angle_tol_deg", norm.sharp_angle_tol_deg,
+            "strict_dir_tol_deg", norm.strict_dir_tol_deg,
+            "strict_len_tol_mm", norm.strict_len_tol_mm,
+            "keep_unknown_sharp", norm.keep_unknown_sharp ? 1 : 0,
+            "allow_dialog_mode", norm.allow_dialog_mode ? 1 : 0,
+            "debounce_ms", norm.debounce_ms,
+            "poll_ms", norm.poll_ms,
+            "max_edges", norm.max_edges,
+            "max_ms", norm.max_ms,
+            "b27_graphic_dir", norm.b27_graphic_dir
+        )
+        return this.FlushConfig()
+    }
+
+    static SaveActionStates() {
+        states_copy := Map()
+        for k, v in this.Actions_States
+            states_copy[String(k)] := v ? 1 : 0
+        this.config_obj["Actions"] := Map(
+            "States", states_copy,
+            "Disabled", this.Actions_Disabled
+        )
+        return this.FlushConfig()
+    }
+
     static IsComMode() {
         return this.CATIA_Engine_Mode == "com_standard" || this.CATIA_Engine_Mode == "com_bifrost"
     }
@@ -1004,6 +1157,24 @@ class AppSettings {
                 this.workbench_list[wb] := ""
             }
         }
+
+        actions_cfg := (this.config_obj.Has("Actions") && Type(this.config_obj["Actions"]) == "Map")
+            ? this.config_obj["Actions"] : Map()
+        this.Actions_States := Map()
+        if (actions_cfg.Has("States") && Type(actions_cfg["States"]) == "Map") {
+            for ak, av in actions_cfg["States"]
+                this.Actions_States[String(ak)] := (IsNumber(av) ? (Number(av) != 0) : (StrLower(Trim(String(av))) == "true" || StrLower(Trim(String(av))) == "1"))
+        }
+        this.Actions_Disabled := []
+        if (actions_cfg.Has("Disabled") && Type(actions_cfg["Disabled"]) == "Array") {
+            for item in actions_cfg["Disabled"] {
+                if !IsObject(item) && Trim(String(item)) != ""
+                    this.Actions_Disabled.Push(Trim(String(item)))
+            }
+        }
+        ea_cfg := (this.config_obj.Has("EdgeAdvisor") && Type(this.config_obj["EdgeAdvisor"]) == "Map")
+            ? this.config_obj["EdgeAdvisor"] : Map()
+        this._ApplyEdgeAdvisorNorm(this.NormalizeEdgeAdvisorConfig(ea_cfg))
 
         this.current_workbench := ""
         this.BuildHudIndex()

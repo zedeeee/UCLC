@@ -928,7 +928,7 @@ class SettingsView extends Gui {
         ; ====================
         ; 左侧：集成分类列表
         ; ====================
-        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口", "6. HUD"])
+        this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口", "6. HUD", "7. 扩展 / Actions"])
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
         ; 增大列表项行高（LB_SETITEMHEIGHT），避免中文与英文混排时行距过紧
         SendMessage(0x01A0, 0, 20, this.lb_integration.Hwnd)
@@ -943,7 +943,7 @@ class SettingsView extends Gui {
         ; ====================
         ; 右侧下：分类动态设置面板
         ; ====================
-        this.int_panes := [[], [], [], [], [], []]
+        this.int_panes := [[], [], [], [], [], [], []]
 
         ; [1] CATIA 面板
         c1_chk := this.Chk_CatiaMButton := this.Add("Checkbox", "x225 y85", "中键功能增强")
@@ -1047,6 +1047,19 @@ class SettingsView extends Gui {
             c6_hv1, c6_hv2, c6_hv3, c6_hv4, c6_hvCol, c6_sldHover, c6_txtHover,
             c6_scope, c6_inactive
         )
+
+        ; [7] 扩展 / Actions 面板（仅官方源码内静态注册的内置 Action）
+        c7_desc := this.Add("Text", "x225 y78 w290 h28 c666666", "管理官方内置扩展（启停即时写入 config.json 并同步常驻服务）。")
+        c7_lv := this.Lv_Actions := this.Add("ListView", "x225 y110 w290 h175 Grid -Multi", ["名称", "类型", "状态", "ID"])
+        c7_lv.ModifyCol(1, 128)
+        c7_lv.ModifyCol(2, 54)
+        c7_lv.ModifyCol(3, 62)
+        c7_lv.ModifyCol(4, 0)
+        c7_btnToggle := this.Btn_ToggleAction := this.Add("Button", "x225 y294 w88 h26", "启用/禁用")
+        c7_btnCfg := this.Btn_ConfigAction := this.Add("Button", "x321 y294 w88 h26", "配置...")
+        c7_btnRefresh := this.Btn_RefreshActions := this.Add("Button", "x417 y294 w98 h26", "刷新状态")
+        c7_hint := this.Txt_ActionHint := this.Add("Text", "x225 y328 w290 h48 c666666", "选中一项查看说明、依赖与运行状态。")
+        this.int_panes[7].Push(c7_desc, c7_lv, c7_btnToggle, c7_btnCfg, c7_btnRefresh, c7_hint)
 
         this.SwitchIntegrationPane(1)
         this.btn_saveIntegration := this.Add("Button", "x385 y385 w145 h30 Default", "保存集成设置")
@@ -1203,7 +1216,7 @@ class SettingsView extends Gui {
     }
 
     SwitchIntegrationPane(idx) {
-        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键", "■ CATIA 通信接口设置", "■ HUD 设置"]
+        titles := ["■ CATIA 中键增强设置", "■ 输入法自动化控制", "■ Everything 快速呼出", "■ 系统级全局快捷键", "■ CATIA 通信接口设置", "■ HUD 设置", "■ 扩展 / Actions 管理"]
         if (idx >= 1 && idx <= titles.Length)
             this.lbl_intTitle.Text := titles[idx]
         for i, pane in this.int_panes {
@@ -1358,6 +1371,11 @@ class SettingsController {
         this.view.Txt_HudInputTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "input"))
         this.view.Txt_HudListTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "list"))
         this.view.Txt_HudHoverTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "hover"))
+        this.view.Lv_Actions.OnEvent("ItemSelect", ObjBindMethod(this, "OnActionListSelect"))
+        this.view.Lv_Actions.OnEvent("DoubleClick", ObjBindMethod(this, "OnToggleActionClick"))
+        this.view.Btn_ToggleAction.OnEvent("Click", ObjBindMethod(this, "OnToggleActionClick"))
+        this.view.Btn_ConfigAction.OnEvent("Click", ObjBindMethod(this, "OnConfigActionClick"))
+        this.view.Btn_RefreshActions.OnEvent("Click", ObjBindMethod(this, "RefreshActionsList"))
         this._InstallHoverSliderClamp()
 
         this.view.Btn_OpenCmdLib.OnEvent("Click", ObjBindMethod(this, "OnOpenCmdLibraryModal"))
@@ -1428,6 +1446,7 @@ class SettingsController {
             this._hud_ui_loading := false
         }
         this.OnToggleCatiaEngine()
+        this.RefreshActionsList()
 
         this.OnToggleAutoIME()
 
@@ -3132,6 +3151,100 @@ class SettingsController {
             this.view.SwitchIntegrationPane(idx)
         if (idx != 6)
             this._HideHudPreview()
+        if (idx == 7)
+            this.RefreshActionsList()
+    }
+
+    _GetSelectedActionId() {
+        row := this.view.Lv_Actions.GetNext(0, "F")
+        if (!row)
+            return ""
+        return Trim(String(this.view.Lv_Actions.GetText(row, 4)))
+    }
+
+    RefreshActionsList(*) {
+        if (!IsSet(ActionRegistry) || !this.is_valid())
+            return
+        if (ActionRegistry.actions.Count == 0)
+            ActionRegistry.Init()
+        prev_id := this._GetSelectedActionId()
+        lv := this.view.Lv_Actions
+        lv.Opt("-Redraw")
+        try {
+            lv.Delete()
+            selected_row := 0
+            for spec in ActionRegistry.ListAll() {
+                id := spec.Has("id") ? String(spec["id"]) : ""
+                name := spec.Has("name") ? String(spec["name"]) : id
+                kind := (spec.Has("kind") && spec["kind"] == "resident") ? "常驻" : "触发"
+                enabled := ActionRegistry.IsEnabled(id)
+                st_text := enabled ? "已启用" : "已禁用"
+                if (enabled && kind == "常驻") {
+                    rst := ActionRegistry.GetResidentStatus(id)
+                    st_text := rst.running ? "运行中" : "待机"
+                }
+                row_idx := lv.Add("", name, kind, st_text, id)
+                if (prev_id != "" && id == prev_id)
+                    selected_row := row_idx
+            }
+            if (selected_row > 0)
+                lv.Modify(selected_row, "Select Focus Vis")
+            else if (lv.GetCount() > 0)
+                lv.Modify(1, "Select Focus")
+        } finally {
+            lv.Opt("+Redraw")
+        }
+        this.OnActionListSelect()
+    }
+
+    OnActionListSelect(*) {
+        if (!IsSet(ActionRegistry) || !this.is_valid())
+            return
+        id := this._GetSelectedActionId()
+        if (id == "") {
+            this.view.Btn_ToggleAction.Text := "启用/禁用"
+            this.view.Btn_ToggleAction.Enabled := false
+            this.view.Btn_ConfigAction.Enabled := false
+            this.view.Txt_ActionHint.Text := "选中一项查看说明、依赖与运行状态。"
+            return
+        }
+        spec := ActionRegistry.Get(id)
+        enabled := ActionRegistry.IsEnabled(id)
+        this.view.Btn_ToggleAction.Enabled := true
+        this.view.Btn_ToggleAction.Text := enabled ? "禁用" : "启用"
+        this.view.Btn_ConfigAction.Enabled := ActionRegistry.HasConfigDialog(id)
+        desc := (Type(spec) == "Map" && spec.Has("desc")) ? String(spec["desc"]) : ""
+        extra := ""
+        if (ActionRegistry.GetKind(id) == "resident") {
+            rst := ActionRegistry.GetResidentStatus(id)
+            extra := "`n状态：" . rst.text
+        }
+        this.view.Txt_ActionHint.Text := (desc != "" ? desc : id) . extra
+    }
+
+    OnToggleActionClick(*) {
+        if (!IsSet(ActionRegistry) || !this.is_valid())
+            return
+        id := this._GetSelectedActionId()
+        if (id == "")
+            return
+        next_state := !ActionRegistry.IsEnabled(id)
+        ActionRegistry.SetEnabled(id, next_state)
+        AppSettings.SaveActionStates()
+        ActionRegistry.SyncResidents()
+        this.view.SB.SetText(Format("已{1}扩展：{2}", next_state ? "启用" : "禁用", id))
+        this.RefreshActionsList()
+    }
+
+    OnConfigActionClick(*) {
+        if (!IsSet(ActionRegistry) || !this.is_valid())
+            return
+        id := this._GetSelectedActionId()
+        if (id == "")
+            return
+        res := ActionRegistry.OpenConfig(id, this.view.Hwnd)
+        if (!res.ok)
+            this.view.SB.SetText(res.message)
     }
 
     ShowModalMsgBox(text, title, options := "", owner_hwnd := 0) {
@@ -3228,6 +3341,7 @@ class SettingsController {
             if this.model.save_bifrost_params(mod_val, sym_val) {
                 close_modal()
                 this.OnToggleCatiaEngine()
+        this.RefreshActionsList()
                 if (is_clearing)
                     this.view.SB.SetText("Bifrost 目标参数已清空，配置文件已覆盖为空。")
                 else

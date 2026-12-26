@@ -218,6 +218,187 @@ class EdgeGeometry {
     }
 
     ; =========================================================================
+    ; B-Rep 特征归属候选解析 / 面图 BFS（纯函数，零 COM）
+    ; =========================================================================
+
+    /**
+     * 从 B-Rep DisplayName 提取特征归属候选：
+     *   result_feat / result_tag : Edge:(...) 或 Face:(...) 外层闭合后紧跟的 <Feat>_ResultOUT
+     *   brp_features             : 所有 Brp:(<Feat>;...) 内部特征名（去重，非草图特征在前）
+     */
+    static ExtractBRepFeatureCandidates(display_name) {
+        res := { result_feat: "", result_tag: "", brp_features: [] }
+        s := String(display_name)
+        if (s == "")
+            return res
+
+        tail := ""
+        if RegExMatch(s, "i)(?:^|[^A-Za-z0-9_])(Edge:\()", &em) {
+            edge_pos := em.Pos(1)
+            if (edge_pos > 0) {
+                open_pos := edge_pos + 5
+                close_pos := this._FindMatchingParen(s, open_pos)
+                if (close_pos > 0)
+                    tail := SubStr(s, close_pos + 1)
+            }
+        }
+        if (tail == "") {
+            if RegExMatch(s, "i)(?:^|[^A-Za-z0-9_])(Face:\()", &fm) {
+                face_pos := fm.Pos(1)
+                if (face_pos > 0) {
+                    open_pos := face_pos + 5
+                    close_pos := this._FindMatchingParen(s, open_pos)
+                    if (close_pos > 0)
+                        tail := SubStr(s, close_pos + 1)
+                }
+            }
+        }
+        if (tail != "") {
+            if RegExMatch(tail, "i);([^;()\s]+)_ResultOUT(?=;|\)|$)", &mm) {
+                feat := Trim(String(mm[1]))
+                if (feat != "") {
+                    res.result_feat := feat
+                    res.result_tag := feat . "_ResultOUT"
+                }
+            }
+        }
+
+        non_sketch := []
+        sketch_like := []
+        seen := Map()
+        pos := 1
+        while true {
+            m := RegExMatch(s, "i)Brp:\(\s*([^;()\s]+)", &bm, pos)
+            if (m == 0)
+                break
+            fname := Trim(String(bm[1]))
+            pos := m + 1
+            fname := RegExReplace(fname, "i)_ResultOUT$", "")
+            if (fname == "" || seen.Has(fname))
+                continue
+            seen[fname] := true
+            if RegExMatch(fname, "i)^(Sketch|Profile|Axis|Plane|Point|Line)\b")
+                sketch_like.Push(fname)
+            else
+                non_sketch.Push(fname)
+        }
+        for f in non_sketch
+            res.brp_features.Push(f)
+        for f in sketch_like
+            res.brp_features.Push(f)
+        return res
+    }
+
+    /**
+     * 基于 face_key 面共享邻接的 BFS（仅用于 loop/ring 局部候选裁剪）。
+     * @param edges     边记录数组（1-based），每条含 face_keys 或 display_name
+     * @param seed_idx  种子边 1-based 索引
+     * @return { indices: [...], reached_cap: bool, hops_used: int }
+     */
+    static BuildFaceGraphBfsIndices(edges, seed_idx, max_hops := 10, max_nodes := 320) {
+        result := []
+        if !(edges is Array)
+            return { indices: result, reached_cap: false, hops_used: 0 }
+        n := edges.Length
+        if (!IsNumber(seed_idx))
+            return { indices: result, reached_cap: false, hops_used: 0 }
+        si := Floor(seed_idx + 0.0)
+        if (si < 1 || si > n)
+            return { indices: result, reached_cap: false, hops_used: 0 }
+
+        if (!IsNumber(max_hops) || max_hops < 0)
+            max_hops := 10
+        if (!IsNumber(max_nodes) || max_nodes < 1)
+            max_nodes := 320
+        max_hops := Floor(max_hops + 0.0)
+        max_nodes := Floor(max_nodes + 0.0)
+
+        ; 邻接表：face_key -> 关联边索引数组；同时缓存每条边的去重 face_keys
+        face_to_edges := Map()
+        edge_faces := []
+        Loop n {
+            idx := A_Index
+            e := edges[idx]
+            fks := this._EnsureFaceKeys(e)
+            clean := []
+            for fk in fks {
+                if (fk == "")
+                    continue
+                dup := false
+                for c in clean {
+                    if (c == fk) {
+                        dup := true
+                        break
+                    }
+                }
+                if (!dup)
+                    clean.Push(fk)
+            }
+            edge_faces.Push(clean)
+            for fk in clean {
+                if !face_to_edges.Has(fk)
+                    face_to_edges[fk] := []
+                lst := face_to_edges[fk]
+                if (lst.Length == 0 || lst[lst.Length] != idx)
+                    lst.Push(idx)
+            }
+        }
+
+        visited := Map()
+        visited[si] := true
+        result.Push(si)
+        if (result.Length >= max_nodes)
+            return { indices: result, reached_cap: true, hops_used: 0 }
+        if (max_hops <= 0)
+            return { indices: result, reached_cap: false, hops_used: 0 }
+
+        frontier := []
+        seen_faces := Map()
+        for fk in edge_faces[si] {
+            if (!seen_faces.Has(fk)) {
+                seen_faces[fk] := true
+                frontier.Push(fk)
+            }
+        }
+
+        hops := 0
+        while (hops < max_hops && frontier.Length > 0 && result.Length < max_nodes) {
+            hops += 1
+            next_frontier := []
+            next_seen := Map()
+            for fk in frontier {
+                if !face_to_edges.Has(fk)
+                    continue
+                for ei in face_to_edges[fk] {
+                    if visited.Has(ei)
+                        continue
+                    visited[ei] := true
+                    result.Push(ei)
+                    for efk in edge_faces[ei] {
+                        if (!seen_faces.Has(efk) && !next_seen.Has(efk)) {
+                            next_seen[efk] := true
+                            next_frontier.Push(efk)
+                        }
+                    }
+                    if (result.Length >= max_nodes)
+                        break
+                }
+                if (result.Length >= max_nodes)
+                    break
+            }
+            for nfk in next_frontier
+                seen_faces[nfk] := true
+            frontier := next_frontier
+        }
+
+        return {
+            indices: result,
+            reached_cap: (result.Length >= max_nodes),
+            hops_used: hops
+        }
+    }
+
+    ; =========================================================================
     ; 面法向与锐边判定
     ; =========================================================================
 

@@ -1,10 +1,11 @@
 #Requires AutoHotkey v2.0
 #Include "..\..\Lib\HUD\GdipLayeredRenderer.ahk"
+#Include "CatiaPathProbe.ahk"
 
 ; CATIA V5「属性 / Properties」像素风配置对话框
 ; 使用 class extends Gui + Win32 EnableWindow 实现 Owner 模态，零裸 Gui( / MsgBox
 class CatiaPropsDialog extends Gui {
-    static DEFAULT_GRAPHIC_DIR := "C:\Program Files\Dassault Systemes\B27\win_b64\resources\graphic"
+    static DEFAULT_GRAPHIC_DIR := ""
     static DIALOG_W := 548
     static DIALOG_H := 600
     static _instance := ""
@@ -43,7 +44,7 @@ class CatiaPropsDialog extends Gui {
         this._destroyed := false
         this._runtime_acquired := false
         this._syncing := false
-        this._graphic_dir := CatiaPropsDialog.DEFAULT_GRAPHIC_DIR
+        this._graphic_dir := CatiaPathProbe.ResolveGraphicDir(CatiaPropsDialog.DEFAULT_GRAPHIC_DIR)
 
         this._bg_slot := { hdc: 0, hbm: 0, hbm_old: 0, p_bits: 0, w: 0, h: 0 }
         this._bg_brush := 0
@@ -167,7 +168,9 @@ class CatiaPropsDialog extends Gui {
         ; ---- 分组 1：匹配范围与触发 ----
         this._AddGroupTitle("匹配范围与触发", 20, 72)
         this._AddLabel("默认搜索范围", 28, 102, 130, 20)
-        this._ctl_scope := this.Add("DropDownList", "x170 y97 w240 h24 Choose1 AltSubmit -Theme", ["当前 Body", "当前 Part 全部可见实体"])
+        this._ctl_scope := this.Add("Edit", "x170 y97 w150 h24 ReadOnly -Theme", "当前 Body（固定）")
+        this._white_bg_controls[this._ctl_scope.Hwnd] := true
+        this._AddLabel("相切边过滤：始终开启（固定）", 326, 102, 200, 20, 0x4B5570)
         this._AddLabel("轮询间隔 ms", 28, 130, 130, 20)
         this._ctl_poll := this.Add("Edit", "x170 y126 w90 h22 -Theme")
         this._AddLabel("悬停防抖 ms", 300, 130, 100, 20)
@@ -177,7 +180,7 @@ class CatiaPropsDialog extends Gui {
         ; ---- 分组 2：角度与长度容差 ----
         this._AddGroupTitle("角度与长度容差", 20, 180)
         this._AddLabel("拔模角度容差", 28, 208, 130, 20)
-        this._ctl_angle_slider := this.Add("Slider", "x170 y206 w170 h26 Range0-300 AltSubmit ToolTip -Theme")
+        this._ctl_angle_slider := this.Add("Slider", "x170 y206 w170 h26 Range0-890 AltSubmit ToolTip -Theme")
         this._ctl_angle_edit := this.Add("Edit", "x350 y206 w70 h22 -Theme")
         this._AddLabel("长度容差 mm", 28, 238, 130, 20)
         this._ctl_len_tol := this.Add("Edit", "x170 y234 w90 h22 -Theme")
@@ -185,11 +188,12 @@ class CatiaPropsDialog extends Gui {
         this._ctl_dir_tol := this.Add("Edit", "x406 y234 w90 h22 -Theme")
         this._AddLabel("严格等长容差 mm", 28, 264, 130, 20)
         this._ctl_strict_len := this.Add("Edit", "x170 y260 w90 h22 -Theme")
+        this._AddLabel("长度容差：0=最高精度, -1=任意长", 266, 264, 260, 20, 0x4B5570)
 
         ; ---- 分组 3：非相切 (C0) 与性能保护 ----
         this._AddGroupTitle("非相切 (C0) 与性能保护", 20, 286)
         this._AddLabel("C0 折角阈值 °", 28, 316, 130, 20)
-        this._ctl_c0_slider := this.Add("Slider", "x170 y314 w170 h26 Range10-450 AltSubmit ToolTip -Theme")
+        this._ctl_c0_slider := this.Add("Slider", "x170 y314 w170 h26 Range5-890 AltSubmit ToolTip -Theme")
         this._ctl_c0_edit := this.Add("Edit", "x350 y314 w70 h22 -Theme")
         this._AddLabel("自由曲面边（未判定）策略", 28, 344, 180, 20)
         this._ctl_unknown_strategy := this.Add("DropDownList", "x210 y340 w190 h24 Choose1 AltSubmit -Theme", ["保留（默认）", "排除"])
@@ -200,7 +204,7 @@ class CatiaPropsDialog extends Gui {
 
         ; ---- 分组 4：CATIA 图形资源 ----
         this._AddGroupTitle("CATIA 图形资源", 20, 394)
-        this._AddLabel("B27 graphic 目录", 28, 424, 130, 20)
+        this._AddLabel("CATIA graphic 目录", 28, 424, 130, 20)
         this._ctl_graphic_dir := this.Add("Edit", "x170 y420 w266 h22 -Theme")
         this._ctl_browse := this.Add("Button", "x444 y419 w84 h24 -Theme", "浏览...")
         this._ctl_detect := this.Add("Button", "x444 y451 w84 h24 -Theme", "检测图标")
@@ -215,7 +219,7 @@ class CatiaPropsDialog extends Gui {
         this._ctl_apply := this.Add("Button", "x358 y552 w82 h28 -Theme", "   应用")
         this._ctl_cancel := this.Add("Button", "x446 y552 w82 h28 -Theme", "   关闭")
 
-        ; 尝试附加 B27 运行时按钮图标（缺失则自动跳过）
+        ; 尝试附加 CATIA 运行时按钮图标（缺失则自动跳过）
         this._AttachButtonIcon(this._ctl_ok, 270, 552, 8, 7, ["icons/PushButtonOKUp.bmp", "icons/GreenBall.bmp"])
         this._AttachButtonIcon(this._ctl_apply, 358, 552, 8, 7, ["icons/PushButtonApplyUp.bmp", "icons/GreenBall.bmp"])
         this._AttachButtonIcon(this._ctl_cancel, 446, 552, 8, 7, ["icons/PushButtonCancelUp.bmp", "icons/GreenBall.bmp"])
@@ -278,7 +282,7 @@ class CatiaPropsDialog extends Gui {
             "poll_ms", 200,
             "max_edges", 800,
             "max_ms", 2000,
-            "b27_graphic_dir", CatiaPropsDialog.DEFAULT_GRAPHIC_DIR
+            "b27_graphic_dir", CatiaPathProbe.ResolveGraphicDir(CatiaPropsDialog.DEFAULT_GRAPHIC_DIR)
         )
     }
 
@@ -298,6 +302,7 @@ class CatiaPropsDialog extends Gui {
         for key, def_val in defaults {
             cfg[key] := this._CfgGet(cur_cfg, key, def_val)
         }
+        cfg["b27_graphic_dir"] := CatiaPathProbe.ResolveGraphicDir(Trim(String(cfg["b27_graphic_dir"])))
         this._ApplyCfgToControls(cfg)
     }
 
@@ -332,6 +337,17 @@ class CatiaPropsDialog extends Gui {
         return Integer(Round(this._ClampNum(v, minv, maxv)))
     }
 
+    _NormLenTol(v, default := 0.1) {
+        if !IsNumber(v)
+            return default
+        n := v + 0.0
+        if (n < 0)
+            return -1.0
+        if (n > 1000.0)
+            return 1000.0
+        return n
+    }
+
     _FmtNum(v, max_dec := 4) {
         fmt := "{1:." . max_dec . "f}"
         s := Format(fmt, v)
@@ -345,27 +361,25 @@ class CatiaPropsDialog extends Gui {
     _ApplyCfgToControls(cfg) {
         this._syncing := true
         try {
-            scope := StrLower(Trim(String(this._CfgGet(cfg, "scope", "body"))))
-            this._ctl_scope.Choose(scope == "part_visible" ? 2 : 1)
-
-            poll_ms := this._ClampInt(this._CfgGet(cfg, "poll_ms", 200), 20, 10000)
-            debounce_ms := this._ClampInt(this._CfgGet(cfg, "debounce_ms", 200), 0, 5000)
+            ; 范围固定为 body（不再接受 part_visible）
+            poll_ms := this._ClampInt(this._CfgGet(cfg, "poll_ms", 200), 100, 2000)
+            debounce_ms := this._ClampInt(this._CfgGet(cfg, "debounce_ms", 200), 50, 2000)
             this._ctl_poll.Value := String(poll_ms)
             this._ctl_debounce.Value := String(debounce_ms)
             this._ctl_allow_dialog.Value := this._ToBool(this._CfgGet(cfg, "allow_dialog_mode", false)) ? 1 : 0
 
-            angle := this._ClampNum(this._CfgGet(cfg, "angle_tol_deg", 5.0), 0.0, 30.0)
+            angle := this._ClampNum(this._CfgGet(cfg, "angle_tol_deg", 5.0), 0.0, 89.0)
             this._ctl_angle_slider.Value := Integer(Round(angle * 10))
             this._ctl_angle_edit.Value := Format("{1:.1f} °", angle)
 
-            len_tol := this._ClampNum(this._CfgGet(cfg, "len_tol_mm", 0.1), 0.0, 1000.0)
-            dir_tol := this._ClampNum(this._CfgGet(cfg, "strict_dir_tol_deg", 0.1), 0.0, 30.0)
-            strict_len := this._ClampNum(this._CfgGet(cfg, "strict_len_tol_mm", 0.01), 0.0, 100.0)
+            len_tol := this._NormLenTol(this._ToNum(this._CfgGet(cfg, "len_tol_mm", 0.1), 0.1), 0.1)
+            dir_tol := this._ClampNum(this._CfgGet(cfg, "strict_dir_tol_deg", 0.1), 0.01, 10.0)
+            strict_len := this._ClampNum(this._CfgGet(cfg, "strict_len_tol_mm", 0.01), 0.001, 10.0)
             this._ctl_len_tol.Value := this._FmtNum(len_tol, 4)
             this._ctl_dir_tol.Value := this._FmtNum(dir_tol, 4)
             this._ctl_strict_len.Value := this._FmtNum(strict_len, 4)
 
-            c0 := this._ClampNum(this._CfgGet(cfg, "sharp_angle_tol_deg", 5.0), 1.0, 45.0)
+            c0 := this._ClampNum(this._CfgGet(cfg, "sharp_angle_tol_deg", 5.0), 0.5, 89.0)
             this._ctl_c0_slider.Value := Integer(Round(c0 * 10))
             this._ctl_c0_edit.Value := Format("{1:.1f} °", c0)
 
@@ -377,12 +391,11 @@ class CatiaPropsDialog extends Gui {
             this._ctl_max_edges.Value := String(max_edges)
             this._ctl_max_ms.Value := String(max_ms)
 
-            graphic_dir := Trim(String(this._CfgGet(cfg, "b27_graphic_dir", CatiaPropsDialog.DEFAULT_GRAPHIC_DIR)))
-            if (graphic_dir == "")
-                graphic_dir := CatiaPropsDialog.DEFAULT_GRAPHIC_DIR
-            this._ctl_graphic_dir.Value := graphic_dir
-            if (graphic_dir != this._graphic_dir) {
-                this._graphic_dir := graphic_dir
+            raw_graphic_dir := Trim(String(this._CfgGet(cfg, "b27_graphic_dir", "")))
+            resolved_graphic_dir := CatiaPathProbe.ResolveGraphicDir(raw_graphic_dir)
+            this._ctl_graphic_dir.Value := (resolved_graphic_dir != "") ? resolved_graphic_dir : raw_graphic_dir
+            if (resolved_graphic_dir != this._graphic_dir) {
+                this._graphic_dir := resolved_graphic_dir
                 this._bg_dirty := true
             }
             this._UpdateIconStatus()
@@ -410,22 +423,34 @@ class CatiaPropsDialog extends Gui {
         return v
     }
 
+    _ReadLenTol(text, label) {
+        s := Trim(String(text))
+        s := StrReplace(s, "mm", "")
+        s := Trim(s)
+        if !RegExMatch(s, "^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+            throw Error(label . " 需为数字")
+        v := Round(s + 0.0, 4)
+        if (v < 0)
+            return -1.0
+        if (v > 1000.0)
+            return 1000.0
+        return v
+    }
+
     _BuildCfgFromControls() {
         poll_ms := this._ReadNumber(this._ctl_poll.Value, "轮询间隔", 100, 2000, true)
         debounce_ms := this._ReadNumber(this._ctl_debounce.Value, "悬停防抖", 50, 2000, true)
-        angle := this._ReadNumber(this._ctl_angle_edit.Value, "拔模角度容差", 0.0, 45.0, false)
-        len_tol := this._ReadNumber(this._ctl_len_tol.Value, "长度容差", 0.0, 100.0, false)
+        angle := this._ReadNumber(this._ctl_angle_edit.Value, "拔模角度容差", 0.0, 89.0, false)
+        len_tol := this._ReadLenTol(this._ctl_len_tol.Value, "长度容差")
         dir_tol := this._ReadNumber(this._ctl_dir_tol.Value, "严格平行容差", 0.01, 10.0, false)
         strict_len := this._ReadNumber(this._ctl_strict_len.Value, "严格等长容差", 0.001, 10.0, false)
         c0 := this._ReadNumber(this._ctl_c0_edit.Value, "C0 折角阈值", 0.5, 89.0, false)
         max_edges := this._ReadNumber(this._ctl_max_edges.Value, "候选边数熔断上限", 50, 5000, true)
         max_ms := this._ReadNumber(this._ctl_max_ms.Value, "扫描超时熔断", 200, 15000, true)
 
-        graphic_dir := Trim(String(this._ctl_graphic_dir.Value))
-        if (graphic_dir == "")
-            graphic_dir := CatiaPropsDialog.DEFAULT_GRAPHIC_DIR
+        graphic_dir := CatiaPathProbe.ResolveGraphicDir(Trim(String(this._ctl_graphic_dir.Value)))
 
-        scope := (this._ctl_scope.Value == 2) ? "part_visible" : "body"
+        scope := "body"
         keep_unknown := (this._ctl_unknown_strategy.Value == 1)
         allow_dialog := (this._ctl_allow_dialog.Value != 0)
 
@@ -477,10 +502,22 @@ class CatiaPropsDialog extends Gui {
         found := 0
         first_missing := ""
         missing_n := 0
-        base := RTrim(this._graphic_dir, "\/")
+        base := CatiaPathProbe.ResolveGraphicDir(this._graphic_dir)
+        if (base == "") {
+            txt := "未自动检测到 CATIA 图标目录，请手动选择 resources\graphic"
+            if IsObject(this._ctl_icon_status) {
+                this._ctl_icon_status.Text := txt
+                this._label_colors[this._ctl_icon_status.Hwnd] := 0xB03A2E
+            }
+            if (this.Hwnd)
+                try DllCall("InvalidateRect", "Ptr", this.Hwnd, "Ptr", 0, "Int", 1)
+            return
+        }
+        if IsObject(this._ctl_icon_status)
+            this._label_colors[this._ctl_icon_status.Hwnd] := 0x4B5570
         for rel in icons {
             full := base . "\" . StrReplace(rel, "/", "\")
-            if (base != "" && FileExist(full)) {
+            if FileExist(full) {
                 found += 1
             } else {
                 missing_n += 1
@@ -524,8 +561,8 @@ class CatiaPropsDialog extends Gui {
             v := s + 0.0
             if (v < 0.0)
                 v := 0.0
-            if (v > 30.0)
-                v := 30.0
+            if (v > 89.0)
+                v := 89.0
             this._syncing := true
             try {
                 this._ctl_angle_slider.Value := Integer(Round(v * 10))
@@ -556,10 +593,10 @@ class CatiaPropsDialog extends Gui {
         s := Trim(s)
         if RegExMatch(s, "^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$") {
             v := s + 0.0
-            if (v < 1.0)
-                v := 1.0
-            if (v > 45.0)
-                v := 45.0
+            if (v < 0.5)
+                v := 0.5
+            if (v > 89.0)
+                v := 89.0
             this._syncing := true
             try {
                 this._ctl_c0_slider.Value := Integer(Round(v * 10))
@@ -577,24 +614,33 @@ class CatiaPropsDialog extends Gui {
         else
             start_dir := "*" . start_dir
         picked := ""
-        try picked := DirSelect(start_dir, 3, "选择 CATIA B27 graphic 资源目录")
+        try picked := DirSelect(start_dir, 3, "选择 CATIA graphic 资源目录")
         if (picked == "")
             return
+        picked := RTrim(picked, "\/")
         this._ctl_graphic_dir.Value := picked
-        this._graphic_dir := picked
+        resolved := CatiaPathProbe.ResolveGraphicDir(picked)
+        this._graphic_dir := resolved
         this._bg_dirty := true
         this._UpdateIconStatus()
-        this._SetStatus("图形资源目录已更新", false)
+        if (resolved == "")
+            this._SetStatus("未自动检测到 CATIA 图标目录，请手动选择 resources\graphic", true)
+        else
+            this._SetStatus("图形资源目录已更新", false)
         try DllCall("InvalidateRect", "Ptr", this.Hwnd, "Ptr", 0, "Int", 1)
     }
 
     _OnDetectIcons(*) {
-        this._graphic_dir := Trim(String(this._ctl_graphic_dir.Value))
-        if (this._graphic_dir == "")
-            this._graphic_dir := CatiaPropsDialog.DEFAULT_GRAPHIC_DIR
+        raw := Trim(String(this._ctl_graphic_dir.Value))
+        resolved := CatiaPathProbe.ResolveGraphicDir(raw, true)
+        this._ctl_graphic_dir.Value := resolved
+        this._graphic_dir := resolved
         this._bg_dirty := true
         this._UpdateIconStatus()
-        this._SetStatus("图标检测完成", false)
+        if (resolved == "")
+            this._SetStatus("未自动检测到 CATIA 图标目录，请手动选择 resources\graphic", true)
+        else
+            this._SetStatus("图标检测完成", false)
         try DllCall("InvalidateRect", "Ptr", this.Hwnd, "Ptr", 0, "Int", 1)
     }
 

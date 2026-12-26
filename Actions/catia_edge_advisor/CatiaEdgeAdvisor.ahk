@@ -56,6 +56,7 @@ class CatiaEdgeAdvisor {
             "sharp_angle_tol_deg", 5.0,
             "strict_dir_tol_deg", 0.1,
             "strict_len_tol_mm", 0.01,
+            "filter_tangent", true,
             "keep_unknown_sharp", true,
             "allow_dialog_mode", false,
             "debounce_ms", 200,
@@ -96,6 +97,7 @@ class CatiaEdgeAdvisor {
         cfg["sharp_angle_tol_deg"] := this._ClampNum(cfg["sharp_angle_tol_deg"], 0.5, 89.0, 5.0)
         cfg["strict_dir_tol_deg"] := this._ClampNum(cfg["strict_dir_tol_deg"], 0.01, 10.0, 0.1)
         cfg["strict_len_tol_mm"] := this._ClampNum(cfg["strict_len_tol_mm"], 0.001, 10.0, 0.01)
+        cfg["filter_tangent"] := this._ToBool(cfg["filter_tangent"], true)
         cfg["keep_unknown_sharp"] := this._ToBool(cfg["keep_unknown_sharp"], true)
         cfg["allow_dialog_mode"] := this._ToBool(cfg["allow_dialog_mode"], false)
         cfg["debounce_ms"] := this._ClampInt(cfg["debounce_ms"], 50, 2000, 200)
@@ -471,6 +473,7 @@ class CatiaEdgeAdvisor {
             if this._hud.HasMethod("SetGraphicDir") {
                 try this._hud.SetGraphicDir(String(this._cfg["b27_graphic_dir"]))
             }
+            this._SyncHudParams()
         }
         this._last_sel_sig := ""
         this._last_view_mode := ""
@@ -525,6 +528,13 @@ class CatiaEdgeAdvisor {
         if (!this._running)
             return
         try {
+            if (IsObject(this._hud) && this._hud.HasMethod("IsEditPopupActive")) {
+                try {
+                    if (this._hud.IsEditPopupActive())
+                        return
+                } catch as e {
+                }
+            }
             fg := hwnd ? Integer(hwnd) : 0
             allowed := false
             label := this._PredictLabel(fg)
@@ -836,7 +846,8 @@ class CatiaEdgeAdvisor {
             on_command: ObjBindMethod(this, "_OnCommand"),
             on_similar_mode: ObjBindMethod(this, "_OnSimilarMode"),
             on_scope_toggle: ObjBindMethod(this, "_OnScopeToggle"),
-            on_open_config: ObjBindMethod(this, "_OnOpenConfig")
+            on_open_config: ObjBindMethod(this, "_OnOpenConfig"),
+            on_param_change: ObjBindMethod(this, "_OnParamChange")
         }
         this._hud := EdgeAdvisorHud(cb, this._cfg)
         return this._hud
@@ -908,6 +919,13 @@ class CatiaEdgeAdvisor {
             return false
         if !this._hud.IsVisible()
             return false
+        if this._hud.HasMethod("IsEditPopupActive") {
+            try {
+                if this._hud.IsEditPopupActive()
+                    return true
+            } catch as e {
+            }
+        }
         pt := this._CursorPos()
         if (this._hud.IsPointInside(pt.x, pt.y)) {
             ; 位于浮窗/二级菜单内，或正在按住鼠标拖动/点击
@@ -1224,6 +1242,37 @@ class CatiaEdgeAdvisor {
         }
     }
 
+    static _SyncHudParams() {
+        if !IsObject(this._hud) || !this._hud.HasMethod("SetParams")
+            return
+        if !IsObject(this._cfg)
+            this._cfg := this._LoadCfg()
+        try {
+            this._hud.SetParams(
+                this._CfgGet(this._cfg, "angle_tol_deg", 5.0),
+                this._CfgGet(this._cfg, "len_tol_mm", 0.1),
+                this._CfgBool("filter_tangent", true)
+            )
+        } catch as e {
+        }
+    }
+
+    static _OnParamChange(key, val) {
+        if !IsObject(this._cfg)
+            this._cfg := this._LoadCfg()
+        k := String(key)
+        if (k == "angle_tol_deg") {
+            this._cfg["angle_tol_deg"] := this._ClampNum(val, 0.0, 45.0, this._CfgGet(this._cfg, "angle_tol_deg", 5.0))
+        } else if (k == "len_tol_mm") {
+            this._cfg["len_tol_mm"] := this._ClampNum(val, 0.0, 100.0, this._CfgGet(this._cfg, "len_tol_mm", 0.1))
+        } else if (k == "filter_tangent") {
+            this._cfg["filter_tangent"] := this._ToBool(val, true)
+        } else {
+            return
+        }
+        this._SyncHudParams()
+    }
+
     static _OnSimilarMode(mode, is_shift) {
         hwnd := this._active_hwnd
         if (!hwnd) {
@@ -1272,11 +1321,42 @@ class CatiaEdgeAdvisor {
             face_geom_map := (IsObject(scan) && this._HasKey(scan, "face_geom_map") && IsObject(this._Val(scan, "face_geom_map", "")))
                 ? this._Val(scan, "face_geom_map", "")
                 : Map()
-            if (mode == "parallel_sharp") {
+            filter_tangent := this._CfgBool("filter_tangent", true)
+            is_straight_mode := (mode == "parallel_sharp" || mode == "parallel_same_len" || mode == "draft_angle" || mode == "dir_and_len")
+            if (filter_tangent && is_straight_mode) {
                 try {
-                    fg_res := CatiaEdgeService.EnsureFaceGeoms(hwnd, cand, face_geom_map, this._cfg)
-                    if IsObject(fg_res)
-                        face_geom_map := fg_res
+                    ; 先按当前模式的 dir/len 容差预筛选候选直线边，避免对全量候选边扫全量相邻面
+                    strict_dir_tol := this._ToNum(this._Val(this._cfg, "strict_dir_tol_deg", 0.1), 0.1)
+                    strict_len_tol := this._ToNum(this._Val(this._cfg, "strict_len_tol_mm", 0.01), 0.01)
+                    angle_tol := this._ToNum(this._Val(this._cfg, "angle_tol_deg", 5.0), 5.0)
+                    len_tol := this._ToNum(this._Val(this._cfg, "len_tol_mm", 0.1), 0.1)
+                    use_dir_tol := (mode == "parallel_sharp" || mode == "parallel_same_len") ? strict_dir_tol : angle_tol
+                    has_len := (mode == "parallel_same_len" || mode == "draft_angle" || mode == "dir_and_len")
+                    use_len_tol := 0.0
+                    if (mode == "parallel_same_len" || mode == "draft_angle")
+                        use_len_tol := strict_len_tol
+                    else if (mode == "dir_and_len")
+                        use_len_tol := len_tol
+                    seed_is_line := this._Val(seed_edge, "is_line", false) ? true : false
+                    pre_cands := []
+                    if (seed_is_line) {
+                        seed_dir := EdgeGeometry._EdgeDir(seed_edge)
+                        seed_len := EdgeGeometry._EdgeLen(seed_edge)
+                        for ce in cand {
+                            if !IsObject(ce) || !this._Val(ce, "is_line", false)
+                                continue
+                            if (EdgeGeometry.AngleDegBetweenDirs(seed_dir, EdgeGeometry._EdgeDir(ce), true) > use_dir_tol)
+                                continue
+                            if (has_len && Abs(EdgeGeometry._EdgeLen(ce) - seed_len) > use_len_tol)
+                                continue
+                            pre_cands.Push(ce)
+                        }
+                    }
+                    if (pre_cands.Length > 0) {
+                        fg_res := CatiaEdgeService.EnsureFaceGeoms(hwnd, pre_cands, face_geom_map, this._cfg)
+                        if IsObject(fg_res)
+                            face_geom_map := fg_res
+                    }
                 } catch as e {
                 }
             }

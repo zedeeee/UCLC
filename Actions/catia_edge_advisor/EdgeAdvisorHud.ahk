@@ -33,11 +33,26 @@ class EdgeAdvisorHud {
         this._scope := "body"
         this._is_line := true
         this._status_text := ""
+        this._angle_tol_deg := 5.0
+        this._len_tol_mm := 0.1
+        this._filter_tangent := true
+        this._edit_popup := ""
+        this._edit_edit := ""
+        this._edit_ctrl := 0
+        this._edit_field := ""
         this._graphic_dir := EdgeAdvisorHud.DEFAULT_GRAPHIC_DIR
         if IsObject(cfg) {
             gd := this._CfgVal(cfg, "b27_graphic_dir", EdgeAdvisorHud.DEFAULT_GRAPHIC_DIR)
             if (Trim(String(gd)) != "")
                 this._graphic_dir := String(gd)
+            a := this._CfgVal(cfg, "angle_tol_deg", 5.0)
+            if IsNumber(a)
+                this._angle_tol_deg := a + 0.0
+            l := this._CfgVal(cfg, "len_tol_mm", 0.1)
+            if IsNumber(l)
+                this._len_tol_mm := l + 0.0
+            ft := this._CfgVal(cfg, "filter_tangent", true)
+            this._filter_tangent := ft ? true : false
         } else if (!IsObject(cfg) && Trim(String(cfg)) != "") {
             this._graphic_dir := Trim(String(cfg))
         }
@@ -72,6 +87,8 @@ class EdgeAdvisorHud {
         this._cb_down := ObjBindMethod(this, "_OnLButtonDown")
         this._cb_move := ObjBindMethod(this, "_OnMouseMove")
         this._cb_leave := ObjBindMethod(this, "_OnMouseLeave")
+        this._cb_edit_key := ObjBindMethod(this, "_OnEditKeyDown")
+        this._cb_edit_blur := ObjBindMethod(this, "_OnEditBlur")
 
         _GdipRuntime.Acquire()
         this._runtime_acquired := true
@@ -129,6 +146,7 @@ class EdgeAdvisorHud {
         if (this._destroyed)
             return
         this._CancelSubHide()
+        this._CloseEditPopup()
         if (this._main_hwnd)
             try DllCall("ShowWindow", "Ptr", this._main_hwnd, "Int", 0)
         if (this._sub_hwnd)
@@ -175,6 +193,10 @@ class EdgeAdvisorHud {
 
     IsSubmenuVisible() {
         return this._submenu_shown ? true : false
+    }
+
+    IsEditPopupActive() {
+        return IsObject(this._edit_popup) ? true : false
     }
 
     IsSubmenuHovered() {
@@ -251,6 +273,16 @@ class EdgeAdvisorHud {
             this._RedrawSubOnly()
     }
 
+    SetParams(angle_deg, len_mm, filter_tangent) {
+        if IsNumber(angle_deg)
+            this._angle_tol_deg := angle_deg + 0.0
+        if IsNumber(len_mm)
+            this._len_tol_mm := len_mm + 0.0
+        this._filter_tangent := filter_tangent ? true : false
+        if (this._visible && this._submenu_shown)
+            this._RedrawSubOnly()
+    }
+
     SetScope(scope) {
         s := StrLower(Trim(String(scope)))
         this._scope := (s == "part_visible") ? "part_visible" : "body"
@@ -297,6 +329,7 @@ class EdgeAdvisorHud {
         this._submenu_visible := show
         if (!show) {
             this._CancelSubHide()
+            this._CloseEditPopup()
             this._sub_hover := ""
             this._HideSubWindowOnly()
             return
@@ -428,10 +461,10 @@ class EdgeAdvisorHud {
     _SubmenuItems() {
         if (this._is_line) {
             return [
-                { id: "parallel_sharp", label: "a. 同向尖锐边", icon: "icons/normal/I_QsrSharpEdges.bmp", fallback: "parallel_sharp" },
-                { id: "parallel_same_len", label: "b. 同向同长", icon: "icons/normal/I_Parallel.bmp", fallback: "parallel_same_len" },
-                { id: "draft_angle", label: "c. 拔模角度近似", icon: "icons/normal/I_DesPropagation.bmp", fallback: "draft_angle" },
-                { id: "dir_and_len", label: "d. 方向 + 长度容差", icon: "icons/normal/I_Parallel.bmp", fallback: "dir_and_len" },
+                { id: "parallel_same_len", label: "a. 同向同长", icon: "icons/normal/I_Parallel.bmp", fallback: "parallel_same_len" },
+                { id: "parallel_sharp", label: "b. 同向任意长", icon: "icons/normal/I_QsrSharpEdges.bmp", fallback: "parallel_sharp" },
+                { id: "draft_angle", label: "c. 同长近平行", icon: "icons/normal/I_DesPropagation.bmp", fallback: "draft_angle" },
+                { id: "dir_and_len", label: "d. 方向 + 长度阈值", icon: "icons/normal/I_Parallel.bmp", fallback: "dir_and_len" },
                 { id: "loop", label: "e1. Loop 首尾串接 (>90°)", icon: "icons/normal/I_Loop.bmp", fallback: "loop" },
                 { id: "ring", label: "e2. Ring 对边环形", icon: "icons/normal/I_DesPrim2D_Ring.bmp", fallback: "ring" }
             ]
@@ -447,7 +480,9 @@ class EdgeAdvisorHud {
     _SubLayout() {
         items := this._SubmenuItems()
         n := items.Length
-        rows_y := 58.0
+        param_y := 58.0
+        param_h := 22.0
+        rows_y := 86.0
         step := 27.0
         row_h := 26.0
         last_bottom := rows_y + (n > 0 ? ((n - 1) * step + row_h) : 0.0)
@@ -459,6 +494,14 @@ class EdgeAdvisorHud {
             scope_y: 8.0,
             scope_h: 28.0,
             section_y: 40.0,
+            param_y: param_y,
+            param_h: param_h,
+            angle_x: 8.0,
+            angle_w: 82.0,
+            len_x: 94.0,
+            len_w: 82.0,
+            toggle_x: 180.0,
+            toggle_w: 72.0,
             rows_y: rows_y,
             step: step,
             row_h: row_h,
@@ -663,6 +706,23 @@ class EdgeAdvisorHud {
         sec_text := this._is_line ? "直线边" : "非直边（曲面/曲线）"
         this._DrawText(gfx, sec_text, this._font_small, Round(18 * scale), sec_y, Round(200 * scale), Round(16 * scale), this._fmt_near, 0xFF5D6785)
 
+        ; 阈值/相切过滤参数胶囊
+        py := Round(lay.param_y * scale)
+        ph := Round(lay.param_h * scale)
+        chip_specs := [
+            { id: "angle", x: lay.angle_x, w: lay.angle_w, text: "∠" . Format("{:.1f}°", this._angle_tol_deg) },
+            { id: "len", x: lay.len_x, w: lay.len_w, text: "L" . this._FormatLenTol(this._len_tol_mm) . "mm" },
+            { id: "toggle", x: lay.toggle_x, w: lay.toggle_w, text: this._filter_tangent ? "过滤相切:开" : "过滤相切:关" }
+        ]
+        for spec in chip_specs {
+            cx := Round(spec.x * scale)
+            cw := Round(spec.w * scale)
+            hov := (this._sub_hover == ("param:" . spec.id))
+            active := (spec.id == "toggle") ? this._filter_tangent : (this._edit_field == spec.id)
+            this._DrawParamChip(gfx, cx, py, cw, ph, spec.text, hov, active, scale)
+            this._sub_hits.Push({ kind: "param", id: spec.id, x: cx, y: py, w: cw, h: ph })
+        }
+
         ; 模式行
         row_x := Round(8 * scale)
         row_w := Round((EdgeAdvisorHud.SUB_W - 16) * scale)
@@ -699,6 +759,32 @@ class EdgeAdvisorHud {
             status_fg := 0xFFB03A2E
         status_y := Round(lay.status_y * scale)
         this._DrawText(gfx, "● " . status, this._font_bold, Round(12 * scale), status_y, Round(246 * scale), Round(20 * scale), this._fmt_near, status_fg)
+    }
+
+    _DrawParamChip(gfx, x, y, w, h, text, hovered, active, scale) {
+        pr := Round(h / 2)
+        if (active) {
+            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
+            fg := 0xFFFFFFFF
+        } else if (hovered) {
+            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF6E9FD8, 0xFF4072B0)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF2D5C9B, Max(1, Round(1 * scale)))
+            fg := 0xFFFFFFFF
+        } else {
+            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFEDF0F7)
+            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
+            fg := 0xFF33405F
+        }
+        this._DrawText(gfx, text, this._font_small, x, y, w, h, this._fmt_center, fg)
+    }
+
+    _FormatLenTol(v) {
+        s := Format("{:.2f}", v + 0.0)
+        s := RTrim(s, "0")
+        if (SubStr(s, -1) == ".")
+            s := SubStr(s, 1, -1)
+        return s
     }
 
     _DrawScopePill(gfx, x, y, w, h, text, active, scale) {
@@ -1214,6 +1300,7 @@ class EdgeAdvisorHud {
         if (this._destroyed)
             return
         if (hwnd == this._main_hwnd) {
+            this._CloseEditPopup()
             pt := this._ClientXYFromLParam(lParam)
             hit := this._HitTestMain(pt.x, pt.y)
             if (hit == "")
@@ -1239,6 +1326,7 @@ class EdgeAdvisorHud {
             return 1
         }
         if (hwnd == this._sub_hwnd) {
+            this._CloseEditPopup()
             pt := this._ClientXYFromLParam(lParam)
             hit := this._HitTestSub(pt.x, pt.y)
             if !IsObject(hit)
@@ -1251,6 +1339,17 @@ class EdgeAdvisorHud {
             } else if (hit.kind == "mode") {
                 is_shift := ((Integer(wParam) & 0x0004) != 0)
                 this._InvokeCallback("on_similar_mode", hit.id, is_shift)
+            } else if (hit.kind == "param") {
+                if (hit.id == "toggle") {
+                    this._filter_tangent := !this._filter_tangent
+                    this._InvokeCallback("on_param_change", "filter_tangent", this._filter_tangent)
+                    if (this._visible && this._submenu_shown)
+                        this._RedrawSubOnly()
+                } else if (hit.id == "angle") {
+                    this._BeginParamEdit("angle", hit, Format("{:.2f}", this._angle_tol_deg))
+                } else if (hit.id == "len") {
+                    this._BeginParamEdit("len", hit, Format("{:.2f}", this._len_tol_mm))
+                }
             }
             return 1
         }
@@ -1328,6 +1427,107 @@ class EdgeAdvisorHud {
         return 0
     }
 
+    ; ---------------- 阈值输入弹窗（无边框 Gui + Edit，仅临时获焦） ----------------
+
+    _BeginParamEdit(field, chip, initial_text) {
+        if (this._destroyed)
+            return
+        this._CloseEditPopup()
+        sr := this._sub_rect
+        sw := Max(88, Integer(chip.w))
+        sh := Max(26, Integer(chip.h))
+        sx := sr.x + Integer(chip.x)
+        sy := sr.y + Integer(chip.y)
+        if (sx + sw > sr.x + sr.w)
+            sx := Max(sr.x, sr.x + sr.w - sw)
+        opts := "-Caption +ToolWindow +AlwaysOnTop +Owner" . this._main_hwnd . " -DPIScale"
+        try {
+            pop := _AdvisorLayeredHost(opts)
+            pop.MarginX := 0
+            pop.MarginY := 0
+            ed := pop.Add("Edit", "x0 y0 w" . sw . " h" . sh, initial_text)
+            ed.SetFont("s10", "Microsoft YaHei UI")
+            this._edit_popup := pop
+            this._edit_edit := ed
+            this._edit_ctrl := ed.Hwnd
+            this._edit_field := field
+            pop.Show("x" . sx . " y" . sy . " w" . sw . " h" . sh)
+            try ed.Focus()
+            try DllCall("SendMessage", "Ptr", ed.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", -1)
+            OnMessage(0x0100, this._cb_edit_key)
+            OnMessage(0x0008, this._cb_edit_blur)
+        } catch as e {
+            this._CloseEditPopup()
+        }
+    }
+
+    _CloseEditPopup() {
+        try OnMessage(0x0100, this._cb_edit_key, 0)
+        try OnMessage(0x0008, this._cb_edit_blur, 0)
+        pop := this._edit_popup
+        this._edit_popup := ""
+        this._edit_edit := ""
+        this._edit_ctrl := 0
+        this._edit_field := ""
+        if IsObject(pop)
+            try pop.Destroy()
+    }
+
+    _CommitEditPopup() {
+        if !IsObject(this._edit_popup)
+            return
+        field := this._edit_field
+        txt := ""
+        try txt := Trim(String(this._edit_edit.Value))
+        this._CloseEditPopup()
+        if !RegExMatch(txt, "^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+            return
+        val := txt + 0.0
+        if (field == "angle") {
+            val := Max(0.0, Min(45.0, val))
+            this._angle_tol_deg := val
+            this._InvokeCallback("on_param_change", "angle_tol_deg", val)
+        } else if (field == "len") {
+            val := Max(0.0, Min(100.0, val))
+            this._len_tol_mm := val
+            this._InvokeCallback("on_param_change", "len_tol_mm", val)
+        } else {
+            return
+        }
+        if (this._visible && this._submenu_shown)
+            this._RedrawSubOnly()
+    }
+
+    _OnEditKeyDown(wParam, lParam, msg, hwnd) {
+        if (this._destroyed || !IsObject(this._edit_popup))
+            return
+        pop_hwnd := this._edit_popup.Hwnd
+        if (hwnd != this._edit_ctrl && hwnd != pop_hwnd)
+            return
+        vk := Integer(wParam)
+        if (vk == 0x0D) {
+            this._CommitEditPopup()
+            return 1
+        }
+        if (vk == 0x1B) {
+            this._CloseEditPopup()
+            return 1
+        }
+    }
+
+    _OnEditBlur(wParam, lParam, msg, hwnd) {
+        if (this._destroyed || !IsObject(this._edit_popup))
+            return
+        pop_hwnd := this._edit_popup.Hwnd
+        lost := Integer(wParam)
+        if (lost != this._edit_ctrl && lost != pop_hwnd)
+            return
+        nf := Integer(lParam)
+        if (nf == this._edit_ctrl || nf == pop_hwnd)
+            return
+        this._CloseEditPopup()
+    }
+
     _InvokeCallback(name, args*) {
         cb := this._callbacks
         if !IsObject(cb)
@@ -1375,6 +1575,7 @@ class EdgeAdvisorHud {
             return
         this._released := true
         this._CancelSubHide()
+        try this._CloseEditPopup()
         try OnMessage(0x0201, this._cb_down, 0)
         try OnMessage(0x0200, this._cb_move, 0)
         try OnMessage(0x02A3, this._cb_leave, 0)

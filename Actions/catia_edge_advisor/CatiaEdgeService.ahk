@@ -483,9 +483,9 @@ class CatiaEdgeService {
 
         queries := []
         if (scope == "body")
-            queries := ["CATSearch.Topology.Edge,in", "Topology.Edge,in"]
+            queries := ["'拓扑'.'边线',in", "'Topology'.'Edge',in", "CATSearch.Topology.Edge,in", "Topology.Edge,in", "'拓扑'.'边线',all", "CATSearch.Topology.Edge,all", "Topology.Edge,all"]
         else
-            queries := ["CATSearch.Topology.Edge.Visibility=Visible,all", "Topology.Edge.Visibility=Visible,all"]
+            queries := ["'拓扑'.'边线' & Visibility=Visible,all", "'拓扑'.'边线',all", "CATSearch.Topology.Edge & Visibility=Visible,all", "CATSearch.Topology.Edge,all", "Topology.Edge,all"]
 
         t0 := this._QPC()
         backup := []
@@ -663,10 +663,13 @@ class CatiaEdgeService {
         max_ms := this._CfgGetNum(cfg, "max_ms", 2000)
         max_faces := this._CfgGetNum(cfg, "max_faces", 800)
         queries := [
+            "'拓扑'.'面',in",
+            "'Topology'.'Face',in",
             "CATSearch.Topology.Face,in",
             "Topology.Face,in",
-            "CATSearch.Topology.Face.Visibility=Visible,all",
-            "Topology.Face.Visibility=Visible,all"
+            "'拓扑'.'面',all",
+            "CATSearch.Topology.Face,all",
+            "Topology.Face,all"
         ]
 
         t0 := this._QPC()
@@ -959,6 +962,8 @@ class CatiaEdgeService {
             return true
         if !(refs is Array)
             refs := [refs]
+        add_ok := 0
+        add_fail := 0
         for r in refs {
             obj := r
             ; 兼容传入 edge_rec（含 ref 字段）
@@ -976,10 +981,12 @@ class CatiaEdgeService {
             }
             try {
                 sel.Add(obj)
+                add_ok += 1
             } catch {
+                add_fail += 1
             }
         }
-        return true
+        return (refs.Length == 0 || add_ok > 0)
     }
 
     static _RestoreSelection(sel, backup_refs) {
@@ -993,7 +1000,8 @@ class CatiaEdgeService {
     }
 
     static _ReadDisplayName(item, val, ref) {
-        candidates := [item, val, ref]
+        candidates := [ref, val, item]
+        ; 先遍历所有对象的 DisplayName（避免 SelectedElement.Name = 'CATIASelectedElementXXXX' 提前截断 B-Rep 名称）
         for obj in candidates {
             if !IsObject(obj)
                 continue
@@ -1012,7 +1020,10 @@ class CatiaEdgeService {
             }
             if (!IsObject(dn) && Trim(String(dn)) != "")
                 return String(dn)
-
+        }
+        for obj in candidates {
+            if !IsObject(obj)
+                continue
             nm := ""
             try {
                 nm := obj.Name
@@ -1161,215 +1172,102 @@ class CatiaEdgeService {
         return true
     }
 
-    static _MeasGetPointsOnCurve(meas) {
-        if !IsObject(meas)
+    static _InvokeDoubleArray(obj, method_name, alloc_len, min_len := 0) {
+        if !IsObject(obj)
             return []
-        ; A) 直接返回 SAFEARRAY / AHK 数组
-        raw := ""
+        need := (min_len > 0) ? min_len : alloc_len
+        ; A) CATIA V5 IDispatch standard: VT_BYREF | VT_ARRAY | VT_VARIANT (0x600C) -> SAFEARRAY**
         try {
-            raw := meas.GetPointsOnCurve()
-        } catch {
-            raw := ""
-        }
-        if IsObject(raw) {
-            arr := this._SafeArrayToArr(raw, 9)
-            if (this._PointsLookValid(arr))
-                return arr
-        }
-        ; B) 传入 9 元素数组（out 参数）
-        try {
-            buf := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-            res := meas.GetPointsOnCurve(buf)
-            if IsObject(res) {
-                arr := this._SafeArrayToArr(res, 9)
-                if (this._PointsLookValid(arr))
-                    return arr
-            }
-            arr := this._SafeArrayToArr(buf, 9)
-            if (this._PointsLookValid(arr))
+            sa := ComObjArray(12, alloc_len)
+            psa := ComObjValue(sa)
+            pPtr := Buffer(A_PtrSize, 0)
+            NumPut("Ptr", psa, pPtr, 0)
+            obj.%method_name%(ComValue(0x600C, pPtr.Ptr))
+            newPsa := NumGet(pPtr, 0, "Ptr")
+            if (newPsa != psa && newPsa != 0)
+                sa := ComValue(0x200C, newPsa)
+            arr := this._SafeArrayToArr(sa, 0)
+            if (arr.Length >= need)
                 return arr
         } catch {
         }
-        ; C) 引用变量 out 参数
+        ; B) Fallback: VT_BYREF | VT_ARRAY | VT_R8 (0x6005) -> SAFEARRAY**
         try {
-            out := 0
-            res := meas.GetPointsOnCurve(&out)
-            if IsObject(res) {
-                arr := this._SafeArrayToArr(res, 9)
-                if (this._PointsLookValid(arr))
+            sa := ComObjArray(5, alloc_len)
+            psa := ComObjValue(sa)
+            pPtr := Buffer(A_PtrSize, 0)
+            NumPut("Ptr", psa, pPtr, 0)
+            obj.%method_name%(ComValue(0x6005, pPtr.Ptr))
+            newPsa := NumGet(pPtr, 0, "Ptr")
+            if (newPsa != psa && newPsa != 0)
+                sa := ComValue(0x2005, newPsa)
+            arr := this._SafeArrayToArr(sa, 0)
+            if (arr.Length >= need)
+                return arr
+        } catch {
+        }
+        ; C) Fallback: no-arg SAFEARRAY return
+        try {
+            raw := obj.%method_name%()
+            if IsObject(raw) {
+                arr := this._SafeArrayToArr(raw, 0)
+                if (arr.Length >= need)
                     return arr
             }
-            if IsObject(out) {
-                arr := this._SafeArrayToArr(out, 9)
-                if (this._PointsLookValid(arr))
-                    return arr
-            }
+        } catch {
+        }
+        ; D) Fallback: AHK Array out parameter
+        try {
+            buf := []
+            Loop alloc_len
+                buf.Push(0.0)
+            res := obj.%method_name%(buf)
+            arr := this._SafeArrayToArr(IsObject(res) ? res : buf, 0)
+            if (arr.Length >= need)
+                return arr
         } catch {
         }
         return []
     }
 
+    static _MeasGetPointsOnCurve(meas) {
+        arr := this._InvokeDoubleArray(meas, "GetPointsOnCurve", 9, 9)
+        return this._PointsLookValid(arr) ? arr : []
+    }
+
     static _MeasGetDirection(meas, val) {
-        ; RectilinearTriDimFeatEdge 可先试直调 GetDirection
         if IsObject(val) {
-            raw := ""
-            try {
-                raw := val.GetDirection()
-            } catch {
-                raw := ""
-            }
-            if IsObject(raw) {
-                arr := this._SafeArrayToArr(raw, 3)
-                if (arr.Length >= 3)
-                    return arr
-            }
+            arr := this._InvokeDoubleArray(val, "GetDirection", 3, 3)
+            if (arr.Length >= 3)
+                return arr
         }
         if IsObject(meas) {
-            raw := ""
-            try {
-                raw := meas.GetDirection()
-            } catch {
-                raw := ""
-            }
-            if IsObject(raw) {
-                arr := this._SafeArrayToArr(raw, 3)
-                if (arr.Length >= 3)
-                    return arr
-            }
-            try {
-                buf := [0.0, 0.0, 0.0]
-                res := meas.GetDirection(buf)
-                if IsObject(res) {
-                    arr := this._SafeArrayToArr(res, 3)
-                    if (arr.Length >= 3)
-                        return arr
-                }
-                arr := this._SafeArrayToArr(buf, 3)
-                if (arr.Length >= 3)
-                    return arr
-            } catch {
-            }
+            arr := this._InvokeDoubleArray(meas, "GetDirection", 3, 3)
+            if (arr.Length >= 3)
+                return arr
         }
         return []
     }
 
     static _MeasGetAxis(meas) {
-        if !IsObject(meas)
-            return []
-        raw := ""
-        try {
-            raw := meas.GetAxis()
-        } catch {
-            raw := ""
-        }
-        if IsObject(raw) {
-            arr := this._SafeArrayToArr(raw, 0)
-            if (arr.Length >= 3)
-                return arr
-        }
-        try {
-            buf := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-            res := meas.GetAxis(buf)
-            if IsObject(res) {
-                arr := this._SafeArrayToArr(res, 0)
-                if (arr.Length >= 3)
-                    return arr
-            }
-            arr := this._SafeArrayToArr(buf, 0)
-            if (arr.Length >= 3)
-                return arr
-        } catch {
-        }
-        return []
+        arr := this._InvokeDoubleArray(meas, "GetAxis", 6, 3)
+        return (arr.Length >= 3) ? arr : []
     }
 
     static _MeasGetPointsOnAxis(meas) {
-        if !IsObject(meas)
-            return []
-        raw := ""
-        try {
-            raw := meas.GetPointsOnAxis()
-        } catch {
-            raw := ""
-        }
-        if IsObject(raw) {
-            arr := this._SafeArrayToArr(raw, 0)
-            if (arr.Length >= 6)
-                return arr
-        }
-        try {
-            buf := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-            res := meas.GetPointsOnAxis(buf)
-            if IsObject(res) {
-                arr := this._SafeArrayToArr(res, 0)
-                if (arr.Length >= 6)
-                    return arr
-            }
-            arr := this._SafeArrayToArr(buf, 0)
-            if (arr.Length >= 6)
-                return arr
-        } catch {
-        }
-        return []
+        arr := this._InvokeDoubleArray(meas, "GetPointsOnAxis", 9, 6)
+        return (arr.Length >= 6) ? arr : []
     }
 
     static _MeasGetCenter(meas) {
-        if !IsObject(meas)
-            return []
-        raw := ""
-        try {
-            raw := meas.GetCenter()
-        } catch {
-            raw := ""
-        }
-        if IsObject(raw) {
-            arr := this._SafeArrayToArr(raw, 3)
-            if (arr.Length >= 3)
-                return arr
-        }
-        try {
-            buf := [0.0, 0.0, 0.0]
-            res := meas.GetCenter(buf)
-            if IsObject(res) {
-                arr := this._SafeArrayToArr(res, 3)
-                if (arr.Length >= 3)
-                    return arr
-            }
-            arr := this._SafeArrayToArr(buf, 3)
-            if (arr.Length >= 3)
-                return arr
-        } catch {
-        }
-        return []
+        arr := this._InvokeDoubleArray(meas, "GetCenter", 3, 3)
+        return (arr.Length >= 3) ? arr : []
     }
 
     static _MeasGetPlane(meas) {
-        if !IsObject(meas)
-            return []
-        raw := ""
-        try {
-            raw := meas.GetPlane()
-        } catch {
-            raw := ""
-        }
-        if IsObject(raw) {
-            arr := this._SafeArrayToArr(raw, 0)
-            if (arr.Length >= 3)
-                return arr
-        }
-        try {
-            buf := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-            res := meas.GetPlane(buf)
-            if IsObject(res) {
-                arr := this._SafeArrayToArr(res, 0)
-                if (arr.Length >= 3)
-                    return arr
-            }
-            arr := this._SafeArrayToArr(buf, 0)
-            if (arr.Length >= 3 && (EdgeGeometry.VecLen([arr[1] + 0.0, arr[2] + 0.0, arr[3] + 0.0]) > 1.0e-12))
-                return arr
-        } catch {
-        }
+        arr := this._InvokeDoubleArray(meas, "GetPlane", 9, 3)
+        if (arr.Length >= 3 && (EdgeGeometry.VecLen([arr[1] + 0.0, arr[2] + 0.0, arr[3] + 0.0]) > 1.0e-12))
+            return arr
         return []
     }
 
@@ -1386,6 +1284,8 @@ class CatiaEdgeService {
             return geom
 
         gtxt := StrLower(Trim(String(gname)))
+        gn := -1
+        try gn := Integer(meas.GeometryName)
         if InStr(gtxt, "plane")
             geom.kind := "plane"
         else if InStr(gtxt, "cyl")
@@ -1397,23 +1297,38 @@ class CatiaEdgeService {
 
         ; ---- GetPlane ----
         plan_arr := this._MeasGetPlane(meas)
+        if (plan_arr.Length < 3)
+            plan_arr := this._InvokeDoubleArray(meas, "GetPlane", 9, 9)
         if (plan_arr.Length >= 3) {
             nvec := [0.0, 0.0, 0.0]
             ovec := [0.0, 0.0, 0.0]
-            if (plan_arr.Length >= 6) {
-                v1 := [plan_arr[1] + 0.0, plan_arr[2] + 0.0, plan_arr[3] + 0.0]
-                v2 := [plan_arr[4] + 0.0, plan_arr[5] + 0.0, plan_arr[6] + 0.0]
-                l1 := EdgeGeometry.VecLen(v1)
-                l2 := EdgeGeometry.VecLen(v2)
-                if (Abs(l1 - 1.0) <= Abs(l2 - 1.0)) {
-                    nvec := v1
-                    ovec := v2
-                } else {
-                    nvec := v2
-                    ovec := v1
+            used_cross := false
+            if (plan_arr.Length >= 9) {
+                d1 := [plan_arr[4] + 0.0, plan_arr[5] + 0.0, plan_arr[6] + 0.0]
+                d2 := [plan_arr[7] + 0.0, plan_arr[8] + 0.0, plan_arr[9] + 0.0]
+                cn := EdgeGeometry.VecCross(d1, d2)
+                if (EdgeGeometry.VecLen(cn) > 1.0e-12) {
+                    nvec := cn
+                    ovec := [plan_arr[1] + 0.0, plan_arr[2] + 0.0, plan_arr[3] + 0.0]
+                    used_cross := true
                 }
-            } else {
-                nvec := [plan_arr[1] + 0.0, plan_arr[2] + 0.0, plan_arr[3] + 0.0]
+            }
+            if !used_cross {
+                if (plan_arr.Length >= 6) {
+                    v1 := [plan_arr[1] + 0.0, plan_arr[2] + 0.0, plan_arr[3] + 0.0]
+                    v2 := [plan_arr[4] + 0.0, plan_arr[5] + 0.0, plan_arr[6] + 0.0]
+                    l1 := EdgeGeometry.VecLen(v1)
+                    l2 := EdgeGeometry.VecLen(v2)
+                    if (Abs(l1 - 1.0) <= Abs(l2 - 1.0)) {
+                        nvec := v1
+                        ovec := v2
+                    } else {
+                        nvec := v2
+                        ovec := v1
+                    }
+                } else {
+                    nvec := [plan_arr[1] + 0.0, plan_arr[2] + 0.0, plan_arr[3] + 0.0]
+                }
             }
             if (EdgeGeometry.VecLen(nvec) > 1.0e-12) {
                 geom.normal := EdgeGeometry.VecNormalize(nvec)
@@ -1424,7 +1339,14 @@ class CatiaEdgeService {
         }
 
         ; ---- GetAxis ----
-        axis_arr := this._MeasGetAxis(meas)
+        is_cyl := (InStr(gtxt, "cyl") || gn == 4)
+        if is_cyl {
+            axis_arr := this._InvokeDoubleArray(meas, "GetAxis", 3, 3)
+            if (axis_arr.Length < 3)
+                axis_arr := this._InvokeDoubleArray(meas, "GetAxis", 6, 3)
+        } else {
+            axis_arr := this._MeasGetAxis(meas)
+        }
         if (axis_arr.Length >= 3) {
             avec := [0.0, 0.0, 0.0]
             ovec := [0.0, 0.0, 0.0]
@@ -1454,7 +1376,18 @@ class CatiaEdgeService {
         }
 
         ; ---- GetPointsOnAxis ----
-        pts_axis := this._MeasGetPointsOnAxis(meas)
+        if is_cyl {
+            pts_axis := this._InvokeDoubleArray(meas, "GetPointsOnAxis", 9, 3)
+            if (pts_axis.Length < 3)
+                pts_axis := this._InvokeDoubleArray(meas, "GetPointsOnAxis", 6, 3)
+        } else {
+            pts_axis := this._MeasGetPointsOnAxis(meas)
+        }
+        if (pts_axis.Length >= 3 && is_cyl) {
+            geom.origin := [pts_axis[1] + 0.0, pts_axis[2] + 0.0, pts_axis[3] + 0.0]
+            if (geom.kind == "")
+                geom.kind := "cylinder"
+        }
         if (pts_axis.Length >= 6) {
             p_first := [pts_axis[1] + 0.0, pts_axis[2] + 0.0, pts_axis[3] + 0.0]
             p_last := [pts_axis[pts_axis.Length - 2] + 0.0, pts_axis[pts_axis.Length - 1] + 0.0, pts_axis[pts_axis.Length] + 0.0]
@@ -1483,6 +1416,23 @@ class CatiaEdgeService {
             geom.center := [center_arr[1] + 0.0, center_arr[2] + 0.0, center_arr[3] + 0.0]
             if (geom.kind == "")
                 geom.kind := "sphere"
+        }
+
+        ; ---- Cone half-angle (defensive; standard Measurable does not expose it) ----
+        if (geom.kind == "cone" && geom.half_angle_deg == "") {
+            for prop_name in ["Angle", "HalfAngle"] {
+                try {
+                    ang_val := meas.%prop_name%
+                    if IsNumber(ang_val) {
+                        ang_f := ang_val + 0.0
+                        if (ang_f > 0.0 && ang_f < 90.0) {
+                            geom.half_angle_deg := ang_f
+                            break
+                        }
+                    }
+                } catch {
+                }
+            }
         }
 
         return geom

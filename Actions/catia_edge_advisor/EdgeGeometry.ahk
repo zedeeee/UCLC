@@ -67,6 +67,22 @@ class EdgeGeometry {
         return dx * dx + dy * dy + dz * dz
     }
 
+    /**
+     * 点 pt 到过 line_pt、方向 line_dir 的直线的垂直距离。
+     * 任一输入无效或 line_dir 为零向量时返回 1.0e18。
+     */
+    static PointToLineDist(pt, line_pt, line_dir) {
+        p := this._ToVec3(pt)
+        o := this._ToVec3(line_pt)
+        d := this._ToVec3(line_dir)
+        if (!p || !o || !d)
+            return 1.0e18
+        u := this.VecNormalize(d)
+        if (this.VecLen(u) <= this._EPS)
+            return 1.0e18
+        return this.VecLen(this.VecCross(this.VecSub(p, o), u))
+    }
+
     static Clamp(x, lo, hi) {
         if (x < lo)
             return lo
@@ -562,8 +578,8 @@ class EdgeGeometry {
      * @param seed_edge     种子边记录
      * @param all_edges     候选边记录数组（1-based）
      * @param mode          匹配模式
-     * @param cfg           Map 或 Object（可缺省为空）
-     * @param face_geom_map face_key -> face_geom（parallel_sharp 使用）
+     * @param cfg           Map 或 Object（可缺省为空）；filter_tangent 默认 true
+     * @param face_geom_map face_key -> face_geom（直线模式判定锐边/相切边使用）
      * @return { ok, mode, matched_indices, unknown_count, message }
      */
     static MatchEdges(seed_edge, all_edges, mode, cfg, face_geom_map := "") {
@@ -588,6 +604,7 @@ class EdgeGeometry {
             len_tol := this._CfgGet(cfg, "len_tol_mm", 0.1)
             sharp_tol := this._CfgGet(cfg, "sharp_angle_tol_deg", this._CfgGet(cfg, "sharp_tol_deg", 5.0))
             keep_unknown := this._CfgGet(cfg, "keep_unknown_sharp", true)
+            filter_tangent := this._CfgGet(cfg, "filter_tangent", true)
 
             Loop n {
                 idx := A_Index
@@ -604,26 +621,31 @@ class EdgeGeometry {
                 if (ang > dir_tol)
                     continue
 
-                if (mode == "parallel_sharp") {
-                    cls := this.ClassifySharpness(e, face_geom_map, sharp_tol)
-                    if (cls == "sharp") {
-                        extras.Push(idx)
-                    } else if (cls == "smooth") {
+                len_diff := Abs(this._EdgeLen(e) - seed_len)
+                if (mode == "parallel_same_len" || mode == "draft_angle") {
+                    if (len_diff > strict_len_tol)
                         continue
-                    } else {
-                        unknown_count += 1
-                        if (keep_unknown)
-                            extras.Push(idx)
-                    }
-                } else if (mode == "parallel_same_len") {
-                    if (Abs(this._EdgeLen(e) - seed_len) <= strict_len_tol)
-                        extras.Push(idx)
-                } else if (mode == "draft_angle") {
-                    extras.Push(idx)
-                } else { ; dir_and_len
-                    if (Abs(this._EdgeLen(e) - seed_len) <= len_tol)
-                        extras.Push(idx)
+                } else if (mode == "dir_and_len") {
+                    if (len_diff > len_tol)
+                        continue
                 }
+
+                if (filter_tangent) {
+                    dn := String(this._PropGet(e, "display_name", ""))
+                    if (InStr(dn, "BorderREdge", false) || InStr(dn, "BEdge:", false))
+                        continue
+                    if (this._EnsureFaceKeys(e).Length < 2)
+                        continue
+                    cls := this.ClassifySharpness(e, face_geom_map, sharp_tol)
+                    if (cls == "smooth") {
+                        continue
+                    } else if (cls == "unknown") {
+                        unknown_count += 1
+                        if (!keep_unknown)
+                            continue
+                    }
+                }
+                extras.Push(idx)
             }
         } else if (mode == "loop") {
             extras := this._MatchLoop(seed_edge, all_edges, cfg)
@@ -632,10 +654,12 @@ class EdgeGeometry {
         } else if (mode == "curve_same_radius" || mode == "curve_same_radius_axis" || mode == "curve_same_len") {
             len_tol := this._CfgGet(cfg, "len_tol_mm", 0.1)
             strict_dir_tol := this._CfgGet(cfg, "strict_dir_tol_deg", 0.1)
+            strict_len_tol := this._CfgGet(cfg, "strict_len_tol_mm", 0.01)
             seed_is_circle := this._PropGet(seed_edge, "is_circle", false)
             seed_r := this._PropHas(seed_edge, "radius") ? this._PropGet(seed_edge, "radius", 0) : this._PropGet(seed_edge, "r", 0)
             seed_len := this._EdgeLen(seed_edge)
             seed_axis := this._EdgeAxis(seed_edge)
+            seed_center := this._ToVec3(this._PropGet(seed_edge, "center", ""))
 
             Loop n {
                 idx := A_Index
@@ -652,8 +676,12 @@ class EdgeGeometry {
                     if (Abs(r - seed_r) > len_tol)
                         continue
                     if (mode == "curve_same_radius_axis") {
-                        axis_tol := Max(0.5, strict_dir_tol)
-                        if (this.AngleDegBetweenDirs(this._EdgeAxis(e), seed_axis, true) > axis_tol)
+                        if (this.AngleDegBetweenDirs(this._EdgeAxis(e), seed_axis, true) > strict_dir_tol)
+                            continue
+                        e_center := this._ToVec3(this._PropGet(e, "center", ""))
+                        if (!seed_center || !e_center)
+                            continue
+                        if (this.PointToLineDist(e_center, seed_center, seed_axis) > strict_len_tol)
                             continue
                     }
                     extras.Push(idx)

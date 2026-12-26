@@ -23,6 +23,8 @@ try ProcessSetPriority("High")
 #Include Lib\HUD\DpiMonitorHelper.ahk
 #Include Lib\HUD\GdipLayeredRenderer.ahk
 #Include Lib\HUD\BlindTypingInput.ahk
+#Include Lib\UCLC_Actions.ahk
+#Include Actions\catia_edge_advisor\CatiaEdgeAdvisor.ahk
 ; === UCLC 核心基础库 ===
 
 class UCLCApp {
@@ -59,8 +61,12 @@ class UCLCApp {
         KeyboardController.register_anti_sticky_hotkeys()
 
         WinEventHook.AddForegroundListener(ObjBindMethod(HudRuntime, "OnForegroundChanged"))
+        WinEventHook.AddForegroundListener(ObjBindMethod(ActionRegistry, "NotifyForegroundChanged"))
         WinEventHook.Start()
         HudRuntime.SyncWithSettings()
+        ActionRegistry.Init()
+        ActionRegistry.SyncResidents()
+        OnExit((*) => ActionRegistry.ShutdownResidents())
         OnExit((*) => HudRuntime.Shutdown())
         OnExit((*) => WinEventHook.Stop())
 

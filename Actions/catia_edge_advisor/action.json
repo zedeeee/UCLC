@@ -1,0 +1,38 @@
+{
+  "id": "builtin.catia_edge_advisor",
+  "name": "CATIA 选边智能推荐",
+  "desc": "在 Part Design 选中棱线时于光标附近浮现倒圆角、斜角与相似边推荐（仅 com_bifrost）",
+  "version": "0.1.0",
+  "author": "UCLC",
+  "kind": "resident",
+  "runner": "builtin",
+  "entry": "catia_edge_advisor",
+  "source": "builtin",
+  "default_enabled": false,
+  "requires": [
+    "com_bifrost"
+  ],
+  "workbenches": [
+    "PartDesign"
+  ],
+  "commands": {
+    "fillet": "FilletHeader",
+    "chamfer": "ChamferHeader"
+  },
+  "defaults": {
+    "enabled": false,
+    "scope": "body",
+    "angle_tol_deg": 5.0,
+    "len_tol_mm": 0.1,
+    "sharp_angle_tol_deg": 5.0,
+    "strict_dir_tol_deg": 0.1,
+    "strict_len_tol_mm": 0.01,
+    "keep_unknown_sharp": true,
+    "allow_dialog_mode": false,
+    "debounce_ms": 200,
+    "poll_ms": 200,
+    "max_edges": 800,
+    "max_ms": 2000,
+    "b27_graphic_dir": ""
+  }
+}

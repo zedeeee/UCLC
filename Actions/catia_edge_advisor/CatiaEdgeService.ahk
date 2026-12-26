@@ -498,7 +498,13 @@ class CatiaEdgeService {
             }
             val := ""
             ref := ""
+            it_type := ""
             if IsObject(item) {
+                try {
+                    it_type := String(item.Type)
+                } catch {
+                    it_type := ""
+                }
                 try {
                     val := item.Value
                 } catch {
@@ -522,7 +528,7 @@ class CatiaEdgeService {
                     body_info := ""
                 }
                 bk := IsObject(body_info) ? String(body_info.name) : ""
-                rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn, bk)
+                rec := this._MeasureEdgeRecord(part, spa, ref, val, idx, dn, bk, it_type)
                 rec.body_key := bk
                 rec.result_tag := IsObject(body_info) ? String(body_info.result_tag) : ""
                 all_edges.Push(rec)
@@ -892,6 +898,7 @@ class CatiaEdgeService {
                         parsed_item := EdgeGeometry.ParseBRepDisplayName(dn)
                         rec := this._BasicEdgeRecord(ref, val, raw_recs.Length + 1, dn, target_body_key)
                         rec.measured := false
+                        rec.edge_type := it_type
                         rec.result_tag := item_cand.result_tag
                         rec.faces := parsed_item.faces
                         raw_recs.Push(rec)
@@ -935,7 +942,7 @@ class CatiaEdgeService {
                                     break
                                 }
                                 r := raw_recs[bi]
-                                rec_m := this._MeasureEdgeRecord(part, spa, r.ref, r.value, measured_edges.Length + 1, r.display_name, target_body_key)
+                                rec_m := this._MeasureEdgeRecord(part, spa, r.ref, r.value, measured_edges.Length + 1, r.display_name, target_body_key, r.edge_type)
                                 rec_m.result_tag := r.result_tag
                                 rec_m.faces := r.faces
                                 measured_edges.Push(rec_m)
@@ -976,7 +983,7 @@ class CatiaEdgeService {
                                         message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, measured_edges.Length, solid_cnt)
                                         break
                                     }
-                                    rec_m := this._MeasureEdgeRecord(part, spa, r.ref, r.value, measured_edges.Length + 1, r.display_name, target_body_key)
+                                    rec_m := this._MeasureEdgeRecord(part, spa, r.ref, r.value, measured_edges.Length + 1, r.display_name, target_body_key, r.edge_type)
                                     rec_m.result_tag := r.result_tag
                                     rec_m.faces := r.faces
                                     measured_edges.Push(rec_m)
@@ -2301,7 +2308,7 @@ class CatiaEdgeService {
         }
     }
 
-    static _MeasureEdgeRecord(part, spa, ref, val, idx, dn, body_key := "") {
+    static _MeasureEdgeRecord(part, spa, ref, val, idx, dn, body_key := "", edge_type := "") {
         rec := this._BasicEdgeRecord(ref, val, idx, dn, body_key)
         rec.body_key := (body_key != "") ? String(body_key) : this._ExtractBodyKey(part, val, ref, dn)
         rec.points_ok := false
@@ -2312,30 +2319,107 @@ class CatiaEdgeService {
         }
 
         meas := this._GetMeasurable(spa, ref, val)
+        if !IsObject(meas)
+            return rec
 
-        if IsObject(meas) {
-            rec.measured := true
+        rec.measured := true
+
+        ; ---- 快路径：已知直线实体边（RectilinearTriDimFeatEdge） ----
+        is_rect := (InStr(String(edge_type), "Rectilinear") > 0)
+        if is_rect {
+            rec.is_line := true
+            pts := this._MeasGetPointsOnCurve(meas)
+            if (this._PointsLookValid(pts)) {
+                rec.start := [pts[1] + 0.0, pts[2] + 0.0, pts[3] + 0.0]
+                rec.mid := [pts[4] + 0.0, pts[5] + 0.0, pts[6] + 0.0]
+                rec.end := [pts[7] + 0.0, pts[8] + 0.0, pts[9] + 0.0]
+                rec.points_ok := true
+                u := EdgeGeometry.VecNormalize(EdgeGeometry.VecSub(rec.end, rec.start))
+                if (EdgeGeometry.VecLen(u) > 1.0e-12)
+                    rec.dir := u
+                d := EdgeGeometry.Dist(rec.start, rec.end)
+                if (d > 0.0)
+                    rec.len := d
+            }
+            if (!rec.points_ok || EdgeGeometry.VecLen(rec.dir) <= 1.0e-12) {
+                if (rec.len <= 0.0) {
+                    try {
+                        rec.len := this._Num(meas.Length)
+                    } catch {
+                        rec.len := 0.0
+                    }
+                }
+                dir_arr := this._MeasGetDirection(meas, val)
+                if (dir_arr.Length >= 3) {
+                    u2 := EdgeGeometry.VecNormalize([dir_arr[1] + 0.0, dir_arr[2] + 0.0, dir_arr[3] + 0.0])
+                    if (EdgeGeometry.VecLen(u2) > 1.0e-12)
+                        rec.dir := u2
+                }
+            }
+            return rec
+        }
+
+        ; ---- 通用路径 ----
+        gn := ""
+        try {
+            gn := meas.GeometryName
+        } catch {
             gn := ""
-            try {
-                gn := meas.GeometryName
-            } catch {
-                gn := ""
-            }
-            gn_int := -1
-            gn_txt := ""
-            if IsNumber(gn) {
-                gn_int := Floor(gn + 0.0)
-            } else {
-                gn_txt := StrLower(Trim(String(gn)))
-            }
-            ; GeometryName: 10=Line, 9=Circle, 8=Curve
-            if (gn_int == 10 || gn_txt == "line" || InStr(gn_txt, "line"))
-                rec.is_line := true
-            else if (gn_int == 9 || InStr(gn_txt, "circle"))
-                rec.is_circle := true
-            else if (gn_int == 8 || InStr(gn_txt, "curve"))
-                rec.is_curve := true
+        }
+        gn_int := -1
+        gn_txt := ""
+        if IsNumber(gn) {
+            gn_int := Floor(gn + 0.0)
+        } else {
+            gn_txt := StrLower(Trim(String(gn)))
+        }
+        ; GeometryName: 10=Line, 9=Circle, 8=Curve
+        if (gn_int == 10 || gn_txt == "line" || InStr(gn_txt, "line"))
+            rec.is_line := true
+        else if (gn_int == 9 || InStr(gn_txt, "circle"))
+            rec.is_circle := true
+        else if (gn_int == 8 || InStr(gn_txt, "curve"))
+            rec.is_curve := true
 
+        ; 端点与中点（9 double => start / mid / end）
+        pts := this._MeasGetPointsOnCurve(meas)
+        if (this._PointsLookValid(pts)) {
+            rec.start := [pts[1] + 0.0, pts[2] + 0.0, pts[3] + 0.0]
+            rec.mid := [pts[4] + 0.0, pts[5] + 0.0, pts[6] + 0.0]
+            rec.end := [pts[7] + 0.0, pts[8] + 0.0, pts[9] + 0.0]
+            rec.points_ok := true
+        }
+
+        if (rec.is_line) {
+            if (rec.points_ok) {
+                u := EdgeGeometry.VecNormalize(EdgeGeometry.VecSub(rec.end, rec.start))
+                if (EdgeGeometry.VecLen(u) > 1.0e-12)
+                    rec.dir := u
+                d := EdgeGeometry.Dist(rec.start, rec.end)
+                if (d > 0.0)
+                    rec.len := d
+            }
+            if (!rec.points_ok || rec.len <= 0.0 || EdgeGeometry.VecLen(rec.dir) <= 1.0e-12) {
+                if (rec.len <= 0.0) {
+                    try {
+                        rec.len := this._Num(meas.Length)
+                    } catch {
+                        rec.len := 0.0
+                    }
+                }
+                dir_arr := this._MeasGetDirection(meas, val)
+                if (dir_arr.Length >= 3) {
+                    u2 := EdgeGeometry.VecNormalize([dir_arr[1] + 0.0, dir_arr[2] + 0.0, dir_arr[3] + 0.0])
+                    if (EdgeGeometry.VecLen(u2) > 1.0e-12)
+                        rec.dir := u2
+                }
+                if (rec.len <= 0.0 && rec.points_ok) {
+                    dd := EdgeGeometry.Dist(rec.start, rec.end)
+                    if (dd > 0.0)
+                        rec.len := dd
+                }
+            }
+        } else if (rec.is_circle) {
             try {
                 rec.len := this._Num(meas.Length)
             } catch {
@@ -2346,48 +2430,23 @@ class CatiaEdgeService {
             } catch {
                 rec.r := 0.0
             }
-        }
-
-        ; 端点与中点（9 double => start / mid / end）
-        pts := this._MeasGetPointsOnCurve(meas)
-        rec.points_ok := false
-        if (this._PointsLookValid(pts)) {
-            rec.start := [pts[1] + 0.0, pts[2] + 0.0, pts[3] + 0.0]
-            rec.mid := [pts[4] + 0.0, pts[5] + 0.0, pts[6] + 0.0]
-            rec.end := [pts[7] + 0.0, pts[8] + 0.0, pts[9] + 0.0]
-            rec.points_ok := true
-        }
-
-        ; 方向（RectilinearTriDimFeatEdge 可直调 GetDirection）
-        dir_arr := this._MeasGetDirection(meas, val)
-        if (dir_arr.Length >= 3) {
-            u := EdgeGeometry.VecNormalize([dir_arr[1] + 0.0, dir_arr[2] + 0.0, dir_arr[3] + 0.0])
-            if (EdgeGeometry.VecLen(u) > 1.0e-12)
-                rec.dir := u
-        }
-        if (EdgeGeometry.VecLen(rec.dir) <= 1.0e-12 && rec.is_line) {
-            u := EdgeGeometry.VecNormalize(EdgeGeometry.VecSub(rec.end, rec.start))
-            if (EdgeGeometry.VecLen(u) > 1.0e-12)
-                rec.dir := u
-        }
-
-        ; 轴向（圆弧 / 圆）
-        axis_arr := this._MeasGetAxis(meas)
-        if (axis_arr.Length >= 6) {
-            rec.center := [axis_arr[1] + 0.0, axis_arr[2] + 0.0, axis_arr[3] + 0.0]
-            u := EdgeGeometry.VecNormalize([axis_arr[4] + 0.0, axis_arr[5] + 0.0, axis_arr[6] + 0.0])
-            if (EdgeGeometry.VecLen(u) > 1.0e-12)
-                rec.axis := u
-        } else if (axis_arr.Length >= 3) {
-            u := EdgeGeometry.VecNormalize([axis_arr[1] + 0.0, axis_arr[2] + 0.0, axis_arr[3] + 0.0])
-            if (EdgeGeometry.VecLen(u) > 1.0e-12)
-                rec.axis := u
-        }
-
-        if (rec.len <= 0.0 && rec.is_line) {
-            d := EdgeGeometry.Dist(rec.start, rec.end)
-            if (d > 0.0)
-                rec.len := d
+            axis_arr := this._MeasGetAxis(meas)
+            if (axis_arr.Length >= 6) {
+                rec.center := [axis_arr[1] + 0.0, axis_arr[2] + 0.0, axis_arr[3] + 0.0]
+                u := EdgeGeometry.VecNormalize([axis_arr[4] + 0.0, axis_arr[5] + 0.0, axis_arr[6] + 0.0])
+                if (EdgeGeometry.VecLen(u) > 1.0e-12)
+                    rec.axis := u
+            } else if (axis_arr.Length >= 3) {
+                u := EdgeGeometry.VecNormalize([axis_arr[1] + 0.0, axis_arr[2] + 0.0, axis_arr[3] + 0.0])
+                if (EdgeGeometry.VecLen(u) > 1.0e-12)
+                    rec.axis := u
+            }
+        } else {
+            try {
+                rec.len := this._Num(meas.Length)
+            } catch {
+                rec.len := 0.0
+            }
         }
         return rec
     }

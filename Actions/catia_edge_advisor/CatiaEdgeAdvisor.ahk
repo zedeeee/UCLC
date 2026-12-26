@@ -7,9 +7,9 @@
 
 ; CATIA 选边智能推荐常驻 Action 生命周期与轮询控制器
 class CatiaEdgeAdvisor {
-    static CLICK_VALID_MS := 1200
-    static CLICK_MAX_DRAG_PX := 8
-    static CLICK_MAX_DOWN_MS := 600
+    static CLICK_VALID_MS := 2000
+    static CLICK_MAX_DRAG_PX := 12
+    static CLICK_MAX_DOWN_MS := 900
     static EMPTY_CONFIRM_STREAK := 2
     static DIAG_MAX_BYTES := 524288
 
@@ -360,16 +360,8 @@ class CatiaEdgeAdvisor {
                 try fg := WinExist("A")
             if (!fg)
                 return false
-            if (this._PredictLabel(fg) == "Main_Interface")
-                return true
-            if (this._CfgBool("allow_dialog_mode", false)) {
-                try {
-                    if (CatiaEdgeService.IsFilletOrChamferDialogActive(fg))
-                        return true
-                } catch as e {
-                }
-            }
-            return false
+            ev := this._EvaluateForeground(fg)
+            return ev.allowed ? true : false
         } catch as e {
             return false
         }
@@ -404,8 +396,11 @@ class CatiaEdgeAdvisor {
         ev := this._EvaluateForeground(fg)
         if (!ev.allowed) {
             this._click_down := ""
+            this._Diag("CLICK_DOWN_DENY", "label=" . ev.label, true)
             return
         }
+        ; 新按下即丢弃上一次残留单击，避免边2消费边1的旧坐标
+        this._last_click := ""
         this._click_down := { x: pt.x, y: pt.y, tick: A_TickCount, hwnd: fg, on_hud: false }
     }
 
@@ -435,6 +430,24 @@ class CatiaEdgeAdvisor {
         }
     }
 
+    static _HasPendingClickDown() {
+        if !IsObject(this._click_down)
+            return false
+        if (this._Val(this._click_down, "on_hud", false))
+            return false
+        tick := this._ToNum(this._Val(this._click_down, "tick", A_TickCount), A_TickCount)
+        age := A_TickCount - tick
+        return (age >= 0 && age <= CatiaEdgeAdvisor.CLICK_VALID_MS) ? true : false
+    }
+
+    static _HasFreshClick() {
+        if !IsObject(this._last_click)
+            return false
+        tick := this._ToNum(this._Val(this._last_click, "tick", A_TickCount), A_TickCount)
+        age := A_TickCount - tick
+        return (age >= 0 && age <= CatiaEdgeAdvisor.CLICK_VALID_MS) ? true : false
+    }
+
     static _ConsumeValidClick(fg_hwnd) {
         if (!IsObject(this._last_click))
             return ""
@@ -444,6 +457,17 @@ class CatiaEdgeAdvisor {
             this._last_click := ""
             this._Diag("CLICK_EXPIRED", "age=" . age)
             return ""
+        }
+        c_hwnd := Integer(this._ToNum(this._Val(c, "hwnd", 0), 0))
+        fg_h := Integer(this._ToNum(fg_hwnd ? fg_hwnd : 0, 0))
+        if (c_hwnd && fg_h && c_hwnd != fg_h) {
+            c_allowed := false
+            try c_allowed := this._EvaluateForeground(c_hwnd).allowed ? true : false
+            if (!c_allowed || c_hwnd != fg_h) {
+                this._last_click := ""
+                this._Diag("CLICK_HWND_MISMATCH", Format("click={1} fg={2}", c_hwnd, fg_h))
+                return ""
+            }
         }
         this._last_click := ""
         return { x: Integer(c.x), y: Integer(c.y), age: age }
@@ -459,6 +483,8 @@ class CatiaEdgeAdvisor {
         this._current_snapshot := ""
         this._empty_streak := 0
         this._keep_sub_view := false
+        this._last_click := ""
+        this._click_down := ""
         if IsObject(this._hud) && this._hud.IsVisible() {
             try this._hud.Hide()
         }
@@ -596,6 +622,7 @@ class CatiaEdgeAdvisor {
                 try this._hud.Hide()
                 this._Diag("HIDE_CHANNEL", "mode=" . mode, true)
             }
+            this._keep_sub_view := false
             return
         }
 
@@ -607,6 +634,9 @@ class CatiaEdgeAdvisor {
         ; 用户正在拖动/点击浮窗自身时绝不隐藏、不打断
         if (this._IsInteractingHud())
             return
+        ; 浮窗不可见时二级菜单保持标志失效，避免新选区命中 SIMILAR_SYNC 分支不重弹
+        if (!IsObject(this._hud) || !this._hud.IsVisible())
+            this._keep_sub_view := false
 
         ev := this._EvaluateForeground(fg_hwnd)
         if (!ev.allowed) {
@@ -616,7 +646,8 @@ class CatiaEdgeAdvisor {
                 try this._hud.Hide()
                 this._Diag("HIDE_FG", "label=" . this._Val(ev, "label", ""), true)
             }
-            ; 保留 _last_sel_sig / _dismissed_sig / _last_anchor / _keep_sub_view
+            this._keep_sub_view := false
+            ; 保留 _last_sel_sig / _dismissed_sig / _last_anchor
             return
         }
         this._paused_by_fg := false
@@ -629,6 +660,7 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) && this._hud.IsVisible() && !this._IsInteractingHud() {
                 try this._hud.Hide()
             }
+            this._keep_sub_view := false
             this._Diag("NON_OK", "snap=null", true)
             return
         }
@@ -645,6 +677,7 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) && this._hud.IsVisible() {
                 try this._hud.Hide()
             }
+            this._keep_sub_view := false
             this._Diag("NON_OK", "reason=" . reason, true)
             ; 保留全部锁定与抑制状态
             return
@@ -667,8 +700,10 @@ class CatiaEdgeAdvisor {
         if (sig == "")
             sig := "n" . count . ":unkeyed"
         if (InStr(sig, ":unkeyed") && this._last_sel_sig != "" && this._ExtractSigCount(this._last_sel_sig) == count) {
-            sig := this._last_sel_sig
-            this._Diag("SIG_UNKEYED_KEEP", "sig=" . sig, true)
+            if (!this._HasFreshClick() && !this._HasPendingClickDown()) {
+                sig := this._last_sel_sig
+                this._Diag("SIG_UNKEYED_KEEP", "sig=" . sig, true)
+            }
         }
         is_line := this._SnapshotIsLine(snap)
         sel_mode := "single_edge"
@@ -705,6 +740,7 @@ class CatiaEdgeAdvisor {
                         this._dismissed_sig := sig
                         this._CancelDebounce()
                         try this._hud.Hide()
+                        this._keep_sub_view := false
                         this._Diag("DISMISS_FAR", Format("sig={1} dist={2:.1f}", sig, dist))
                         return
                     }
@@ -713,6 +749,8 @@ class CatiaEdgeAdvisor {
         }
 
         if (sig != this._last_sel_sig) {
+            if (this._keep_sub_view && (!IsObject(this._hud) || !this._hud.IsVisible()))
+                this._keep_sub_view := false
             if (this._keep_sub_view && IsObject(this._hud) && this._hud.IsVisible()) {
                 ; 相似边应用后保持二级菜单视图，仅同步新选区签名
                 this._last_sel_sig := sig
@@ -739,6 +777,12 @@ class CatiaEdgeAdvisor {
                 if !IsObject(anchor)
                     anchor := this._ConsumeValidClick(fg_hwnd)
                 if !IsObject(anchor) {
+                    ; LButtonDown 已切选区、LButtonUp 尚未到达：等待下一拍自然命中 QUEUE_SHOW，
+                    ; 严禁提前写入 _last_sel_sig 造成 SKIP_NO_CLICK 永久锁死新边
+                    if (this._HasPendingClickDown()) {
+                        this._Diag("SKIP_PENDING_CLICK", "sig=" . sig)
+                        return
+                    }
                     this._last_sel_sig := sig
                     this._last_anchor := ""
                     this._current_snapshot := snap
@@ -1105,7 +1149,82 @@ class CatiaEdgeAdvisor {
                     joined .= ","
                 joined .= fk
             }
-            return kind . "(" . joined . ")"
+            base := kind . "(" . joined . ")"
+            ; 同对面双边消歧：带几何信息时追加量化几何键
+            measured := this._ToBool(this._Val(e, "measured", false), false)
+            has_len := this._HasKey(e, "len")
+            len_v := has_len ? this._ToNum(this._Val(e, "len", 0.0), 0.0) : 0.0
+            has_mid := false
+            mid_v := [0.0, 0.0, 0.0]
+            mid_raw := this._HasKey(e, "mid") ? this._Val(e, "mid", "") : ""
+            if IsObject(mid_raw) {
+                mid_v := this._SigVec3(mid_raw)
+                if (mid_v[1] != 0.0 || mid_v[2] != 0.0 || mid_v[3] != 0.0)
+                    has_mid := true
+            }
+            if (!has_mid && this._HasKey(e, "start") && this._HasKey(e, "end")) {
+                s_raw := this._Val(e, "start", "")
+                e_raw := this._Val(e, "end", "")
+                if (IsObject(s_raw) && IsObject(e_raw)) {
+                    sv := this._SigVec3(s_raw)
+                    ev3 := this._SigVec3(e_raw)
+                    if ((sv[1] != 0.0 || sv[2] != 0.0 || sv[3] != 0.0) || (ev3[1] != 0.0 || ev3[2] != 0.0 || ev3[3] != 0.0)) {
+                        mid_v := [(sv[1] + ev3[1]) / 2.0, (sv[2] + ev3[2]) / 2.0, (sv[3] + ev3[3]) / 2.0]
+                        has_mid := true
+                    }
+                }
+            }
+            has_dir := false
+            dir_v := [0.0, 0.0, 0.0]
+            dir_raw := ""
+            if this._HasKey(e, "dir") {
+                dir_raw := this._Val(e, "dir", "")
+            } else if this._HasKey(e, "norm_dir") {
+                dir_raw := this._Val(e, "norm_dir", "")
+            }
+            if IsObject(dir_raw) {
+                dir_v := this._SigVec3(dir_raw)
+                mag := Sqrt(dir_v[1] * dir_v[1] + dir_v[2] * dir_v[2] + dir_v[3] * dir_v[3])
+                if (mag > 1.0e-12) {
+                    dir_v[1] := dir_v[1] / mag
+                    dir_v[2] := dir_v[2] / mag
+                    dir_v[3] := dir_v[3] / mag
+                    if (Abs(dir_v[1]) > 1.0e-9) {
+                        if (dir_v[1] < 0) {
+                            dir_v[1] := -dir_v[1]
+                            dir_v[2] := -dir_v[2]
+                            dir_v[3] := -dir_v[3]
+                        }
+                    } else if (Abs(dir_v[2]) > 1.0e-9) {
+                        if (dir_v[2] < 0) {
+                            dir_v[1] := -dir_v[1]
+                            dir_v[2] := -dir_v[2]
+                            dir_v[3] := -dir_v[3]
+                        }
+                    } else if (dir_v[3] < 0) {
+                        dir_v[1] := -dir_v[1]
+                        dir_v[2] := -dir_v[2]
+                        dir_v[3] := -dir_v[3]
+                    }
+                    if (Abs(dir_v[1]) <= 1.0e-9)
+                        dir_v[1] := 0.0
+                    if (Abs(dir_v[2]) <= 1.0e-9)
+                        dir_v[2] := 0.0
+                    if (Abs(dir_v[3]) <= 1.0e-9)
+                        dir_v[3] := 0.0
+                    has_dir := true
+                }
+            }
+            has_geom := measured || has_mid || has_dir || (has_len && len_v > 0.0)
+            if (has_geom) {
+                if (has_len || measured)
+                    base .= "#" . Format("{1:.2f}", len_v)
+                if (has_mid)
+                    base .= "@" . Format("{1:.2f},{2:.2f},{3:.2f}", mid_v[1], mid_v[2], mid_v[3])
+                if (has_dir)
+                    base .= "~" . Format("{1:.3f},{2:.3f},{3:.3f}", dir_v[1], dir_v[2], dir_v[3])
+            }
+            return base
         }
         if this._ToBool(this._Val(e, "measured", false), false) {
             len := this._ToNum(this._Val(e, "len", 0.0), 0.0)

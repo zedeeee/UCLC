@@ -53,7 +53,7 @@ class CatiaPathProbe {
             if (val == "")
                 continue
             for part in StrSplit(String(val), ";") {
-                p := this._CleanDir(StrReplace(part, """", ""))
+                p := this._CleanDir(StrReplace(part, '"', ""))
                 if (p == "")
                     continue
                 cands.Push(p)
@@ -109,7 +109,7 @@ class CatiaPathProbe {
                 try val := RegRead(key_path, vn)
                 if (val == "")
                     continue
-                s := this._CleanDir(StrReplace(String(val), """", ""))
+                s := this._CleanDir(StrReplace(String(val), '"', ""))
                 if (s == "")
                     continue
                 cands.Push(s)

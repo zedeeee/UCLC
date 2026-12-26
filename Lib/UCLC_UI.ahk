@@ -3397,10 +3397,11 @@ class SettingsController {
 
         status_txt := dlg.Add("Text", "x16 y156 w788 h18 c444444", "点击「开始扫描」，从所选程序或文件夹中只读查找候选参数。")
 
-        lv := dlg.Add("ListView", "x16 y180 w788 h220 Grid -Multi", ["模块名", "接口类型", "符号名"])
+        lv := dlg.Add("ListView", "x16 y180 w788 h220 Grid -Multi", ["模块名", "常驻", "接口类型", "符号名"])
         lv.ModifyCol(1, 135)
-        lv.ModifyCol(2, 135)
-        lv.ModifyCol(3, 510)
+        lv.ModifyCol(2, 86)
+        lv.ModifyCol(3, 130)
+        lv.ModifyCol(4, 430)
 
         dlg.Add("Text", "x16 y416 w466 h18 cB00020", "扫描本身仅只读；点「测试选中项」会在目标进程内调用所选符号。")
 
@@ -3554,8 +3555,19 @@ class SettingsController {
 
             last_candidates := res.candidates
             lv.Opt("-Redraw")
+            has_partial := false
             for c in last_candidates {
-                lv.Add(, c.module, c.out_type, c.symbol)
+                if (c.total_instances > 1 && c.is_partial_loaded)
+                    resident_txt := Format("{}/{} 延迟", c.loaded_instances, c.total_instances)
+                else if (c.total_instances > 1)
+                    resident_txt := Format("{}/{} 常驻", c.loaded_instances, c.total_instances)
+                else if (c.total_instances == 1)
+                    resident_txt := "单实例"
+                else
+                    resident_txt := "离线"
+                if (c.is_partial_loaded)
+                    has_partial := true
+                lv.Add(, c.module, resident_txt, c.out_type, c.symbol)
             }
             lv.Opt("+Redraw")
 
@@ -3565,6 +3577,8 @@ class SettingsController {
                 scope_label, res.dll_count, res.read_errors, res.export_total, last_candidates.Length, sec_str)
             if (res.keyword_source == "rot_gettypeinfo")
                 summary .= " · 已自动识别类型: " . res.keyword_used
+            if (has_partial)
+                summary .= " · 全实例常驻模块已置顶"
             status_txt.Value := summary
             sync_source_state()
         }
@@ -3677,9 +3691,9 @@ class SettingsController {
                 bridge := BifrostBridge(dll_path, module_name, factory_symbol, BifrostBridge.FLAG_BORROWED_PTR, 1500, 0)
             }
             for inst in instances {
-                app := use_temp_bridge ? bridge.get_by_hwnd(inst.hwnd, 1500) : CATIAConnector.get_app_by_hwnd(inst.hwnd, 0, "com_bifrost")
+                app := use_temp_bridge ? bridge.get_by_pid(inst.pid, 1500) : CATIAConnector.get_app_by_hwnd(inst.hwnd, 0, "com_bifrost")
                 if (!app) {
-                    err_txt := use_temp_bridge ? bridge.get_last_error() : CATIAConnector.get_last_error("com_bifrost")
+                    err_txt := use_temp_bridge ? CATIAConnector.format_bifrost_error(bridge.get_last_error(inst.pid), bridge.get_last_hr(inst.pid)) : CATIAConnector.get_last_error("com_bifrost")
                     lines .= Format("`n• PID {}：连接失败（{}）", inst.pid, err_txt)
                     continue
                 }

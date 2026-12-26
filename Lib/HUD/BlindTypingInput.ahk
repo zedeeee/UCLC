@@ -52,12 +52,34 @@ class HudFocusGuard {
         fg_class := ""
         ctrl_class := ""
         if (!fg_hwnd)
+            try fg_hwnd := DllCall("GetForegroundWindow", "Ptr")
+        if (!fg_hwnd)
             fg_hwnd := WinExist("A")
-        in_catia_group := false
-        try {
-            in_catia_group := WinActive("ahk_group GroupCATIA") ? true : false
+
+        ; 确定性判断目标窗口是否属 CATIA：直接检查 fg_hwnd 自身进程名，
+        ; 只有进程名查询失败时才回退 GroupCATIA，避免漏认第 2/3 个实例。
+        in_catia := false
+        proc_ok := false
+        if (fg_hwnd) {
+            try {
+                pname := StrLower(WinGetProcessName("ahk_id " . fg_hwnd))
+                if (pname != "") {
+                    proc_ok := true
+                    if (pname == "cnext.exe")
+                        in_catia := true
+                }
+            } catch {
+                proc_ok := false
+            }
         }
-        if (!fg_hwnd || !in_catia_group) {
+        if (!proc_ok) {
+            try {
+                if WinActive("ahk_group GroupCATIA")
+                    in_catia := true
+            } catch {
+            }
+        }
+        if (!fg_hwnd || !in_catia) {
             try {
                 if (fg_hwnd)
                     fg_class := StrLower(WinGetClass("ahk_id " fg_hwnd))
@@ -71,12 +93,19 @@ class HudFocusGuard {
             return { allow: false, reason: "DIALOG", fg_hwnd: fg_hwnd, fg_class: fg_class, ctrl_class: ctrl_class }
 
         ctrl_hwnd := 0
+        focus_arg := fg_hwnd ? ("ahk_id " . fg_hwnd) : "A"
+        focus_val := ""
+        try focus_val := ControlGetFocus(focus_arg)
+        if (focus_val == "" && focus_arg != "A") {
+            try focus_val := ControlGetFocus("A")
+        }
         try {
-            focus_val := ControlGetFocus("A")
             if (focus_val is Integer) {
                 ctrl_hwnd := focus_val
             } else if (focus_val != "") {
-                try ctrl_hwnd := ControlGetHwnd(String(focus_val), "A")
+                try ctrl_hwnd := ControlGetHwnd(String(focus_val), focus_arg)
+                if (!ctrl_hwnd)
+                    try ctrl_hwnd := ControlGetHwnd(String(focus_val), "A")
                 if (!ctrl_hwnd)
                     ctrl_class := StrLower(String(focus_val))
             }

@@ -180,18 +180,22 @@ class CATIAConnector {
             this._invalidate_standard_cache("原 ROT 注册实例已退出")
     }
 
+    static invalidate_pid(pid, clear_cooldown := true) {
+        if (this._bridge && pid > 0)
+            return this._bridge.invalidate_pid(pid, clear_cooldown)
+        return false
+    }
+
     ; =========================================================================
     ; 常规 COM（系统 ROT 单实例）实现：自动降级标记 + 原实例关闭后自动接管
     ; =========================================================================
 
+    static get_process_creation_time(pid) {
+        return BifrostBridge.get_process_creation_time(pid)
+    }
+
     static _get_process_creation_time(pid) {
-        hProc := DllCall("OpenProcess", "UInt", 0x1000, "Int", 0, "UInt", pid, "Ptr") ; PROCESS_QUERY_LIMITED_INFORMATION
-        if !hProc
-            return 0
-        ftCreate := Buffer(8, 0), ftExit := Buffer(8, 0), ftKernel := Buffer(8, 0), ftUser := Buffer(8, 0)
-        ok := DllCall("GetProcessTimes", "Ptr", hProc, "Ptr", ftCreate.Ptr, "Ptr", ftExit.Ptr, "Ptr", ftKernel.Ptr, "Ptr", ftUser.Ptr, "Int")
-        DllCall("CloseHandle", "Ptr", hProc)
-        return ok ? NumGet(ftCreate, 0, "UInt64") : 0
+        return BifrostBridge.get_process_creation_time(pid)
     }
 
     static enumerate_catia_instances() {
@@ -381,19 +385,55 @@ class CATIAConnector {
     ; 统一对外接口（按 mode 自动路由 com_standard / com_bifrost）
     ; =========================================================================
 
+    static _get_pid_by_hwnd(hwnd) {
+        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd, "Int"))
+            return 0
+        pid := 0
+        tid := DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "UInt*", &pid, "UInt")
+        return (tid && pid) ? pid : 0
+    }
+
+    static format_bifrost_error(err_text, hr := 0) {
+        err := Trim(String(err_text))
+        hr_u := 0
+        if (hr) {
+            try hr_u := Integer(hr) & 0xFFFFFFFF
+            catch
+                hr_u := 0
+        }
+        if (hr_u != 0) {
+            hex := Format("0x{1:08X}", hr_u)
+            if !InStr(err, hex, false)
+                err := (err != "" ? err . " " : "") . Format("(hr=0x{1:08X})", hr_u)
+        }
+        is_mod_not_found := (hr_u == 0x8007007E) || (InStr(err, "0x8007007E", false) != 0)
+        hint := " — 目标模块未在该实例中加载（可能为延迟加载 DLL，建议改选进程启动即常驻的核心模块）"
+        if (is_mod_not_found && !InStr(err, "目标模块未在该实例中加载", false))
+            err .= hint
+        return err
+    }
+
     static get_app_by_hwnd(hwnd, timeout_ms := 0, mode := "") {
         m := this._active_mode(mode)
         if (m == "com_standard") {
-            pid := (hwnd && DllCall("IsWindow", "Ptr", hwnd)) ? WinGetPID("ahk_id " . hwnd) : 0
+            pid := this._get_pid_by_hwnd(hwnd)
             return this.get_standard_app(pid)
         }
         if (m != "com_bifrost")
             return ""
         if (!this._ensure_loaded())
             return ""
-        app := this._bridge.get_by_hwnd(hwnd, timeout_ms)
+        pid := this._get_pid_by_hwnd(hwnd)
+        if (!pid) {
+            this._last_error := "无法从窗口句柄解析目标进程 PID"
+            return ""
+        }
+        ; CATIA 单进程单 STA：按 PID 路由到 OleMainThreadWndClass STA 查找器，
+        ; 避免 hwnd 指向浮动/附属非 STA 窗口时握手超时。
+        app := this._bridge.get_by_pid(pid, timeout_ms)
         if (!app) {
-            err := this._bridge.get_last_error()
+            err := this.format_bifrost_error(this._bridge.get_last_error(pid), this._bridge.get_last_hr(pid))
+            this._last_error := err
             if (err != "")
                 this._log("HWND 握手失败: " . err)
         }
@@ -410,7 +450,8 @@ class CATIAConnector {
             return ""
         app := this._bridge.get_by_pid(pid, timeout_ms)
         if (!app) {
-            err := this._bridge.get_last_error()
+            err := this.format_bifrost_error(this._bridge.get_last_error(pid), this._bridge.get_last_hr(pid))
+            this._last_error := err
             if (err != "")
                 this._log(Format("PID {1} 握手失败: {2}", pid, err))
         }
@@ -421,6 +462,21 @@ class CATIAConnector {
         if (cmd_id == "")
             return false
         return RegExMatch(cmd_id, "^[\x21-\x7E]+$") != 0
+    }
+
+    static _is_disconnect_error(err) {
+        msg := ""
+        try msg := String(err.Message)
+        if (msg != "") {
+            if (InStr(msg, "0x80010108", false)
+                || InStr(msg, "0x800706BA", false)
+                || InStr(msg, "RPC_E_DISCONNECTED", false)
+                || InStr(msg, "RPC_S_SERVER_UNAVAILABLE", false))
+                return true
+        }
+        if err.HasProp("Number")
+            return ((err.Number & 0xFFFFFFFF) == 0x80010108) || ((err.Number & 0xFFFFFFFF) == 0x800706BA)
+        return false
     }
 
     /**
@@ -438,7 +494,7 @@ class CATIAConnector {
         if (m != "com_standard" && m != "com_bifrost")
             return 0
 
-        pid := is_hwnd ? (target && DllCall("IsWindow", "Ptr", target) ? WinGetPID("ahk_id " . target) : 0) : target
+        pid := is_hwnd ? this._get_pid_by_hwnd(target) : target
         app := is_hwnd ? this.get_app_by_hwnd(target, timeout_ms, m) : this.get_app_by_pid(target, timeout_ms, m)
         if (!app)
             return 0
@@ -455,8 +511,15 @@ class CATIAConnector {
                     this._invalidate_standard_cache("StartCommand 捕获连接断开")
                     return 0
                 }
-            } else if (pid && !ProcessExist(pid)) {
-                this.clear_dead()
+            } else {
+                if (!pid || !ProcessExist(pid)) {
+                    if (pid)
+                        this.invalidate_pid(pid, true)
+                    this.clear_dead()
+                } else if (this._is_disconnect_error(e)) {
+                    this.invalidate_pid(pid, true)
+                    this._log(Format("[com_bifrost] PID {1} 检测到 COM 断连，已驱逐缓存（不自动重发）", pid))
+                }
             }
             return -1
         }

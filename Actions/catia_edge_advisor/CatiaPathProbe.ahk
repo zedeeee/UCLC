@@ -4,6 +4,7 @@
 class CatiaPathProbe {
     static _cached_dir := ""
     static _cached_done := false
+    static _exe_dir_cache := Map()
 
     static IsValidGraphicDir(dir) {
         d := this._CleanDir(dir)
@@ -16,7 +17,48 @@ class CatiaPathProbe {
         return false
     }
 
-    static ResolveGraphicDir(configured_dir := "", force_refresh := false) {
+    static ClearCaches() {
+        this._exe_dir_cache := Map()
+        this._cached_dir := ""
+        this._cached_done := false
+    }
+
+    static _GraphicDirFromExePath(exe_path) {
+        p := String(exe_path)
+        if (p == "")
+            return ""
+        if !RegExMatch(p, "(?i)^(.*)\\code\\bin\\CNEXT\.exe$", &mExe)
+            return ""
+        base := this._CleanDir(mExe[1])
+        if (base == "")
+            return ""
+        cand := base . "\resources\graphic"
+        if this.IsValidGraphicDir(cand)
+            return this._CleanDir(cand)
+        return ""
+    }
+
+    static _DetectByHwnd(target_hwnd, force_refresh := false) {
+        if (!target_hwnd || !DllCall("IsWindow", "Ptr", target_hwnd, "Int"))
+            return ""
+        p_exe := ""
+        try p_exe := WinGetProcessPath("ahk_id " . target_hwnd)
+        if (p_exe == "")
+            return ""
+        k := StrLower(String(p_exe))
+        if (!force_refresh && this._exe_dir_cache.Has(k))
+            return this._exe_dir_cache[k]
+        found := this._GraphicDirFromExePath(p_exe)
+        this._exe_dir_cache[k] := found
+        return found
+    }
+
+    static ResolveGraphicDir(configured_dir := "", force_refresh := false, target_hwnd := 0) {
+        if (target_hwnd) {
+            hit := this._DetectByHwnd(target_hwnd, force_refresh)
+            if (hit != "")
+                return hit
+        }
         cfg := this._CleanDir(configured_dir)
         if (cfg != "" && this.IsValidGraphicDir(cfg))
             return cfg

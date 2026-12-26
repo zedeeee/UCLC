@@ -294,6 +294,13 @@ class EdgeAdvisorHud {
             this._RedrawSubOnly()
     }
 
+    ClearSessionVisualState() {
+        this._status_text := ""
+        this._loop_state := this._NormLoopState("")
+        if (this._visible && this._submenu_shown)
+            this._RedrawSubOnly()
+    }
+
     SetScope(_) {
         ; 兼容旧调用：范围切换 UI 已移除
         return

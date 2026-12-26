@@ -5,20 +5,20 @@
       "name": "bifrost",
       "repo": "zedeeee/Bifrost",
       "license": "Apache-2.0",
-      "version": "v0.2.1",
+      "version": "v0.2.2",
       "attestation": {
         "enabled": true,
         "target": "both"
       },
       "artifacts": {
         "win-x64": {
-          "zip_url": "https://github.com/zedeeee/Bifrost/releases/download/v0.2.1/Bifrost-0.2.1-win64.zip",
-          "zip_sha256": "67419386ac3acdf168ca3c61d0539cb3b88da1b4eda8780a61b15d893daab3d9",
+          "zip_url": "https://github.com/zedeeee/Bifrost/releases/download/v0.2.2/Bifrost-0.2.2-win64.zip",
+          "zip_sha256": "b5e81c2fbfc853fd1f6f9d3328e96de362d261b50bad6b904350a47fb1bbd0d1",
           "extract": [
             {
-              "archive_path": "Bifrost-0.2.1-win64/Bifrost64.dll",
+              "archive_path": "Bifrost-0.2.2-win64/Bifrost64.dll",
               "target_path": "Lib/Bifrost/Bifrost64.dll",
-              "sha256": "de42faa044bb4e7be6cc173af5a6e61e02c38ecb0e0c827edb49feca7d0b1464"
+              "sha256": "f4bad55e2befac16864316bba3c96b7bc7b747f8c2a205bec999cb93e843b30e"
             }
           ]
         }
@@ -27,16 +27,16 @@
         {
           "name": "LICENSE",
           "source_type": "archive",
-          "archive_path": "Bifrost-0.2.1-win64/LICENSE",
-          "raw_url": "https://raw.githubusercontent.com/zedeeee/Bifrost/v0.2.1/LICENSE",
+          "archive_path": "Bifrost-0.2.2-win64/LICENSE",
+          "raw_url": "https://raw.githubusercontent.com/zedeeee/Bifrost/v0.2.2/LICENSE",
           "sha256": "c522300e28e83d7bfe7dbc9ea2a03318cc66af6c22f84a5685d7106fc15cb48a",
           "target_path": "licenses/bifrost/LICENSE.txt"
         },
         {
           "name": "NOTICE",
           "source_type": "archive",
-          "archive_path": "Bifrost-0.2.1-win64/NOTICE",
-          "raw_url": "https://raw.githubusercontent.com/zedeeee/Bifrost/v0.2.1/NOTICE",
+          "archive_path": "Bifrost-0.2.2-win64/NOTICE",
+          "raw_url": "https://raw.githubusercontent.com/zedeeee/Bifrost/v0.2.2/NOTICE",
           "sha256": "3be25a4b863aa521ff68bd444459e00cb01e9ca224be45f28952ee9e37902cf9",
           "target_path": "licenses/bifrost/NOTICE.txt"
         }

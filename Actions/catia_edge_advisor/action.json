@@ -31,8 +31,8 @@
     "allow_dialog_mode": false,
     "debounce_ms": 200,
     "poll_ms": 200,
-    "max_edges": 800,
-    "max_ms": 2000,
+    "max_edges": 2500,
+    "max_ms": 3500,
     "b27_graphic_dir": ""
   }
 }

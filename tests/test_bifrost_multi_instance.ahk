@@ -16,7 +16,15 @@ class MockBridge {
     start_command_calls := 0
     invalidate_pid_calls := 0
     get_by_pid_calls := 0
+    get_by_hwnd_calls := 0
     clear_dead_calls := 0
+    last_get_by_pid_pid := 0
+    last_get_by_pid_timeout := 0
+    last_error_pid := 0
+    last_hr_pid := 0
+    fail_get_by_pid := false
+    error_text := ""
+    error_hr := 0
     proxy := ""
 
     __New() {
@@ -25,10 +33,15 @@ class MockBridge {
 
     get_by_pid(pid, timeout_ms := 0) {
         this.get_by_pid_calls += 1
+        this.last_get_by_pid_pid := pid
+        this.last_get_by_pid_timeout := timeout_ms
+        if (this.fail_get_by_pid)
+            return ""
         return this.proxy
     }
 
     get_by_hwnd(hwnd, timeout_ms := 0) {
+        this.get_by_hwnd_calls += 1
         return this.proxy
     }
 
@@ -43,11 +56,13 @@ class MockBridge {
     }
 
     get_last_error(pid := 0) {
-        return ""
+        this.last_error_pid := pid
+        return this.error_text
     }
 
     get_last_hr(pid := 0) {
-        return 0
+        this.last_hr_pid := pid
+        return this.error_hr
     }
 }
 
@@ -221,6 +236,43 @@ try {
     CATIAConnector._bridge := orig_bridge
     CATIAConnector._init_attempted := orig_init
     CATIAConnector._last_error := orig_last_error
+}
+
+; get_app_by_hwnd routes through _bridge.get_by_pid(pid) in com_bifrost mode
+mock_hwnd_bridge := MockBridge()
+orig_bridge2 := CATIAConnector._bridge
+orig_init2 := CATIAConnector._init_attempted
+orig_last_error2 := CATIAConnector._last_error
+try {
+    CATIAConnector._bridge := mock_hwnd_bridge
+    CATIAConnector._init_attempted := true
+    CATIAConnector._last_error := ""
+
+    app_by_hwnd := CATIAConnector.get_app_by_hwnd(A_ScriptHwnd, 1234, "com_bifrost")
+    AssertTrue(IsObject(app_by_hwnd), "get_app_by_hwnd returns bridge proxy for valid window hwnd")
+    AssertEq(mock_hwnd_bridge.get_by_pid_calls, 1, "get_app_by_hwnd calls _bridge.get_by_pid once")
+    AssertEq(mock_hwnd_bridge.get_by_hwnd_calls, 0, "get_app_by_hwnd never calls _bridge.get_by_hwnd")
+    AssertEq(mock_hwnd_bridge.last_get_by_pid_pid, cur_pid, "get_app_by_hwnd passes PID resolved from hwnd")
+    AssertEq(mock_hwnd_bridge.last_get_by_pid_timeout, 1234, "get_app_by_hwnd forwards timeout_ms to get_by_pid")
+
+    zero_app := CATIAConnector.get_app_by_hwnd(0, 0, "com_bifrost")
+    AssertEq(zero_app, "", "get_app_by_hwnd returns empty for zero hwnd")
+    AssertEq(CATIAConnector._last_error, "无法从窗口句柄解析目标进程 PID", "get_app_by_hwnd sets error when PID cannot be resolved")
+    AssertEq(mock_hwnd_bridge.get_by_pid_calls, 1, "get_app_by_hwnd skips bridge when hwnd invalid")
+
+    mock_hwnd_bridge.fail_get_by_pid := true
+    mock_hwnd_bridge.error_text := "handshake boom"
+    mock_hwnd_bridge.error_hr := 0x80070005
+    CATIAConnector._last_error := ""
+    failed_app := CATIAConnector.get_app_by_hwnd(A_ScriptHwnd, 0, "com_bifrost")
+    AssertEq(failed_app, "", "get_app_by_hwnd returns empty when bridge get_by_pid fails")
+    AssertTrue(InStr(CATIAConnector._last_error, "handshake boom") != 0 && InStr(CATIAConnector._last_error, "0x80070005") != 0, "get_app_by_hwnd logs per-PID error and hr")
+    AssertEq(mock_hwnd_bridge.last_error_pid, cur_pid, "get_app_by_hwnd reads per-PID get_last_error")
+    AssertEq(mock_hwnd_bridge.last_hr_pid, cur_pid, "get_app_by_hwnd reads per-PID get_last_hr")
+} finally {
+    CATIAConnector._bridge := orig_bridge2
+    CATIAConnector._init_attempted := orig_init2
+    CATIAConnector._last_error := orig_last_error2
 }
 
 ; --- 3. CatiaPathProbe ---

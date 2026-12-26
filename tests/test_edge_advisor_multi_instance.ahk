@@ -21,6 +21,7 @@ failures := []
 total := 0
 _getapp_calls := 0
 _start_cmd_calls := 0
+_mock_window_pids := Map()
 
 AssertTrue(cond, msg) {
     global failures, total
@@ -133,6 +134,7 @@ try {
     AssertTrue(sw_ab, "_SwitchSession A->B returns true")
     AssertEq(hud.visible, false, "A->B hides HUD")
     AssertTrue(hud.hide_calls >= 1, "A->B calls HUD.Hide")
+    AssertTrue(hud.clear_visual_calls >= 1, "A->B calls HUD.ClearSessionVisualState")
     sess_a_saved := CatiaEdgeAdvisor._sessions["1001|10001"]
     AssertEq(sess_a_saved.hud_was_visible, true, "A session records HUD was visible")
     AssertEq(CatiaEdgeAdvisor._last_sel_sig, "", "A->B clears active selection signature")
@@ -148,7 +150,7 @@ try {
     AssertEq(CatiaEdgeAdvisor._last_sel_sig, "sigA", "B->A restores A selection signature")
     AssertEq(CatiaEdgeAdvisor._dismissed_sig, "", "B->A restores A dismissed signature")
     AssertEq(CatiaEdgeAdvisor._loop_inst_key, "1001|10001", "B->A restores A loop instance key")
-    AssertEq(CatiaEdgeAdvisor._restore_hud_pending, true, "B->A sets silent HUD restore pending")
+    AssertEq(CatiaEdgeAdvisor._restore_hud_pending, false, "B->A stays silent: no HUD restore pending")
     AssertEq(hud.visible, false, "B->A does not force-show HUD immediately")
 
     ; --- _OnDebounceTimer cross-instance guard ---
@@ -196,6 +198,107 @@ try {
     AssertTrue(!loop_threw, "_OnLoopStep does not throw")
     AssertEq(CatiaEdgeAdvisor._loop_count_a, 7, "_OnLoopStep does not change _loop_count_a across instances")
     AssertEq(CatiaEdgeAdvisor._loop_count_b, 3, "_OnLoopStep does not change _loop_count_b across instances")
+
+    ; --- _ConsumeValidClick same-PID window match / cross-PID rejection ---
+    orig_get_pid_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_GetWindowPid")
+    try {
+        CatiaEdgeAdvisor.DefineProp("_GetWindowPid", { Call: _MockGetWindowPid })
+        _mock_window_pids := Map(111, 1001, 222, 1001, 333, 2002)
+
+        CatiaEdgeAdvisor._last_click := { x: 15, y: 25, tick: A_TickCount, hwnd: 111 }
+        same_pid_click := CatiaEdgeAdvisor._ConsumeValidClick(222)
+        AssertTrue(IsObject(same_pid_click), "_ConsumeValidClick accepts same-PID different window")
+        AssertEq(IsObject(same_pid_click) ? same_pid_click.x : -1, 15, "_ConsumeValidClick keeps click x")
+        AssertEq(CatiaEdgeAdvisor._last_click, "", "_ConsumeValidClick clears click after same-PID accept")
+
+        CatiaEdgeAdvisor._last_click := { x: 15, y: 25, tick: A_TickCount, hwnd: 111 }
+        cross_pid_click := CatiaEdgeAdvisor._ConsumeValidClick(333)
+        AssertEq(cross_pid_click, "", "_ConsumeValidClick rejects cross-PID window mismatch")
+        AssertEq(CatiaEdgeAdvisor._last_click, "", "_ConsumeValidClick clears click after cross-PID reject")
+    } finally {
+        CatiaEdgeAdvisor.DefineProp("_GetWindowPid", orig_get_pid_desc)
+        _mock_window_pids := Map()
+    }
+
+    ; --- OnForegroundChanged skips session switch while _in_flight ---
+    orig_eval_fg_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_EvaluateForeground")
+    orig_get_inst_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_GetInstanceKey")
+    prev_fg_running := CatiaEdgeAdvisor._running
+    prev_fg_busy := CatiaEdgeAdvisor._busy_com
+    prev_fg_flight := CatiaEdgeAdvisor._in_flight
+    prev_fg_hud := CatiaEdgeAdvisor._hud
+    prev_inst_key := CatiaEdgeAdvisor._active_inst_key
+    prev_inst_pid := CatiaEdgeAdvisor._active_pid
+    prev_inst_hwnd := CatiaEdgeAdvisor._active_hwnd
+    try {
+        CatiaEdgeAdvisor._ResetAllSessions()
+        CatiaEdgeAdvisor._hud := hud
+        CatiaEdgeAdvisor._running := true
+        CatiaEdgeAdvisor._busy_com := false
+        CatiaEdgeAdvisor._in_flight := true
+        pg_pid := DllCall("GetCurrentProcessId", "UInt")
+        pg_ct := BifrostBridge.get_process_creation_time(pg_pid)
+        pg_key := String(pg_pid) . "|" . String(pg_ct)
+        CatiaEdgeAdvisor._active_inst_key := pg_key
+        CatiaEdgeAdvisor._active_pid := pg_pid
+        CatiaEdgeAdvisor._active_hwnd := A_ScriptHwnd
+        CatiaEdgeAdvisor._sessions[pg_key] := CatiaEdgeAdvisor._NewSession(pg_key, pg_pid, pg_ct)
+        CatiaEdgeAdvisor.DefineProp("_EvaluateForeground", { Call: _MockEvalAllowed })
+        CatiaEdgeAdvisor.DefineProp("_GetInstanceKey", { Call: _MockInstKeyOther })
+        CatiaEdgeAdvisor.OnForegroundChanged(222)
+        AssertEq(CatiaEdgeAdvisor._active_inst_key, pg_key, "OnForegroundChanged skips session switch while _in_flight")
+        AssertEq(CatiaEdgeAdvisor._GetSessionCount(), 1, "OnForegroundChanged creates no session while _in_flight")
+    } finally {
+        CatiaEdgeAdvisor.DefineProp("_EvaluateForeground", orig_eval_fg_desc)
+        CatiaEdgeAdvisor.DefineProp("_GetInstanceKey", orig_get_inst_desc)
+        CatiaEdgeAdvisor._ResetAllSessions()
+        CatiaEdgeAdvisor._running := prev_fg_running
+        CatiaEdgeAdvisor._busy_com := prev_fg_busy
+        CatiaEdgeAdvisor._in_flight := prev_fg_flight
+        CatiaEdgeAdvisor._hud := prev_fg_hud
+        CatiaEdgeAdvisor._active_inst_key := prev_inst_key
+        CatiaEdgeAdvisor._active_pid := prev_inst_pid
+        CatiaEdgeAdvisor._active_hwnd := prev_inst_hwnd
+    }
+
+    ; --- _IsClickWatchActive gated by com_bifrost mode ---
+    prev_engine_mode := AppSettings.CATIA_Engine_Mode
+    prev_watch_running := CatiaEdgeAdvisor._running
+    try {
+        CatiaEdgeAdvisor._running := true
+        AppSettings.CATIA_Engine_Mode := "legacy"
+        AssertEq(CatiaEdgeAdvisor._IsClickWatchActive(), false, "_IsClickWatchActive returns false when mode != com_bifrost")
+        AppSettings.CATIA_Engine_Mode := "com_standard"
+        AssertEq(CatiaEdgeAdvisor._IsClickWatchActive(), false, "_IsClickWatchActive returns false under com_standard")
+    } finally {
+        AppSettings.CATIA_Engine_Mode := prev_engine_mode
+        CatiaEdgeAdvisor._running := prev_watch_running
+    }
+
+    ; --- Bug 2 defaults ---
+    def_cfg := CatiaEdgeAdvisor._DefaultCfg()
+    AssertEq(def_cfg["max_edges"], 2500, "_DefaultCfg max_edges == 2500")
+    AssertEq(def_cfg["max_ms"], 3500, "_DefaultCfg max_ms == 3500")
+    norm_cfg := CatiaEdgeAdvisor._NormalizeCfg(def_cfg)
+    AssertEq(norm_cfg["max_edges"], 2500, "_NormalizeCfg keeps default max_edges 2500")
+    AssertEq(norm_cfg["max_ms"], 3500, "_NormalizeCfg keeps default max_ms 3500")
+
+    ; --- HudFocusGuard mock ctx + deterministic process check ---
+    hfg_ok := HudFocusGuard.Evaluate(0, Map("in_catia_group", true, "is_dialog", false, "fg_class", "AfxFrameOrView140", "ctrl_class", ""))
+    AssertEq(hfg_ok.allow, true, "HudFocusGuard mock ctx allows CATIA viewport")
+    hfg_no := HudFocusGuard.Evaluate(0, Map("in_catia_group", false))
+    AssertEq(hfg_no.allow, false, "HudFocusGuard mock ctx rejects non-CATIA")
+    hfg_live := ""
+    try {
+        hfg_live := HudFocusGuard.Evaluate(A_ScriptHwnd)
+    } catch {
+        hfg_live := { allow: true, reason: "THREW" }
+    }
+    AssertTrue(IsObject(hfg_live), "HudFocusGuard.Evaluate live path returns object without GroupCATIA")
+    if IsObject(hfg_live) {
+        AssertEq(hfg_live.allow, false, "HudFocusGuard.Evaluate rejects non-CNEXT script window")
+        AssertEq(hfg_live.reason, "NOT_CATIA", "HudFocusGuard.Evaluate reports NOT_CATIA for non-CNEXT window")
+    }
 
     ; --- _EvictDeadInstances and _ResetAllSessions ---
     cur_pid := DllCall("GetCurrentProcessId", "UInt")
@@ -256,12 +359,38 @@ _MockGetApp(p*) {
     return ""
 }
 
+_MockGetWindowPid(args*) {
+    global _mock_window_pids
+    hwnd := 0
+    if (args.Length > 0) {
+        last := args[args.Length]
+        if IsNumber(last)
+            hwnd := Integer(last)
+    }
+    if IsObject(_mock_window_pids) && _mock_window_pids.Has(hwnd)
+        return _mock_window_pids[hwnd]
+    return 0
+}
+
+_MockEvalAllowed(p*) {
+    return { allowed: true, dialog: false, label: "Main_Interface" }
+}
+
+_MockInstKeyOther(p*) {
+    return "2002|20002"
+}
+
 class MockHud {
     __New() {
         this.visible := false
         this.hide_calls := 0
         this.last_dir := ""
         this.params_calls := 0
+        this.clear_visual_calls := 0
+    }
+
+    ClearSessionVisualState() {
+        this.clear_visual_calls += 1
     }
 
     IsVisible() {

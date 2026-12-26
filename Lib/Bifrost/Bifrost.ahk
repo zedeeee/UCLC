@@ -235,6 +235,11 @@ class BifrostBridge {
     }
 
     probe_refcount(pid, timeout_ms := 0) {
+        if (pid <= 0) {
+            this.last_hr := 0x80070057
+            this._last_err_text := "Invalid PID"
+            return { hr: 0x80070057, r1: 0, r2: 0, r3: 0, r4: 0, err: this._last_err_text }
+        }
         t_ms := timeout_ms > 0 ? timeout_ms : this.default_timeout_ms
         r1 := 0, r2 := 0, r3 := 0, r4 := 0
         hr := DllCall(this._fn_probe_refcnt,
@@ -255,6 +260,10 @@ class BifrostBridge {
                 this._last_err_by_pid[pid] := { hr: hr_u, err: err, ctime: BifrostBridge.get_process_creation_time(pid) }
             return { hr: hr_u, r1: r1, r2: r2, r3: r3, r4: r4, err: err }
         }
+        this.last_hr := 0
+        this._last_err_text := ""
+        if this._last_err_by_pid.Has(pid)
+            this._last_err_by_pid.Delete(pid)
         return { hr: hr & 0xFFFFFFFF, r1: r1, r2: r2, r3: r3, r4: r4, err: "" }
     }
 
@@ -339,18 +348,27 @@ class BifrostBridge {
     }
 
     get_by_hwnd(hwnd, timeout_ms := 0) {
-        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd, "Int"))
+        if (!hwnd || !DllCall("IsWindow", "Ptr", hwnd, "Int")) {
+            this.last_hr := 0x80070057
+            this._last_err_text := "Invalid HWND"
             return ""
+        }
         pid := 0
         tid := DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "UInt*", &pid, "UInt")
-        if (!tid || !pid)
+        if (!tid || !pid) {
+            this.last_hr := 0x80070057
+            this._last_err_text := "Failed to resolve PID from HWND"
             return ""
+        }
         return this._connect_and_cache(pid, this._fn_connect_hwnd, "Ptr", hwnd, timeout_ms, hwnd)
     }
 
     get_by_pid(pid, timeout_ms := 0) {
-        if (pid <= 0)
+        if (pid <= 0) {
+            this.last_hr := 0x80070057
+            this._last_err_text := "Invalid PID"
             return ""
+        }
         return this._connect_and_cache(pid, this._fn_connect_pid, "UInt", pid, timeout_ms, 0)
     }
 }

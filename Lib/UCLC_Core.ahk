@@ -284,7 +284,7 @@ class AppSettings {
     static EdgeAdvisor_PollMs := 200
     static EdgeAdvisor_MaxEdges := 800
     static EdgeAdvisor_MaxMs := 2000
-    static EdgeAdvisor_B27GraphicDir := "C:\Program Files\Dassault Systemes\B27\win_b64\resources\graphic"
+    static EdgeAdvisor_B27GraphicDir := ""
 
     static GetDefaultEdgeAdvisorConfig() {
         return {
@@ -300,7 +300,7 @@ class AppSettings {
             poll_ms: 200,
             max_edges: 800,
             max_ms: 2000,
-            b27_graphic_dir: "C:\Program Files\Dassault Systemes\B27\win_b64\resources\graphic"
+            b27_graphic_dir: ""
         }
     }
 
@@ -331,19 +331,27 @@ class AppSettings {
     static NormalizeEdgeAdvisorConfig(raw) {
         d := this.GetDefaultEdgeAdvisorConfig()
         getv := (k, fb) => (Type(raw) == "Map" ? (raw.Has(k) ? raw[k] : fb) : (IsObject(raw) && HasProp(raw, k) ? raw.%k% : fb))
-        scope_raw := StrLower(Trim(String(getv("scope", d.scope))))
-        scope := (scope_raw == "part_visible") ? "part_visible" : "body"
+        scope := "body"
         keep_raw := getv("keep_unknown_sharp", d.keep_unknown_sharp)
         keep_unknown := IsNumber(keep_raw) ? (Number(keep_raw) != 0) : (StrLower(Trim(String(keep_raw))) != "false" && StrLower(Trim(String(keep_raw))) != "0")
         dlg_raw := getv("allow_dialog_mode", d.allow_dialog_mode)
         allow_dlg := IsNumber(dlg_raw) ? (Number(dlg_raw) != 0) : (StrLower(Trim(String(dlg_raw))) == "true" || StrLower(Trim(String(dlg_raw))) == "1")
+        len_raw := Trim(String(getv("len_tol_mm", d.len_tol_mm)))
+        len_tol := d.len_tol_mm
+        if (len_raw != "" && IsNumber(len_raw)) {
+            len_n := Number(len_raw)
+            if (len_n < 0)
+                len_tol := -1.0
+            else if (len_n > 1000.0)
+                len_tol := 1000.0
+            else
+                len_tol := len_n
+        }
         b27_dir := Trim(String(getv("b27_graphic_dir", d.b27_graphic_dir)))
-        if (b27_dir == "")
-            b27_dir := d.b27_graphic_dir
         return {
             scope: scope,
-            angle_tol_deg: this._ClampFloat(getv("angle_tol_deg", d.angle_tol_deg), 0.0, 45.0, d.angle_tol_deg),
-            len_tol_mm: this._ClampFloat(getv("len_tol_mm", d.len_tol_mm), 0.0, 100.0, d.len_tol_mm),
+            angle_tol_deg: this._ClampFloat(getv("angle_tol_deg", d.angle_tol_deg), 0.0, 89.0, d.angle_tol_deg),
+            len_tol_mm: len_tol,
             sharp_angle_tol_deg: this._ClampFloat(getv("sharp_angle_tol_deg", d.sharp_angle_tol_deg), 0.5, 89.0, d.sharp_angle_tol_deg),
             strict_dir_tol_deg: this._ClampFloat(getv("strict_dir_tol_deg", d.strict_dir_tol_deg), 0.01, 10.0, d.strict_dir_tol_deg),
             strict_len_tol_mm: this._ClampFloat(getv("strict_len_tol_mm", d.strict_len_tol_mm), 0.001, 10.0, d.strict_len_tol_mm),

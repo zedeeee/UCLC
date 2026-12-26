@@ -33,6 +33,6 @@
     "poll_ms": 200,
     "max_edges": 800,
     "max_ms": 2000,
-    "b27_graphic_dir": "C:\\Program Files\\Dassault Systemes\\B27\\win_b64\\resources\\graphic"
+    "b27_graphic_dir": ""
   }
 }

@@ -1635,8 +1635,7 @@ class CatiaEdgeAdvisor {
             }
             match_mode := mode
             match_cfg := this._cfg
-            if (mode == "similar" || mode == "dir_and_len") {
-                match_mode := "dir_and_len"
+            if (mode == "dir_and_len") {
                 try {
                     mc := Map()
                     for mk, mv in this._cfg

@@ -12,13 +12,15 @@ class CatiaEdgeComScanner {
             try {
                 sel.Clear()
                 sel.Search(q)
-            } catch {
+            } catch Error as err {
+                ; expected: query not supported by current selection
                 continue
             }
             cnt := 0
             try {
                 cnt := Floor(sel.Count + 0.0)
-            } catch {
+            } catch Error as err {
+                ; expected: selection Count unavailable
                 cnt := 0
             }
             if (cnt > 0)
@@ -56,7 +58,8 @@ class CatiaEdgeComScanner {
         app := ""
         try {
             app := CATIAConnector.get_app_by_hwnd(hwnd, 0, "com_bifrost")
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeComScanner] _GetApp: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             app := ""
         }
         return app
@@ -68,7 +71,8 @@ class CatiaEdgeComScanner {
         doc := ""
         try {
             doc := app.ActiveDocument
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeComScanner] _GetActiveDoc: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             doc := ""
         }
         return doc
@@ -80,7 +84,8 @@ class CatiaEdgeComScanner {
         part := ""
         try {
             part := doc.Part
-        } catch {
+        } catch Error as err {
+            ; expected: document has no Part (non-part document)
             part := ""
         }
         return part
@@ -92,7 +97,8 @@ class CatiaEdgeComScanner {
         spa := ""
         try {
             spa := doc.GetWorkbench("SPAWorkbench")
-        } catch {
+        } catch Error as err {
+            ; expected: SPAWorkbench unavailable in current workbench context
             spa := ""
         }
         return spa
@@ -104,7 +110,8 @@ class CatiaEdgeComScanner {
         sel := ""
         try {
             sel := doc.Selection
-        } catch {
+        } catch Error as err {
+            ; expected: document exposes no Selection
             sel := ""
         }
         return sel
@@ -117,14 +124,16 @@ class CatiaEdgeComScanner {
         if IsObject(ref) {
             try {
                 meas := spa.GetMeasurable(ref)
-            } catch {
+            } catch Error as err {
+                ; expected: reference is not measurable (unsupported interface)
                 meas := ""
             }
         }
         if (!IsObject(meas) && IsObject(val)) {
             try {
                 meas := spa.GetMeasurable(val)
-            } catch {
+            } catch Error as err {
+                ; expected: value is not measurable (unsupported interface)
                 meas := ""
             }
         }
@@ -138,14 +147,16 @@ class CatiaEdgeComScanner {
         cnt := 0
         try {
             cnt := Floor(sel.Count + 0.0)
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeComScanner] _CaptureSelectionRefs: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             cnt := 0
         }
         Loop cnt {
             item := ""
             try {
                 item := sel.Item(A_Index)
-            } catch {
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeComScanner] _CaptureSelectionRefs: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 item := ""
             }
             if !IsObject(item)
@@ -153,14 +164,18 @@ class CatiaEdgeComScanner {
             ref := ""
             try {
                 ref := item.Reference
-            } catch {
+            } catch Error as err {
+                ; expected: selection item may expose Value instead of Reference
+                OutputDebug("[CatiaEdgeComScanner] _CaptureSelectionRefs: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 ref := ""
             }
             if (!IsObject(ref)) {
                 val := ""
                 try {
                     val := item.Value
-                } catch {
+                } catch Error as err {
+                    ; expected: selection item may expose Reference only
+                    OutputDebug("[CatiaEdgeComScanner] _CaptureSelectionRefs: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                     val := ""
                 }
                 if IsObject(val)
@@ -180,7 +195,8 @@ class CatiaEdgeComScanner {
             if (!append) {
                 try {
                     sel.Clear()
-                } catch {
+                } catch Error as err {
+                    OutputDebug("[CatiaEdgeComScanner] _ApplySelectionOnSel: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 }
             }
             return true
@@ -205,7 +221,8 @@ class CatiaEdgeComScanner {
             if (!append) {
                 try {
                     sel.Clear()
-                } catch {
+                } catch Error as err {
+                    OutputDebug("[CatiaEdgeComScanner] _ApplySelectionOnSel: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 }
             }
             for r in refs {
@@ -216,7 +233,8 @@ class CatiaEdgeComScanner {
                         if obj.HasOwnProp("ref") {
                             obj := obj.ref
                         }
-                    } catch {
+                    } catch Error as err {
+                        ; expected: COM reference has no HasOwnProp
                     }
                 }
                 if (!IsObject(obj)) {
@@ -226,7 +244,8 @@ class CatiaEdgeComScanner {
                 try {
                     sel.Add(obj)
                     add_ok += 1
-                } catch {
+                } catch Error as err {
+                    OutputDebug("[CatiaEdgeComScanner] _ApplySelectionOnSel: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                     add_fail += 1
                 }
             }
@@ -244,7 +263,8 @@ class CatiaEdgeComScanner {
             return
         try {
             sel.Clear()
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeComScanner] _RestoreSelection: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         CatiaEdgeComScanner._ApplySelectionOnSel(sel, backup_refs, true)
     }
@@ -286,7 +306,9 @@ class CatiaEdgeComScanner {
         rec.points_ok := false
         try {
             rec.type_name := String(Type(val))
-        } catch {
+        } catch Error as err {
+            ; expected: COM value may not expose a type name
+            OutputDebug("[CatiaEdgeComScanner] _MeasureEdgeRecord: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             rec.type_name := ""
         }
 
@@ -317,7 +339,9 @@ class CatiaEdgeComScanner {
                 if (rec.len <= 0.0) {
                     try {
                         rec.len := CatiaEdgeCache._Num(meas.Length)
-                    } catch {
+                    } catch Error as err {
+                        ; expected: Length unavailable on this measurable
+                        OutputDebug("[CatiaEdgeComScanner] _MeasureEdgeRecord: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                         rec.len := 0.0
                     }
                 }
@@ -335,7 +359,9 @@ class CatiaEdgeComScanner {
         gn := ""
         try {
             gn := meas.GeometryName
-        } catch {
+        } catch Error as err {
+            ; expected: GeometryName unavailable on this measurable
+            OutputDebug("[CatiaEdgeComScanner] _MeasureEdgeRecord: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             gn := ""
         }
         gn_int := -1
@@ -375,7 +401,9 @@ class CatiaEdgeComScanner {
                 if (rec.len <= 0.0) {
                     try {
                         rec.len := CatiaEdgeCache._Num(meas.Length)
-                    } catch {
+                    } catch Error as err {
+                        ; expected: Length unavailable on this measurable
+                        OutputDebug("[CatiaEdgeComScanner] _MeasureEdgeRecord: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                         rec.len := 0.0
                     }
                 }
@@ -394,12 +422,16 @@ class CatiaEdgeComScanner {
         } else if (rec.is_circle) {
             try {
                 rec.len := CatiaEdgeCache._Num(meas.Length)
-            } catch {
+            } catch Error as err {
+                ; expected: Length unavailable on circular measurable
+                OutputDebug("[CatiaEdgeComScanner] _MeasureEdgeRecord: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 rec.len := 0.0
             }
             try {
                 rec.r := CatiaEdgeCache._Num(meas.Radius)
-            } catch {
+            } catch Error as err {
+                ; expected: Radius only exposed by circular measurable
+                OutputDebug("[CatiaEdgeComScanner] _MeasureEdgeRecord: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 rec.r := 0.0
             }
             axis_arr := CatiaEdgeComScanner._MeasGetAxis(meas)
@@ -416,7 +448,9 @@ class CatiaEdgeComScanner {
         } else {
             try {
                 rec.len := CatiaEdgeCache._Num(meas.Length)
-            } catch {
+            } catch Error as err {
+                ; expected: Length unavailable on curve measurable
+                OutputDebug("[CatiaEdgeComScanner] _MeasureEdgeRecord: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 rec.len := 0.0
             }
         }
@@ -453,7 +487,9 @@ class CatiaEdgeComScanner {
             arr := CatiaEdgeCache._SafeArrayToArr(sa, 0)
             if (arr.Length >= need)
                 return arr
-        } catch {
+        } catch Error as err {
+            ; expected: VT_BYREF|VT_ARRAY|VT_VARIANT invoke unsupported
+            OutputDebug("[CatiaEdgeComScanner] _InvokeDoubleArray: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         ; B) Fallback: VT_BYREF | VT_ARRAY | VT_R8 (0x6005) -> SAFEARRAY**
         try {
@@ -468,7 +504,9 @@ class CatiaEdgeComScanner {
             arr := CatiaEdgeCache._SafeArrayToArr(sa, 0)
             if (arr.Length >= need)
                 return arr
-        } catch {
+        } catch Error as err {
+            ; expected: VT_BYREF|VT_ARRAY|VT_R8 invoke unsupported
+            OutputDebug("[CatiaEdgeComScanner] _InvokeDoubleArray: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         ; C) Fallback: no-arg SAFEARRAY return
         try {
@@ -478,7 +516,9 @@ class CatiaEdgeComScanner {
                 if (arr.Length >= need)
                     return arr
             }
-        } catch {
+        } catch Error as err {
+            ; expected: no-arg SAFEARRAY return unsupported
+            OutputDebug("[CatiaEdgeComScanner] _InvokeDoubleArray: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         ; D) Fallback: AHK Array out parameter
         try {
@@ -489,7 +529,9 @@ class CatiaEdgeComScanner {
             arr := CatiaEdgeCache._SafeArrayToArr(IsObject(res) ? res : buf, 0)
             if (arr.Length >= need)
                 return arr
-        } catch {
+        } catch Error as err {
+            ; expected: AHK Array out-parameter invoke unsupported
+            OutputDebug("[CatiaEdgeComScanner] _InvokeDoubleArray: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         return []
     }
@@ -694,7 +736,9 @@ class CatiaEdgeComScanner {
                             break
                         }
                     }
-                } catch {
+                } catch Error as err {
+                    ; expected: standard Measurable exposes no cone angle property
+                    OutputDebug("[CatiaEdgeComScanner] _MeasureFaceGeom: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 }
             }
         }

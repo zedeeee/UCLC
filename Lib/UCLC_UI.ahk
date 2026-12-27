@@ -1709,13 +1709,13 @@ class SettingsController {
         if (!AppSettings.commands_obj.Has(target_wb))
             AppSettings.commands_obj[target_wb] := []
         AppSettings.commands_obj[target_wb].Push(new_cmd)
-        this.CheckGlobalDirty()
 
         title := (new_cmd.Has("desc") && new_cmd["desc"] != "") ? new_cmd["desc"] : (new_cmd.Has("command") ? new_cmd["command"] : "该命令")
         wb_name := AppSettings.GetWbName(target_wb)
 
         scroll_state := this.GetTreeViewScrollState()
         this.load_command_tree(this.view.edit_search.Value, info.cmd, scroll_state.top_cmd, scroll_state.hpos)
+        this.CheckGlobalDirty()
         this.view.SB.SetText("已复制命令「" title "」到工作台「" wb_name "」（未保存，点击「保存全部命令修改」生效）")
     }
 
@@ -1748,13 +1748,12 @@ class SettingsController {
             }
         }
 
-        this.CheckGlobalDirty()
-
         title := (new_cmd.Has("desc") && new_cmd["desc"] != "") ? new_cmd["desc"] : (new_cmd.Has("command") ? new_cmd["command"] : "该命令")
         wb_name := AppSettings.GetWbName(target_wb)
 
         scroll_state := this.GetTreeViewScrollState()
         this.load_command_tree(this.view.edit_search.Value, new_cmd, scroll_state.top_cmd, scroll_state.hpos)
+        this.CheckGlobalDirty()
         this.view.SB.SetText("已移动命令「" title "」到工作台「" wb_name "」（未保存，点击「保存全部命令修改」生效）")
     }
 
@@ -1991,7 +1990,7 @@ class SettingsController {
                 if (item_dirty) {
                     this.view.tv_alias.Modify(id, "Bold")
                     if (id == this.view.tv_alias.GetSelection()) {
-                        this.view.Btn_Revert.Opt("-Disabled")
+                        this.view.Btn_Revert.Opt(orig_cmd != "" ? "-Disabled" : "+Disabled")
                         this.update_right_pane_styles(info, orig_cmd)
                     }
                 } else {
@@ -2622,6 +2621,8 @@ class SettingsController {
             this.on_command_tree_select(this.view.tv_alias, itemId)
             this.CheckGlobalDirty()
             this.view.SB.SetText("已撤销对当前选中命令的修改。")
+        } else {
+            this.view.SB.SetText("新增或移入的命令无法单条撤销，请点击「撤销全部」或删除该命令。")
         }
     }
 
@@ -2633,6 +2634,8 @@ class SettingsController {
             return
         this.model.rollback_commands()
         this.load_command_tree(this.view.edit_search.Value)
+        if (!this.view.tv_alias.GetSelection())
+            this.ClearRightPane()
         this.CheckGlobalDirty()
         this.view.SB.SetText("已撤销全部未保存的命令修改。")
     }

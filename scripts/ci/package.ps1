@@ -148,6 +148,10 @@ $ahkRequiredFiles = @(
     'Lib/UCLC_Core.ahk',
     'Lib/Bifrost/Bifrost64.dll',
     'Lib/Bifrost/Bifrost.ahk',
+    'Actions/catia_edge_advisor/vbs/common.vbs',
+    'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
+    'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
+    'Actions/catia_edge_advisor/vbs/apply_selection.vbs',
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'licenses/bifrost/LICENSE.txt',
@@ -263,9 +267,21 @@ foreach ($item in $exeCopyItems) {
     Copy-Item -LiteralPath $srcPath -Destination $exeStage -Recurse -Force
 }
 
+$exeVbsSrc = Join-Path $repoRoot 'Actions/catia_edge_advisor/vbs'
+if (-not (Test-Path -LiteralPath $exeVbsSrc -PathType Container)) {
+    throw "Required release source item missing for exe edition: 'Actions/catia_edge_advisor/vbs'."
+}
+$exeVbsParent = Join-Path $exeStage 'Actions/catia_edge_advisor'
+New-Item -ItemType Directory -Path $exeVbsParent -Force | Out-Null
+Copy-Item -LiteralPath $exeVbsSrc -Destination (Join-Path $exeVbsParent 'vbs') -Recurse -Force
+
 $exeRequiredFiles = @(
     'UCLC.exe',
     'Lib/Bifrost/Bifrost64.dll',
+    'Actions/catia_edge_advisor/vbs/common.vbs',
+    'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
+    'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
+    'Actions/catia_edge_advisor/vbs/apply_selection.vbs',
     'data/commands.example.json',
     'icon/UCLC.ico',
     'icon/UCLC_gray.ico',

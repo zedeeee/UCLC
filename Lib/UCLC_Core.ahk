@@ -76,6 +76,7 @@ class AppSettings {
 
     static __New() {
         this._InitVersionInfo()
+        this._ApplyEdgeAdvisorNorm(this.GetDefaultEdgeAdvisorConfig())
     }
 
     static _InitVersionInfo() {
@@ -269,18 +270,18 @@ class AppSettings {
 
     static Actions_States := Map()
     static Actions_Disabled := []
-    static EdgeAdvisor_Scope := "body"
-    static EdgeAdvisor_AngleTolDeg := 5.0
-    static EdgeAdvisor_LenTolMm := 0.1
-    static EdgeAdvisor_SharpAngleTolDeg := 5.0
-    static EdgeAdvisor_StrictDirTolDeg := 0.1
-    static EdgeAdvisor_StrictLenTolMm := 0.01
-    static EdgeAdvisor_KeepUnknownSharp := 1
+    static EdgeAdvisor_Scope := ""
+    static EdgeAdvisor_AngleTolDeg := 0
+    static EdgeAdvisor_LenTolMm := 0
+    static EdgeAdvisor_SharpAngleTolDeg := 0
+    static EdgeAdvisor_StrictDirTolDeg := 0
+    static EdgeAdvisor_StrictLenTolMm := 0
+    static EdgeAdvisor_KeepUnknownSharp := 0
     static EdgeAdvisor_AllowDialogMode := 0
-    static EdgeAdvisor_DebounceMs := 200
-    static EdgeAdvisor_PollMs := 200
-    static EdgeAdvisor_MaxEdges := 2500
-    static EdgeAdvisor_MaxMs := 3500
+    static EdgeAdvisor_DebounceMs := 0
+    static EdgeAdvisor_PollMs := 0
+    static EdgeAdvisor_MaxEdges := 0
+    static EdgeAdvisor_MaxMs := 0
     static EdgeAdvisor_B27GraphicDir := ""
 
     static GetDefaultEdgeAdvisorConfig() {
@@ -1126,13 +1127,6 @@ class AppSettings {
         }
         ea_cfg := (this.config_obj.Has("EdgeAdvisor") && Type(this.config_obj["EdgeAdvisor"]) == "Map")
             ? this.config_obj["EdgeAdvisor"] : Map()
-        ; 旧版默认对 (800 / 2000) 自动升级为新默认上限，保留用户自定义值
-        if (ea_cfg is Map && ea_cfg.Has("max_edges") && ea_cfg.Has("max_ms")
-            && IsNumber(ea_cfg["max_edges"]) && IsNumber(ea_cfg["max_ms"])
-            && Integer(ea_cfg["max_edges"]) == 800 && Integer(ea_cfg["max_ms"]) == 2000) {
-            ea_cfg["max_edges"] := 2500
-            ea_cfg["max_ms"] := 3500
-        }
         this._ApplyEdgeAdvisorNorm(this.NormalizeEdgeAdvisorConfig(ea_cfg))
 
         this.current_workbench := ""

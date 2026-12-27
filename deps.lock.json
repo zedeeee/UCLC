@@ -6,6 +6,11 @@
       "repo": "zedeeee/Bifrost",
       "license": "Apache-2.0",
       "version": "v0.2.2",
+      "binding": {
+        "target_path": "Lib/Bifrost/Bifrost.ahk",
+        "version": "v0.2.2",
+        "sha256_lf": "38a7cf5ac6ea0af967ba27fee5b2fba24081c8ecc00d9cacc37b61fc1920a575"
+      },
       "attestation": {
         "enabled": true,
         "target": "both"

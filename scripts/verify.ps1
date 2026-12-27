@@ -99,7 +99,14 @@ if ($SkipModal) {
     }
 }
 
-Write-Host '[STEP 3] AutoHotkey /validate'
+Write-Host '[STEP 3] binding lock'
+& python "$repoRoot\scripts\check_binding_lock.py" --root "$repoRoot"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[FAIL] verify.ps1: binding lock failed (exit $LASTEXITCODE)"
+    exit 1
+}
+
+Write-Host '[STEP 4] AutoHotkey /validate'
 $validateTargets = @(
     'UCLC.ahk',
     'scripts\pe_factory_cli.ahk',
@@ -125,9 +132,9 @@ foreach ($target in $validateTargets) {
 }
 
 if ($SkipUnitTests) {
-    Write-Host '[STEP 4] unit tests skipped (-SkipUnitTests)'
+    Write-Host '[STEP 5] unit tests skipped (-SkipUnitTests)'
 } else {
-    Write-Host '[STEP 4] unit tests (tests\unit\**\test_*.ahk)'
+    Write-Host '[STEP 5] unit tests (tests\unit\**\test_*.ahk)'
     $unitDir = Join-Path $repoRoot 'tests\unit'
     $tests = @()
     if (Test-Path -LiteralPath $unitDir -PathType Container) {

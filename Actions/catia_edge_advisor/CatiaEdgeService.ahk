@@ -104,14 +104,14 @@ class CatiaEdgeService {
 
         try {
             snap.doc_name := String(doc.Name)
-        } catch {
+        } catch Error as err { ; expected: optional document name property
             snap.doc_name := ""
         }
 
         wb_id := ""
         try {
             wb_id := String(app.GetWorkbenchId())
-        } catch {
+        } catch Error as err { ; expected: optional workbench id property
             wb_id := ""
         }
         snap.wb_id := wb_id
@@ -120,7 +120,7 @@ class CatiaEdgeService {
         is_dialog := false
         try {
             is_dialog := this.IsFilletOrChamferDialogActive(hwnd)
-        } catch {
+        } catch Error as err { ; expected: dialog probe is best-effort
             is_dialog := false
         }
         snap.is_dialog_mode := is_dialog
@@ -145,10 +145,10 @@ class CatiaEdgeService {
         try {
             count := Floor(sel.Count2 + 0.0)
             use_v2 := true
-        } catch {
+        } catch Error as err { ; expected: fallback from Selection.Count2 to Count
             try {
                 count := Floor(sel.Count + 0.0)
-            } catch {
+            } catch Error as err2 { ; expected: optional selection count property
                 count := 0
             }
         }
@@ -165,13 +165,13 @@ class CatiaEdgeService {
             it_chk := ""
             try {
                 it_chk := use_v2 ? sel.Item2(A_Index) : sel.Item(A_Index)
-            } catch {
+            } catch Error as err { ; expected: selection item lookup fallback
                 it_chk := ""
             }
             it_type := ""
             try {
                 it_type := String(it_chk.Type)
-            } catch {
+            } catch Error as err { ; expected: optional selection item Type property
                 it_type := ""
             }
             if (it_type == "" || !InStr(it_type, "Edge")) {
@@ -191,7 +191,7 @@ class CatiaEdgeService {
         backup_refs := []
         try {
             backup_refs := CatiaEdgeComScanner._CaptureSelectionRefs(sel)
-        } catch {
+        } catch Error as err { ; expected: selection backup is best-effort
             backup_refs := []
         }
         snap.sel_refs := backup_refs
@@ -205,7 +205,7 @@ class CatiaEdgeService {
             item := ""
             try {
                 item := use_v2 ? sel.Item2(idx) : sel.Item(idx)
-            } catch {
+            } catch Error as err { ; expected: selection item lookup fallback
                 item := ""
             }
             val := ""
@@ -214,17 +214,17 @@ class CatiaEdgeService {
             if IsObject(item) {
                 try {
                     it_type := String(item.Type)
-                } catch {
+                } catch Error as err { ; expected: optional selection item Type property
                     it_type := ""
                 }
                 try {
                     val := item.Value
-                } catch {
+                } catch Error as err { ; expected: optional selection item Value property
                     val := ""
                 }
                 try {
                     ref := item.Reference
-                } catch {
+                } catch Error as err { ; expected: optional selection item Reference property
                     ref := ""
                 }
             }
@@ -236,8 +236,9 @@ class CatiaEdgeService {
                 body_info := ""
                 try {
                     body_info := CatiaEdgeBrep._ResolveOwningSolidBody(part, val, ref, dn)
-                } catch {
+                } catch Error as err {
                     body_info := ""
+                    OutputDebug("[CatiaEdgeService] ReadSelectionSnapshot: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 }
                 bk := IsObject(body_info) ? String(body_info.name) : ""
                 rec := CatiaEdgeComScanner._MeasureEdgeRecord(part, spa, ref, val, idx, dn, bk, it_type)
@@ -274,7 +275,7 @@ class CatiaEdgeService {
         try {
             if seed_info.HasOwnProp(key)
                 return seed_info.%key%
-        } catch {
+        } catch Error as err { ; expected: optional HasOwnProp probe
         }
         return default
     }
@@ -356,13 +357,13 @@ class CatiaEdgeService {
         doc_name := ""
         try {
             doc_name := String(doc.Name)
-        } catch {
+        } catch Error as err { ; expected: optional document name property
             doc_name := ""
         }
         wb_id := ""
         try {
             wb_id := String(app.GetWorkbenchId())
-        } catch {
+        } catch Error as err { ; expected: optional workbench id property
             wb_id := ""
         }
         if !this.IsPartDesignWorkbench(wb_id) {
@@ -388,7 +389,7 @@ class CatiaEdgeService {
         if (seed_dn == "") {
             try {
                 seed_dn := CatiaEdgeBrep._ReadDisplayName("", seed_val, seed_ref)
-            } catch {
+            } catch Error as err { ; expected: optional display name lookup
                 seed_dn := ""
             }
         }
@@ -396,8 +397,9 @@ class CatiaEdgeService {
         body_info := ""
         try {
             body_info := CatiaEdgeBrep._ResolveOwningSolidBody(part, seed_val, seed_ref, seed_dn)
-        } catch {
+        } catch Error as err {
             body_info := ""
+            OutputDebug("[CatiaEdgeService] ScanCandidateEdges: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         if (!IsObject(body_info) || !IsObject(body_info.obj)) {
             res.ok := false
@@ -416,16 +418,16 @@ class CatiaEdgeService {
         sig := ""
         try {
             sig .= "S" . (part.Shapes.Count + 0)
-        } catch {
+        } catch Error as err { ; expected: optional Shapes.Count property
         }
         try {
             sig .= "|B" . (part.Bodies.Count + 0)
-        } catch {
+        } catch Error as err { ; expected: optional Bodies.Count property
         }
         if (target_body_key != "") {
             try {
                 sig .= "|BS" . (target_body_obj.Shapes.Count + 0)
-            } catch {
+            } catch Error as err { ; expected: optional Shapes.Count property
             }
         }
 
@@ -477,8 +479,9 @@ class CatiaEdgeService {
         ip := ""
         try {
             ip := CatiaEdgeVbsEngine._ScanBodyEdgesInProcess(app, target_body_key, seed_result_tag, max_edges, max_ms, this._BuildScopedQueries("edge", inst_key))
-        } catch {
+        } catch Error as err {
             ip := ""
+            OutputDebug("[CatiaEdgeService] ScanCandidateEdges: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         if IsObject(ip) {
             if (String(ip.used_q) != "") {
@@ -579,13 +582,13 @@ class CatiaEdgeService {
                     sel.Clear()
                     sel.Add(target_body_obj)
                     sel.Search(q)
-                } catch {
+                } catch Error as err { ; expected: unsupported query variant
                     continue
                 }
                 cnt := 0
                 try {
                     cnt := Floor(sel.Count + 0.0)
-                } catch {
+                } catch Error as err { ; expected: optional selection count property
                     cnt := 0
                 }
                 if (cnt > 0) {
@@ -609,7 +612,7 @@ class CatiaEdgeService {
                 cnt_to := 0
                 try {
                     cnt_to := Floor(sel.Count + 0.0)
-                } catch {
+                } catch Error as err { ; expected: optional selection count property
                     cnt_to := 0
                 }
                 message := Format("Body 扫描超时（{1:.0f}ms / 上限 {2:.0f}ms，已测 {3}/{4} 条）", elapsed, max_ms, 0, cnt_to)
@@ -617,7 +620,7 @@ class CatiaEdgeService {
                 cnt := 0
                 try {
                     cnt := Floor(sel.Count + 0.0)
-                } catch {
+                } catch Error as err { ; expected: optional selection count property
                     cnt := 0
                 }
                 raw_cap := Max(max_edges * 4, 12000)
@@ -644,10 +647,10 @@ class CatiaEdgeService {
                         item := ""
                         try {
                             item := sel.Item2(idx)
-                        } catch {
+                        } catch Error as err { ; expected: fallback from Selection.Item2 to Item
                             try {
                                 item := sel.Item(idx)
-                            } catch {
+                            } catch Error as err2 { ; expected: selection item lookup fallback
                                 item := ""
                             }
                         }
@@ -656,7 +659,7 @@ class CatiaEdgeService {
                         it_type := ""
                         try {
                             it_type := String(item.Type)
-                        } catch {
+                        } catch Error as err { ; expected: optional selection item Type property
                             it_type := ""
                         }
                         ; 严格仅保留三维实体棱边：排除草图/线框 (*MonoDimFeatEdge) 与 GSD 曲面 (*BiDimFeatEdge)
@@ -666,12 +669,12 @@ class CatiaEdgeService {
                         ref := ""
                         try {
                             val := item.Value
-                        } catch {
+                        } catch Error as err { ; expected: optional selection item Value property
                             val := ""
                         }
                         try {
                             ref := item.Reference
-                        } catch {
+                        } catch Error as err { ; expected: optional selection item Reference property
                             ref := ""
                         }
                         if (!IsObject(ref))
@@ -798,10 +801,20 @@ class CatiaEdgeService {
         } finally {
             try {
                 CatiaEdgeComScanner._RestoreSelection(sel, backup)
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeService] ScanCandidateEdges: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             }
             ; 交还交互前必须复位 HSO（读取原值失败时保底 true）
-            try app.HSOSynchronized := (prev_hso ? true : false)
-            try app.RefreshDisplay := (prev_rd ? true : false)
+            try {
+                app.HSOSynchronized := (prev_hso ? true : false)
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeService] ScanCandidateEdges: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
+            }
+            try {
+                app.RefreshDisplay := (prev_rd ? true : false)
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeService] ScanCandidateEdges: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
+            }
         }
 
         elapsed := CatiaEdgeCache._ElapsedMs(t0)
@@ -853,7 +866,7 @@ class CatiaEdgeService {
             dn_e := ""
             try {
                 dn_e := String(e.display_name)
-            } catch {
+            } catch Error as err { ; expected: optional display_name property
                 dn_e := ""
             }
             faces_e := []
@@ -897,30 +910,31 @@ class CatiaEdgeService {
             e_dn := ""
             try {
                 e_val := first_edge.value
-            } catch {
+            } catch Error as err { ; expected: optional edge value property
                 e_val := ""
             }
             if (!IsObject(e_val)) {
                 try {
                     e_val := first_edge.val
-                } catch {
+                } catch Error as err { ; expected: optional edge val property
                     e_val := ""
                 }
             }
             try {
                 e_ref := first_edge.ref
-            } catch {
+            } catch Error as err { ; expected: optional edge ref property
                 e_ref := ""
             }
             try {
                 e_dn := String(first_edge.display_name)
-            } catch {
+            } catch Error as err { ; expected: optional edge display_name property
                 e_dn := ""
             }
             try {
                 body_info := CatiaEdgeBrep._ResolveOwningSolidBody(part, e_val, e_ref, e_dn)
-            } catch {
+            } catch Error as err {
                 body_info := ""
+                OutputDebug("[CatiaEdgeService] EnsureFaceGeoms: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             }
         }
 
@@ -948,7 +962,8 @@ class CatiaEdgeService {
                         }
                     }
                 }
-            } catch {
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeService] EnsureFaceGeoms: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             }
         }
 
@@ -961,13 +976,13 @@ class CatiaEdgeService {
                 fref := ""
                 try {
                     fref := part.CreateReferenceFromBRepName("RSur:(" . frag . ";WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR15)", ctx_obj)
-                } catch {
+                } catch Error as err { ; expected: optional BRep face reference form
                     fref := ""
                 }
                 if !IsObject(fref) {
                     try {
                         fref := part.CreateReferenceFromBRepName("RSur:(" . frag . ");WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR15", ctx_obj)
-                    } catch {
+                    } catch Error as err { ; expected: optional BRep face reference fallback form
                         fref := ""
                     }
                 }
@@ -976,7 +991,7 @@ class CatiaEdgeService {
                 meas := ""
                 try {
                     meas := spa.GetMeasurable(fref)
-                } catch {
+                } catch Error as err { ; expected: optional measurable lookup
                     meas := ""
                 }
                 if !IsObject(meas)
@@ -984,7 +999,7 @@ class CatiaEdgeService {
                 gname := ""
                 try {
                     gname := meas.GeometryName
-                } catch {
+                } catch Error as err { ; expected: optional GeometryName property
                     gname := ""
                 }
                 geom := CatiaEdgeComScanner._MeasureFaceGeom(meas, gname)
@@ -1004,7 +1019,7 @@ class CatiaEdgeService {
                 inst_key := ""
                 try {
                     inst_key := CatiaEdgeCache.GetInstanceKey(hwnd)
-                } catch {
+                } catch Error as err { ; expected: optional instance key lookup
                     inst_key := ""
                 }
                 queries := this._BuildScopedQueries("face", inst_key)
@@ -1029,13 +1044,13 @@ class CatiaEdgeService {
                             sel.Clear()
                             sel.Add(body_info.obj)
                             sel.Search(q)
-                        } catch {
+                        } catch Error as err { ; expected: unsupported query variant
                             continue
                         }
                         cnt_q := 0
                         try {
                             cnt_q := Floor(sel.Count + 0.0)
-                        } catch {
+                        } catch Error as err { ; expected: optional selection count property
                             cnt_q := 0
                         }
                         if (cnt_q > 0) {
@@ -1050,7 +1065,7 @@ class CatiaEdgeService {
                         cnt := 0
                         try {
                             cnt := Floor(sel.Count + 0.0)
-                        } catch {
+                        } catch Error as err { ; expected: optional selection count property
                             cnt := 0
                         }
                         if (cnt > max_faces)
@@ -1063,10 +1078,10 @@ class CatiaEdgeService {
                             item := ""
                             try {
                                 item := sel.Item2(A_Index)
-                            } catch {
+                            } catch Error as err { ; expected: fallback from Selection.Item2 to Item
                                 try {
                                     item := sel.Item(A_Index)
-                                } catch {
+                                } catch Error as err2 { ; expected: selection item lookup fallback
                                     item := ""
                                 }
                             }
@@ -1076,12 +1091,12 @@ class CatiaEdgeService {
                             ref := ""
                             try {
                                 val := item.Value
-                            } catch {
+                            } catch Error as err { ; expected: optional selection item Value property
                                 val := ""
                             }
                             try {
                                 ref := item.Reference
-                            } catch {
+                            } catch Error as err { ; expected: optional selection item Reference property
                                 ref := ""
                             }
                             if (!IsObject(ref))
@@ -1096,7 +1111,7 @@ class CatiaEdgeService {
                             gname := ""
                             try {
                                 gname := meas.GeometryName
-                            } catch {
+                            } catch Error as err { ; expected: optional GeometryName property
                                 gname := ""
                             }
                             geom := CatiaEdgeComScanner._MeasureFaceGeom(meas, gname)
@@ -1109,9 +1124,19 @@ class CatiaEdgeService {
                 } finally {
                     try {
                         CatiaEdgeComScanner._RestoreSelection(sel, backup)
+                    } catch Error as err {
+                        OutputDebug("[CatiaEdgeService] EnsureFaceGeoms: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                     }
-                    try app.HSOSynchronized := (prev_hso ? true : false)
-                    try app.RefreshDisplay := (prev_rd ? true : false)
+                    try {
+                        app.HSOSynchronized := (prev_hso ? true : false)
+                    } catch Error as err {
+                        OutputDebug("[CatiaEdgeService] EnsureFaceGeoms: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
+                    }
+                    try {
+                        app.RefreshDisplay := (prev_rd ? true : false)
+                    } catch Error as err {
+                        OutputDebug("[CatiaEdgeService] EnsureFaceGeoms: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
+                    }
                 }
             }
         }
@@ -1145,7 +1170,7 @@ class CatiaEdgeService {
                 try {
                     if obj.HasOwnProp("ref")
                         obj := obj.ref
-                } catch {
+                } catch Error as err { ; expected: optional HasOwnProp probe
                 }
             }
             if CatiaEdgeVbsEngine._IsBrepRefDescriptor(obj) {
@@ -1153,7 +1178,7 @@ class CatiaEdgeService {
                 bn := ""
                 try {
                     bn := String(obj.body_name)
-                } catch {
+                } catch Error as err { ; expected: optional body_name property
                     bn := ""
                 }
                 if (body_name == "" && bn != "")
@@ -1161,7 +1186,7 @@ class CatiaEdgeService {
                 dn := ""
                 try {
                     dn := String(obj.dn)
-                } catch {
+                } catch Error as err { ; expected: optional dn property
                     dn := ""
                 }
                 if (dn != "" && !seen_dn.Has(dn)) {
@@ -1176,8 +1201,9 @@ class CatiaEdgeService {
             ok_ip := false
             try {
                 ok_ip := CatiaEdgeVbsEngine._ApplyBrepSelectionInProcess(app, body_name, target_dns, append ? true : false, this._BuildScopedQueries("edge", inst_key))
-            } catch {
+            } catch Error as err {
                 ok_ip := false
+                OutputDebug("[CatiaEdgeService] ApplySelection: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             }
             return ok_ip ? true : false
         }
@@ -1198,8 +1224,9 @@ class CatiaEdgeService {
         rc := 0
         try {
             rc := CATIAConnector.start_command(hwnd, cmd_id, true, 0, "com_bifrost")
-        } catch {
+        } catch Error as err {
             rc := 0
+            OutputDebug("[CatiaEdgeService] TriggerPartCommand: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
         }
         if (rc > 0)
             return true
@@ -1212,7 +1239,7 @@ class CatiaEdgeService {
         pid := 0
         try {
             pid := WinGetPID("ahk_id " . hwnd)
-        } catch {
+        } catch Error as err { ; expected: window pid lookup is best-effort
             pid := 0
         }
         if (!pid)
@@ -1222,13 +1249,13 @@ class CatiaEdgeService {
             r := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
             if (r)
                 root_hwnd := r
-        } catch {
+        } catch Error as err { ; expected: window ancestor lookup is best-effort
             root_hwnd := hwnd
         }
         list := []
         try {
             list := WinGetList("ahk_pid " . pid)
-        } catch {
+        } catch Error as err { ; expected: window enumeration is best-effort
             list := []
         }
         for w in list {
@@ -1242,13 +1269,13 @@ class CatiaEdgeService {
             owner := 0
             try {
                 owner := DllCall("GetWindow", "Ptr", w, "UInt", 4, "Ptr")
-            } catch {
+            } catch Error as err { ; expected: window owner lookup is best-effort
                 owner := 0
             }
             cls := ""
             try {
                 cls := StrLower(String(WinGetClass("ahk_id " . w)))
-            } catch {
+            } catch Error as err { ; expected: window class lookup is best-effort
                 cls := ""
             }
             ; 仅 owned 子窗口或 #32770 标准对话框才可能是 Fillet/Chamfer 命令对话框
@@ -1257,7 +1284,7 @@ class CatiaEdgeService {
             title := ""
             try {
                 title := WinGetTitle("ahk_id " . w)
-            } catch {
+            } catch Error as err { ; expected: window title lookup is best-effort
                 title := ""
             }
             if (title == "")

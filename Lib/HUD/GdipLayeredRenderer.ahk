@@ -66,7 +66,7 @@ class GdipLayeredRenderer {
     static ROW_H_FIRST := 23
     static ROW_H_REST := 21
     static LIST_TOP_PAD := 2
-    static LIST_BOTTOM_BAR_H := 20
+    static LIST_BOTTOM_BAR_H := 0
     static INPUT_GAP := 4
 
     __New(cfg := "") {
@@ -536,10 +536,8 @@ class GdipLayeredRenderer {
             off := max_off
         is_bottom := (st.HasProp("dock_mode") && st.dock_mode == "bottom")
         if (is_bottom) {
-            ; 翻转列表：从列表窗底部向上计算行号，排除顶部微栏
+            ; 翻转列表：从列表窗底部向上计算行号，列表填满整个窗口高度
             rel_y := (screen_y - top) / scale
-            if (rel_y < GdipLayeredRenderer.LIST_BOTTOM_BAR_H)
-                return 0
             from_bottom := (st.h / scale) - GdipLayeredRenderer.LIST_TOP_PAD - rel_y
             if (from_bottom < 0)
                 return 0
@@ -552,9 +550,6 @@ class GdipLayeredRenderer {
                 return 0
             return off + row_idx + 1
         }
-        footer_top := top + st.h - GdipLayeredRenderer.LIST_BOTTOM_BAR_H * scale
-        if (screen_y >= footer_top)
-            return 0
         rel_y := (screen_y - top) / scale
         row_float := (rel_y - GdipLayeredRenderer.LIST_TOP_PAD) / GdipLayeredRenderer.ROW_H_FIRST
         if (row_float < 0)
@@ -1829,20 +1824,15 @@ class GdipLayeredRenderer {
 
     _DrawListScene(gfx, w, h, scale, items, selected_idx, status_text, scroll_offset := 0, total_count := -1, is_bottom := false) {
         border_w := Max(1, scale)
-        bar_h := 0
 
+        ; 满幅 CATIA V5 浅薰衣草灰垂直渐变
+        this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF0F0F6, 0xFFC9C9E0)
         if (is_bottom) {
-            ; 底部停靠：顶部微栏使用 CATIA V5 原生工具栏底衬
-            bar_h := GdipLayeredRenderer.LIST_BOTTOM_BAR_H * scale
-            this._DrawNativeToolbarBar(gfx, 0, 0, w, bar_h, scale, false)
-            ; 主列表区渐变 + 左右 1px 边框（底边由 Window A 顶部高光自然衔接）
-            area_h_px := Max(1, h - bar_h)
-            this._FillRectGradient(gfx, 0, bar_h, w, area_h_px, 0xFFF0F0F6, 0xFFC9C9E0)
-            this._FillRect(gfx, 0, bar_h, border_w, area_h_px, 0xFF9F9FB9)
-            this._FillRect(gfx, w - border_w, bar_h, border_w, area_h_px, 0xFF9F9FB9)
-        } else {
-            ; 满幅 CATIA V5 浅薰衣草灰垂直渐变
-            this._FillRectGradient(gfx, 0, 0, w, h, 0xFFF0F0F6, 0xFFC9C9E0)
+            ; 底部停靠 Scheme B：左右与顶部 1px 边框 + 顶部内侧白色高光（底边由 Window A 顶部高光自然衔接）
+            this._FillRect(gfx, 0, 0, border_w, h, 0xFF9F9FB9)
+            this._FillRect(gfx, w - border_w, 0, border_w, h, 0xFF9F9FB9)
+            this._FillRect(gfx, 0, 0, w, border_w, 0xFF9F9FB9)
+            this._FillRect(gfx, border_w, border_w, Max(0, w - border_w * 2), border_w, 0xD9FFFFFF)
         }
 
         total := (items is Array) ? items.Length : 0
@@ -1850,8 +1840,8 @@ class GdipLayeredRenderer {
         vis := Min(total, GdipLayeredRenderer.VISIBLE_ROWS)
         max_off := Max(0, total - GdipLayeredRenderer.VISIBLE_ROWS)
         off := Max(0, Min(Integer(scroll_offset), max_off))
-        area_y := is_bottom ? bar_h : 0
-        area_h := is_bottom ? (h - bar_h) : (((vis > 0) ? (vis * GdipLayeredRenderer.ROW_H_FIRST + GdipLayeredRenderer.LIST_TOP_PAD * 2) : 26) * scale)
+        area_y := 0
+        area_h := h
         if (vis == 0) {
             this._DrawText(gfx, "无匹配命令（Esc 清空）", this._font_desc, 0, area_y, w, area_h, this._fmt_center, 0xFF565D75)
         } else {
@@ -1933,7 +1923,7 @@ class GdipLayeredRenderer {
             if (display_total > GdipLayeredRenderer.VISIBLE_ROWS) {
                 track_x := w - 6 * scale
                 track_w := 3 * scale
-                track_y := is_bottom ? (area_y + 4 * scale) : (4 * scale)
+                track_y := 4 * scale
                 track_h := area_h - 8 * scale
                 if (track_h > 0) {
                     this._FillRoundRect(gfx, track_x, track_y, track_w, track_h, 1.5 * scale, 0x387D7D99)
@@ -1957,49 +1947,7 @@ class GdipLayeredRenderer {
             }
         }
 
-        footer_text := (status_text != "") ? status_text : "滚轮滚动 · 单击/Enter 执行 · Esc 清空"
-        if (is_bottom) {
-            ; 顶部微栏：CATIA 原生工具栏底衬 + 提示文字/计数
-            bar_b := Max(1, Round(scale))
-            text_y := bar_b
-            text_h := Max(1, bar_h - bar_b * 2)
-            left_right_edge := w - 10 * scale
-            if (display_total > GdipLayeredRenderer.VISIBLE_ROWS) {
-                cur_num := Max(1, Min(Integer(selected_idx), total))
-                count_label := Format("{1}/{2}", cur_num, display_total)
-                cnt_tw := this._MeasureText(gfx, count_label, this._font_small_bold, this._fmt_near)
-                cnt_w := Ceil(cnt_tw) + 8 * scale
-                cnt_x := w - 10 * scale - cnt_w
-                this._DrawText(gfx, count_label, this._font_small_bold, cnt_x, text_y, cnt_w, text_h, this._fmt_far, 0xFF4F556D)
-                left_right_edge := cnt_x - 6 * scale
-            }
-            left_w := left_right_edge - 10 * scale
-            if (left_w < 40 * scale)
-                left_w := 40 * scale
-            this._DrawText(gfx, footer_text, this._font_small, 10 * scale, text_y, left_w, text_h, this._fmt_near, 0xFF3E445C)
-            return
-        }
-
-        ; 底部微栏（LIST_BOTTOM_BAR_H DIP）
-        footer_h := GdipLayeredRenderer.LIST_BOTTOM_BAR_H * scale
-        footer_y := h - footer_h
-        this._FillRect(gfx, 0, footer_y, w, footer_h, 0xFFC2C2DA)
-        this._FillRect(gfx, 0, footer_y, w, border_w, 0xFF9F9FB9)
-        this._FillRect(gfx, 0, footer_y + border_w, w, border_w, 0xCCFFFFFF)
-        left_right_edge := w - 10 * scale
-        if (display_total > GdipLayeredRenderer.VISIBLE_ROWS) {
-            cur_num := Max(1, Min(Integer(selected_idx), total))
-            count_label := Format("{1}/{2}", cur_num, display_total)
-            cnt_tw := this._MeasureText(gfx, count_label, this._font_small_bold, this._fmt_near)
-            cnt_w := Ceil(cnt_tw) + 8 * scale
-            cnt_x := w - 10 * scale - cnt_w
-            this._DrawText(gfx, count_label, this._font_small_bold, cnt_x, footer_y + border_w, cnt_w, footer_h - border_w, this._fmt_far, 0xFF4F556D)
-            left_right_edge := cnt_x - 6 * scale
-        }
-        left_w := left_right_edge - 10 * scale
-        if (left_w < 40 * scale)
-            left_w := 40 * scale
-        this._DrawText(gfx, footer_text, this._font_small, 10 * scale, footer_y + border_w, left_w, footer_h - border_w, this._fmt_near, 0xFF454B63)
+        ; 顶部/底部微栏已移除：提示文字、cur/total 计数与非空查询 status_text 不再在列表窗渲染（空查询 RenderStatusOnly 不受影响）
     }
 
     _DrawStatusScene(gfx, w, h, scale, status_text) {

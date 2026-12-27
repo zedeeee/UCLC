@@ -702,6 +702,7 @@ TestListScrollAndClick() {
         row_h_rest := lm.row_h_rest
         top_pad := lm.list_top_pad
         bottom_bar_h := lm.list_bottom_bar_h
+        _check(bottom_bar_h == 0, "ListLayout: LIST_BOTTOM_BAR_H == 0", "bar_h=" . bottom_bar_h)
         max_off := Max(0, items15.Length - vis_rows)
 
         renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 0), anchor200)
@@ -760,11 +761,15 @@ TestListScrollAndClick() {
         ; 3) HitTestListItem 精确命中（行高/边距取自 GetLayoutMetrics）
         renderer.RenderListSelection(1, 3)
         rects := renderer.GetWindowRects()
+        _check(rects.list.h == vis_rows * row_h_first + top_pad * 2,
+            "ListLayout: cursor 列表高度扣除微栏", "h=" . rects.list.h . ", expected=" . (vis_rows * row_h_first + top_pad * 2))
         hit_y := rects.list.y + top_pad + row_h_first + Round(row_h_rest / 2)
         hit_mid := renderer.HitTestListItem(rects.list.x + 50, hit_y)
         _check(hit_mid == 5, "HitTestListItem: scroll=3 第 2 可见行 -> 5", "hit=" . hit_mid)
-        hit_footer := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + rects.list.h - Round(bottom_bar_h / 2))
-        _check(hit_footer == 0, "HitTestListItem: 底栏区域 -> 0", "hit=" . hit_footer)
+        hit_last := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + top_pad + (vis_rows - 1) * row_h_first + Round(row_h_rest / 2))
+        _check(hit_last == 3 + vis_rows, "HitTestListItem: scroll=3 最后可见行 -> " . (3 + vis_rows), "hit=" . hit_last)
+        hit_edge := renderer.HitTestListItem(rects.list.x + 50, rects.list.y + rects.list.h)
+        _check(hit_edge == 0, "HitTestListItem: 列表底边越界 -> 0", "hit=" . hit_edge)
         hit_out := renderer.HitTestListItem(rects.list.x - 10, rects.list.y + 10)
         _check(hit_out == 0, "HitTestListItem: 列表外 -> 0", "hit=" . hit_out)
 
@@ -950,12 +955,15 @@ TestBottomDock() {
             "BottomDock: 同选中项滚轮输入框零重绘",
             "before=" . meta_rs1.in_render_count . ", after=" . meta_rs2.in_render_count)
 
-        ; Bottom 模式 HitTestListItem：顶部微栏返回 0，底部向上编号
+        ; Bottom 模式 HitTestListItem：列表填满窗口高度，底部向上编号
         renderer.Render(_MakeRenderState("k", items15, 1, 1.0, 3), anchor_bot)
         rects3 := renderer.GetWindowRects()
         lm3 := renderer.GetLayoutMetrics()
-        hit_bar := renderer.HitTestListItem(rects3.list.x + 50, rects3.list.y + Round(lm3.list_bottom_bar_h / 2))
-        _check(hit_bar == 0, "BottomDock: 顶部微栏 HitTest -> 0", "hit=" . hit_bar)
+        _check(lm3.list_bottom_bar_h == 0, "BottomDock: list_bottom_bar_h == 0", "bar_h=" . lm3.list_bottom_bar_h)
+        _check(rects3.list.h == lm3.visible_rows * lm3.row_h_first + lm3.list_top_pad * 2,
+            "BottomDock: 列表高度扣除微栏", "h=" . rects3.list.h . ", expected=" . (lm3.visible_rows * lm3.row_h_first + lm3.list_top_pad * 2))
+        hit_bar := renderer.HitTestListItem(rects3.list.x + 50, rects3.list.y - 1)
+        _check(hit_bar == 0, "BottomDock: 列表顶部越界 HitTest -> 0", "hit=" . hit_bar)
         y_row0 := rects3.list.y + rects3.list.h - lm3.list_top_pad - Round(lm3.row_h_rest / 2)
         hit_row0 := renderer.HitTestListItem(rects3.list.x + 50, y_row0)
         _check(hit_row0 == 4, "BottomDock: HitTest 底端第 1 行 -> 4 (off+1)", "hit=" . hit_row0 . ", y=" . y_row0)

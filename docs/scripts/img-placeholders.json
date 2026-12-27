@@ -1,0 +1,67 @@
+{
+  "getting-started/01-catia-power-input-p2.png": {
+    "id": "IMG-01",
+    "page": "docs/getting-started/install.md",
+    "placeholder_sha256": "31eac234ecb4fef68a6f5dbed03663dbfe344a1887dcb925b268d28ca9cbb878"
+  },
+  "getting-started/02-manual-mark-window.png": {
+    "id": "IMG-02",
+    "page": "docs/getting-started/first-run-window-setup.md",
+    "placeholder_sha256": "6ab0467d67182d90cddb340f6990d14164618fb74bab96ee972490525803f6e5"
+  },
+  "getting-started/03-advanced-tab-overview.png": {
+    "id": "IMG-03",
+    "page": "docs/getting-started/first-run-window-setup.md",
+    "placeholder_sha256": "02e51f6f5909d70a3088f2a8bd1c9e61cceb1971ef6a873f361ad83c3c15e20e"
+  },
+  "features/04-connection-modes.png": {
+    "id": "IMG-04",
+    "page": "docs/features/connection-modes.md",
+    "placeholder_sha256": "afb5636a9f2286f7937362e1adcc1719317e97571e12985c6165b545682c8e28"
+  },
+  "features/05-bifrost-pe-finder.png": {
+    "id": "IMG-05",
+    "page": "docs/features/bifrost-setup.md",
+    "placeholder_sha256": "b5b4c012de060a612fec6f91325cff3ea73405926fb10f564c694e0a68792e27"
+  },
+  "features/06-bifrost-test-connection.png": {
+    "id": "IMG-06",
+    "page": "docs/features/bifrost-setup.md",
+    "placeholder_sha256": "9d16173a989c052dfffd94c1c861aef709893bfc6066f2f01aaf877c8b7fbf83"
+  },
+  "features/07-commands-tab-overview.png": {
+    "id": "IMG-07",
+    "page": "docs/features/commands-and-presets.md (+ README)",
+    "placeholder_sha256": "a4c23daa03fb273071aabbe79f320ce4b552d81a9193f94f8f1a43b98ad0794f"
+  },
+  "features/08-hud-settings-panel.png": {
+    "id": "IMG-08",
+    "page": "docs/features/hud.md",
+    "placeholder_sha256": "2f04545308418e515011c0c35c324e2694f412bda01d44e44182062f5dd2441a"
+  },
+  "features/09-hud-cursor-vs-bottom.png": {
+    "id": "IMG-09",
+    "page": "docs/features/hud.md (+ README)",
+    "placeholder_sha256": "6be461f1134513e26403b91e58fc2ad815350d436ab43374d1f259c13f572b57"
+  },
+  "features/10-edge-advisor-enable.png": {
+    "id": "IMG-10",
+    "page": "docs/features/edge-advisor.md",
+    "placeholder_sha256": "d4fd3d917ecfee0ed7cb279bbcd9114c3d1294cf75264c7b918aed42957e24eb"
+  },
+  "features/11-edge-advisor-menu.png": {
+    "id": "IMG-11",
+    "page": "docs/features/edge-advisor.md (+ README)",
+    "placeholder_sha256": "6e97dc0768ed0e2c755b229717419ec93f2d64b3c713429590679101d2c79d12"
+  },
+  "features/12-autoime-and-tray.png": {
+    "id": "IMG-12",
+    "page": "docs/features/productivity-extras.md",
+    "placeholder_sha256": "8cce945b3e76d41a67c86f76028c9b4c20b27ecf7c06c00832d031e2683cf7d1"
+  },
+  "features/13-mbutton-dialog.png": {
+    "id": "IMG-13",
+    "page": "docs/features/middle-button-and-wheel.md (+ README)",
+    "placeholder_sha256": "6f4d846ef4421320395c4c7d4eac8ddcd5a84a29de87179bb197f754f6c9906b"
+  }
+}

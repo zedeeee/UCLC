@@ -41,6 +41,8 @@ SCAN_EXTENSIONS = {
 SKIP_DIRS = {
     ".git",
     "dist",
+    "cache",
+    "node_modules",
     "scratch",
     ".deps-cache",
     ".agmux-worktrees",

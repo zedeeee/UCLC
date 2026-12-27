@@ -1,0 +1,14 @@
+{
+  "name": "uclc-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync:pic": "node scripts/sync-pic.mjs",
+    "docs:dev": "node scripts/sync-pic.mjs && vitepress dev",
+    "docs:build": "node scripts/sync-pic.mjs && vitepress build",
+    "docs:preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.3"
+  }
+}

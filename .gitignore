@@ -18,3 +18,9 @@ __pycache__/
 /.deps-cache/
 /dist/
 /licenses/
+
+# VitePress docs build & dependencies
+/docs/node_modules/
+/docs/.vitepress/dist/
+/docs/.vitepress/cache/
+/docs/public/pic/

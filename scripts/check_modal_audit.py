@@ -70,10 +70,11 @@ def strip_comment(line: str) -> str:
     return line
 
 
-def iter_ahk_files() -> list[pathlib.Path]:
+def iter_ahk_files(root: pathlib.Path | None = None) -> list[pathlib.Path]:
+    base_root = ROOT if root is None else root.resolve()
     files: list[pathlib.Path] = []
-    for p in ROOT.rglob("*.ahk"):
-        if any(part in EXCLUDE_DIRS for part in p.parts):
+    for p in base_root.rglob("*.ahk"):
+        if any(part in EXCLUDE_DIRS for part in p.relative_to(base_root).parts):
             continue
         files.append(p)
     return sorted(files)

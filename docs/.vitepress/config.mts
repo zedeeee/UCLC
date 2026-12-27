@@ -9,10 +9,12 @@ export default defineConfig({
   lastUpdated: true,
   srcExclude: ['README.zh-CN.md'],
   head: [
-    ['link', { rel: 'icon', href: '/UCLC/pic/UCLC.jpg' }]
+    ['link', { rel: 'icon', type: 'image/png', href: '/UCLC/icon/color-icon64.png' }],
+    ['link', { rel: 'icon', type: 'image/x-icon', href: '/UCLC/icon/UCLC.ico' }]
   ],
   themeConfig: {
     siteTitle: 'UCLC 手册',
+    logo: '/icon/color-icon64.png',
     nav: [
       { text: '快速开始', link: '/getting-started/install' },
       { text: '核心功能', link: '/features/connection-modes' },

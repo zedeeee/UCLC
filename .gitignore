@@ -24,3 +24,4 @@ __pycache__/
 /docs/.vitepress/dist/
 /docs/.vitepress/cache/
 /docs/public/pic/
+/docs/public/icon/

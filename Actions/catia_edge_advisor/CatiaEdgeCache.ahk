@@ -48,7 +48,7 @@ class CatiaEdgeCache {
         pid := 0
         try {
             pid := WinGetPID("ahk_id " . hwnd)
-        } catch {
+        } catch Error as err { ; expected: window may not exist
             pid := 0
         }
         if (!pid)
@@ -56,7 +56,8 @@ class CatiaEdgeCache {
         ctime := 0
         try {
             ctime := CatiaEdgeCache._QueryProcessCreationTime(pid)
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeCache] GetInstanceKey: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             ctime := 0
         }
         if (!ctime)
@@ -185,7 +186,7 @@ class CatiaEdgeCache {
             freq := 0
             try {
                 DllCall("QueryPerformanceFrequency", "Int64*", &freq)
-            } catch {
+            } catch Error as err { ; expected: QPC unavailable, fall back to default
                 freq := 0
             }
             if (!freq || freq <= 0)
@@ -195,7 +196,7 @@ class CatiaEdgeCache {
         cnt := 0
         try {
             DllCall("QueryPerformanceCounter", "Int64*", &cnt)
-        } catch {
+        } catch Error as err { ; expected: QPC unavailable
             cnt := 0
         }
         return cnt
@@ -231,7 +232,7 @@ class CatiaEdgeCache {
                     v := sa[A_Index - 1]
                     tmp.Push(CatiaEdgeCache._Num(v))
                 }
-            } catch {
+            } catch Error as err { ; expected: 0-based SAFEARRAY access not supported
                 ok0 := false
             }
             if (ok0 && tmp.Length == n)
@@ -243,7 +244,7 @@ class CatiaEdgeCache {
         try {
             min_i := sa.MinIndex()
             max_i := sa.MaxIndex()
-        } catch {
+        } catch Error as err { ; expected: object lacks MinIndex/MaxIndex
             min_i := ""
             max_i := ""
         }
@@ -257,7 +258,7 @@ class CatiaEdgeCache {
                 while (i <= hi) {
                     try {
                         tmp.Push(CatiaEdgeCache._Num(sa[i]))
-                    } catch {
+                    } catch Error as err { ; expected: index out of range
                         ok := false
                         break
                     }
@@ -276,7 +277,7 @@ class CatiaEdgeCache {
                 v := ""
                 try {
                     v := sa[i]
-                } catch {
+                } catch Error as err { ; expected: index out of range ends probe
                     ok := false
                 }
                 if (!ok)
@@ -296,10 +297,10 @@ class CatiaEdgeCache {
         if IsObject(v) {
             try {
                 return v.Value + 0.0
-            } catch {
+            } catch Error as err { ; expected: object has no Value property
                 try {
                     return v + 0.0
-                } catch {
+                } catch Error as err { ; expected: object not numeric
                     return 0.0
                 }
             }

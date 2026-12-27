@@ -76,7 +76,7 @@ Quick topic links:
 
 **UCLC (Use CATIA Like AutoCAD)** is a productivity tool for CATIA V5 written in [AutoHotkey v2](https://www.autohotkey.com/). It replaces CATIA's native command workflow with an AutoCAD-like **command alias + `Space` to execute** interaction, making sketching and modeling significantly faster.
 
-Since **v3.0.0**, UCLC has evolved with a brand-new **graphical Settings Center**, **middle-click shortcuts inside CATIA**, and a **built-in online updater** — making configuration and daily use far more intuitive. Configuration lives in `%AppData%\UCLC\` by default (`config.json`, `commands.json`, `.state`, `vector_nodes.json`).
+Since **v3.0.0**, UCLC has evolved with a brand-new **graphical Settings Center**, **middle-click shortcuts inside CATIA**, and a **built-in online updater** — making configuration and daily use far more intuitive. Configuration lives in `%AppData%\UCLC\` by default (`config.json` including `WindowRules`, `commands.json`, and `.state`).
 
 ---
 
@@ -96,7 +96,8 @@ No more hand-editing configuration files. Open **Settings** from the tray menu o
 4. **AutoIME rule configuration**: flexible input-method switching rules for CATIA and other applications, avoiding Chinese IME lag and garbled input.
 5. **Everything search integration**: one-click file search with a GUI picker for the Everything executable path.
 6. **General & system helpers**: launch at startup, create desktop shortcuts, and configure global hotkeys (volume control, calculator pop-up, etc.).
-7. **Planned / disabled controls**: `Import backup config` / `Export backup config` (General), `Enable detailed Debug log` (Advanced), and `+` / `Import from TXT` / `Delete selected` / `Ignore selected` (Import Command ID dialog) are not yet available in this version. See the [Settings Map](https://zedeeee.github.io/UCLC/reference/settings-map).
+7. **Draft saving, auto-save & backup**: the **Commands** tab uses an explicit draft transaction (`Save All Command Changes` / `Revert All`), while **Integration / General / Advanced** auto-save immediately or with a 350 ms debounce (manual tab save buttons removed). **`Import backup config` / `Export backup config`** in General are now enabled and preserve 5 local-only settings.
+8. **Planned / disabled controls**: `Enable detailed Debug log` (Advanced, now read-only reflecting the current `DEBUG` state) and `+` / `Import from TXT` / `Delete selected` / `Ignore selected` (Import Command ID dialog) are not yet available in this version. See the [Settings Map](https://zedeeee.github.io/UCLC/reference/settings-map).
 
 ---
 
@@ -117,7 +118,7 @@ A redesigned middle-click response mechanism tailored for sketching and modeling
 Introduced in **v3.1.0**, the underlying window-recognition layer was rebuilt for CATIA V5's ever-changing dialogs:
 
 - **Dynamic window recognition**: a new fuzzy text-matching algorithm removes brittle hard-coded dependencies. Even non-standard, oddly named dialogs are recognized instantly, keeping hotkey interception reliable.
-- **Self-learning feature library**: a manual "window capture" tool lets you teach UCLC any unfamiliar popup with a couple of clicks. Teach it once and it remembers. First-run window marking is required (Settings → Advanced), and you must click **Save Advanced Settings** to persist it.
+- **Self-learning feature library**: a manual "window capture" tool lets you teach UCLC any unfamiliar popup with a couple of clicks. Teach it once and it remembers. First-run window marking is required (Settings → Advanced); clicking **Confirm Add** persists immediately to `config.json` (`WindowRules`) and syncs with your custom sync directory.
 
 ---
 
@@ -186,8 +187,8 @@ In **Settings → Integration → CATIA Communication Interface**, switch betwee
 ### 3. Configuration
 
 - **Graphical settings (recommended)**: launch UCLC, then right-click the tray icon and choose `Settings...` (tray menu only — no hotkey).
-- **Default config directory**: `%AppData%\UCLC\` — holds `config.json`, `commands.json` (auto-generated on first launch), `.state`, and `vector_nodes.json`. A custom sync directory moves `config.json` and `commands.json`, but `vector_nodes.json` stays in `%AppData%\UCLC\`.
-- **First run**: mark the drawing window and dialogs under Settings → Advanced → `Mark windows manually...`, then click **Save Advanced Settings**. Full steps: [Window Setup](https://zedeeee.github.io/UCLC/getting-started/first-run-window-setup).
+- **Default config directory**: `%AppData%\UCLC\` — holds `config.json` (including `WindowRules`), `commands.json` (auto-generated on first launch), and `.state` (always stored locally). A custom sync directory moves sync-layer settings (including `WindowRules`) and commands, while 5 local-only settings (sync directory, startup, desktop shortcut, Everything path, Edge Advisor local CATIA graphic directory) and `.state` remain in `%AppData%\UCLC\`.
+- **First run**: mark the drawing window and dialogs under Settings → Advanced → `Mark windows manually...`; clicking **Confirm Add** saves immediately. Old `vector_nodes.json` files are automatically migrated to `config.json` (`WindowRules`) and renamed to `vector_nodes.json.bak`. Full steps: [Window Setup](https://zedeeee.github.io/UCLC/getting-started/first-run-window-setup).
 - **Legacy migration**: legacy v2 `config.ini` / `.ini` auto-migration has been removed; only JSON configuration and the Settings Center are supported. If you still need to migrate old `.ini` files, use a v3.2.x release as a bridge first. Details: [Migration & Config](https://zedeeee.github.io/UCLC/getting-started/migration-and-config).
 
 ### 4. Download & Dependency Setup

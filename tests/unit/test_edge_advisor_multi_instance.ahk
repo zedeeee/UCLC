@@ -9,8 +9,8 @@ class AppSettings {
     static config_obj := ""
 }
 
-#Include ..\Lib\CATIA_Connector.ahk
-#Include ..\Actions\catia_edge_advisor\CatiaEdgeAdvisor.ahk
+#Include ..\..\Lib\CATIA_Connector.ahk
+#Include ..\..\Actions\catia_edge_advisor\CatiaEdgeAdvisor.ahk
 
 ; Offline unit tests for multi-instance isolation contracts in
 ; CatiaEdgeService and CatiaEdgeAdvisor (solution D).

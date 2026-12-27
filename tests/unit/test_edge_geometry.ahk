@@ -1,7 +1,7 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
-#Include ..\Actions\catia_edge_advisor\EdgeGeometry.ahk
+#Include ..\..\Actions\catia_edge_advisor\EdgeGeometry.ahk
 
 ; Pure offline unit tests for EdgeGeometry matching logic.
 ; Exit code: 0 = all pass, 1 = one or more failures.

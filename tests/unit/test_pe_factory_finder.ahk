@@ -2,8 +2,8 @@
 #SingleInstance Force
 #Warn All, StdOut
 
-#Include ..\Lib\UCLC_PEFactoryFinder.ahk
-#Include ..\Lib\CATIA_Connector.ahk
+#Include ..\..\Lib\UCLC_PEFactoryFinder.ahk
+#Include ..\..\Lib\CATIA_Connector.ahk
 
 ; Offline unit tests for PEFactoryFinder multi-instance presence, candidate sorting,
 ; JSON serialization, CATIAConnector.format_bifrost_error and zero-proprietary-literal guard.
@@ -233,7 +233,7 @@ BuildProprietaryTokens() {
 }
 
 TestGenericHygiene() {
-    lib_path := A_ScriptDir . "\..\Lib\UCLC_PEFactoryFinder.ahk"
+    lib_path := A_ScriptDir . "\..\..\Lib\UCLC_PEFactoryFinder.ahk"
     CheckTrue(FileExist(lib_path) != "", "UCLC_PEFactoryFinder.ahk exists")
     content := FileRead(lib_path, "UTF-8")
     tokens := BuildProprietaryTokens()

@@ -1,12 +1,12 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
-#Include ..\..\Lib\UCLC_Trace.ahk
-#Include ..\..\Lib\CATIA_Connector.ahk
-#Include ..\..\Lib\UCLC_Core.ahk
-#Include ..\..\Lib\HUD\DpiMonitorHelper.ahk
-#Include ..\..\Lib\HUD\GdipLayeredRenderer.ahk
-#Include ..\..\Lib\HUD\BlindTypingInput.ahk
+#Include ..\..\..\Lib\UCLC_Trace.ahk
+#Include ..\..\..\Lib\CATIA_Connector.ahk
+#Include ..\..\..\Lib\UCLC_Core.ahk
+#Include ..\..\..\Lib\HUD\DpiMonitorHelper.ahk
+#Include ..\..\..\Lib\HUD\GdipLayeredRenderer.ahk
+#Include ..\..\..\Lib\HUD\BlindTypingInput.ahk
 #Include core\PerfMetrics.ahk
 
 ; 无头 CLI 回归自检：直接测试生产代码 Lib/UCLC_Core.ahk 与 Lib/HUD/*；
@@ -109,14 +109,16 @@ TestWorkbench() {
     } catch as e {
         _check(false, "AppSettings: LoadWorkbenchMapping 调用", e.Message . " @ " . e.File . ":" . e.Line)
     }
-    ; 测试脚本位于 test\hud-poc，A_ScriptDir 不是仓库根：直接手动解析仓库根 data\workbench_mapping.json
-    mapping_path := A_ScriptDir . "\..\..\data\workbench_mapping.json"
+    ; 测试脚本位于 tests\unit\hud，A_ScriptDir 不是仓库根：直接手动解析仓库根 data\workbench_mapping.json
+    mapping_path := A_ScriptDir . "\..\..\..\data\workbench_mapping.json"
     mapping_exists := (FileExist(mapping_path) != "")
     _check(mapping_exists, "AppSettings: workbench_mapping.json 存在", mapping_path)
     if (mapping_exists) {
         try {
             parsed := JSON.parse(FileRead(mapping_path, "UTF-8"))
             AppSettings.workbench_mapping := parsed.Has("mapping") ? parsed["mapping"] : parsed
+            AppSettings.com_wb_id_map := (parsed.Has("com_id_map") && Type(parsed["com_id_map"]) == "Map")
+                ? parsed["com_id_map"] : Map()
         } catch as e {
             _check(false, "AppSettings: 手动加载 workbench_mapping.json", e.Message . " @ " . e.File . ":" . e.Line)
         }
@@ -173,7 +175,7 @@ TestWorkbench() {
 
 TestCommandIndex() {
     _out("=== [2] AppSettings Command Index / MatchHud ===")
-    cmd_path := A_ScriptDir . "\..\..\data\commands.example.json"
+    cmd_path := A_ScriptDir . "\..\..\..\data\commands.example.json"
     _check(FileExist(cmd_path) != "", "CommandIndex: 示例命令库存在", cmd_path)
     try {
         AppSettings.commands_obj := JSON.parse(FileRead(cmd_path, "UTF-8"))

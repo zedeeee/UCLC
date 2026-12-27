@@ -5,9 +5,9 @@
 ; Zero dependency on HUD / ActionRegistry / cache / hooks.
 ; Output: stdout + %TEMP%\uclc_parallel_sharp_test.log
 
-#Include ..\Lib\JSON.ahk
-#Include ..\Lib\Bifrost\Bifrost.ahk
-#Include ..\Lib\CATIA_Connector.ahk
+#Include ..\..\Lib\JSON.ahk
+#Include ..\..\Lib\Bifrost\Bifrost.ahk
+#Include ..\..\Lib\CATIA_Connector.ahk
 
 DIR_TOL_DEG := 1.0
 SHARP_TOL_DEG := 5.0
@@ -19,7 +19,7 @@ try FileDelete(LOG_PATH)
 Log(Format("START dir_tol={} sharp_tol={}", DIR_TOL_DEG, SHARP_TOL_DEG))
 
 ; Load Bifrost target params from local config (no hardcoded values)
-for cfgPath in [A_AppData . "\UCLC\config.json", A_ScriptDir . "\..\config.json", A_ScriptDir . "\..\data\config.json"] {
+for cfgPath in [A_AppData . "\UCLC\config.json", A_ScriptDir . "\..\..\config.json", A_ScriptDir . "\..\..\data\config.json"] {
     if FileExist(cfgPath) {
         try {
             raw := JSON.parse(FileRead(cfgPath, "UTF-8"))

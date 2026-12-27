@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-EXCLUDE_DIRS = {".git", ".vscode", "scratch", "test", "__pycache__", "Bifrost"}
+EXCLUDE_DIRS = {".git", ".vscode", "scratch", "test", "tests", "dist", ".agmux-worktrees", "__pycache__", "Bifrost"}
 
 # 明确允许独立存在、不隶属于父配置窗口的顶层窗口特征（文件名 + 类名/函数名）
 TOP_LEVEL_GUI_ALLOWLIST = {

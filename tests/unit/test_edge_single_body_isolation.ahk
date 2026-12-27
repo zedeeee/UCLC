@@ -2,7 +2,7 @@
 #SingleInstance Force
 #Warn All, StdOut
 
-#Include ..\Actions\catia_edge_advisor\CatiaEdgeService.ahk
+#Include ..\..\Actions\catia_edge_advisor\CatiaEdgeService.ahk
 
 ; Offline unit tests for:
 ;   - EdgeGeometry.ExtractBRepFeatureCandidates

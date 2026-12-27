@@ -10,8 +10,7 @@
 
 ## 2. 代码质量与构建前约束 (Static Checks & Packaging Constraints)
 
-- **AHK v2 语法校验**：本地与 CI 均须通过 `AutoHotkey64.exe /validate /ErrorStdOut UCLC.ahk`（exit code `0`；常见路径 `%LOCALAPPDATA%\Programs\AutoHotkey\v2\AutoHotkey64.exe` 或 `C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe`；CI 使用固定版本 AutoHotkey v2）。
-- **模态弹窗审计**：`python scripts/check_modal_audit.py` 必须零违规通过（exit code `0`）。
+- **统一门禁（本地与 CI 共用）**：合入前须通过 `scripts/verify.ps1`（串联 `scripts/check_text_hygiene.py`、`scripts/check_modal_audit.py`、`AutoHotkey64.exe /validate /ErrorStdOut=UTF-8 UCLC.ahk` 及 `tests/unit/**/test_*.ahk` 离线单测；`tests/probes/` 仅存手动 live COM 探针，CI 显式跳过）。
 - **外部依赖**：`Bifrost64.dll` 等通过 `deps.lock.json` 锁定，统一用 `scripts/fetch-deps.ps1` 拉取（CI 启用 `-Arch win-x64 -ExportLicenses -VerifyAttestation` 做双层 SHA-256 与 SLSA Attestation 校验），严禁将 `.dll` 提交至 Git；**严禁单独同步未发版 `dev@SHA` 的 `Lib/Bifrost/Bifrost.ahk`**，binding 与锁定二进制必须原子升级。
 - **版本号零钩子**：
   - 严禁重新引入 `Lib/Version.ahk`、`VERSION` 文件或本地 Git Hook。
@@ -19,9 +18,9 @@
 
 ## 3. CI/CD 修改与测试验证闭环 (CI/CD Verification Loop)
 
-- **触发规则**（`.github/workflows/release.yml`）：
-  - `push.branches: [v3-dev]`：持续验证 `AutoHotkey64.exe /validate`、`check_modal_audit.py`、依赖校验、双包构建（`-exe.zip` / `-ahk.zip`）与 Attestation，不发 Release。
-  - `push.tags: ['v*']`：触发正式或预发布版发版；`workflow_dispatch` 支持可选 `version`（默认 `ci-<run>-<sha>`）。
+- **触发规则**（`.github/workflows/release.yml`，逻辑拆至 `scripts/ci/release-meta.ps1` 与 `scripts/ci/package.ps1`）：
+  - `push.branches: [v3-dev]`：持续验证 `scripts/verify.ps1`（含离线单测）、依赖校验、双包构建（`-exe.zip` / `-ahk.zip`）与 Attestation，不发 Release。
+  - `push.tags: ['v*']`：触发正式或预发布版发版；`schedule`/`workflow_dispatch` 的 `auto-dev` 预发布使用 `v<next>-0.dev.<ahead>.g<sha7>`（`git rev-list --count <last_stable>..HEAD`）并走 `--generate-notes`；`workflow_dispatch` 支持可选 `version`。
 - **验证闭环**：改 `release.yml` 或打包脚本前从 `v3-dev` 切 `test/*` 跑通云端 `workflow_dispatch` 绿灯 -> `--no-ff` 合入 `v3-dev` 确认主干绿灯 -> 清理本地/远端 `test/*` 及测试 artifact。
 
 ## 4. Release Notes 规范 (`docs/releases/vX.Y.Z.md`)

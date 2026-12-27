@@ -6,8 +6,8 @@ class AppSettings {
     static CATIA_Engine_Mode := "com_bifrost"
 }
 
-#Include ..\Lib\CATIA_Connector.ahk
-#Include ..\Actions\catia_edge_advisor\CatiaPathProbe.ahk
+#Include ..\..\Lib\CATIA_Connector.ahk
+#Include ..\..\Actions\catia_edge_advisor\CatiaPathProbe.ahk
 
 ; Offline unit tests for BifrostBridge / CATIAConnector / CatiaPathProbe multi-instance contracts.
 ; Zero GUI, zero MsgBox, zero DLL / live CATIA dependency.

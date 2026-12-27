@@ -5,7 +5,7 @@ CATIA 命令输入 HUD 已转正迁入 `Lib/HUD/` 并接入 UCLC 主工程（`co
 本目录仅保留直接测试生产代码 `Lib/UCLC_Core.ahk` 与 `Lib/HUD/*` 的无头回归套件：
 
 ```text
-test/hud-poc/
+tests/unit/hud/
 ├─ core/PerfMetrics.ahk      帧耗时与 GDI/USER 对象统计（x86/x64 兼容）
 ├─ test_poc_headless.ahk     无头 CLI 回归自检（不需要 CATIA）
 └─ README.md                 本文件
@@ -20,7 +20,7 @@ test/hud-poc/
 AutoHotkey64.exe /validate /ErrorStdOut UCLC.ahk
 
 # 无头回归自检（不弹 MsgBox，输出 UTF-8 [PASS]/[FAIL]/[INFO]/[METRIC]，退出码 0/1）
-AutoHotkey64.exe test\hud-poc\test_poc_headless.ahk
+AutoHotkey64.exe tests\unit\hud\test_poc_headless.ahk
 ```
 
 ## 覆盖项

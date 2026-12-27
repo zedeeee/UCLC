@@ -25,9 +25,13 @@
 - 添加自定义规则：打开 `设置 -> 集成 -> 2. 输入法自动切换 -> 配置`，用鼠标点击目标程序窗口即可抓取其 `.exe` 并添加规则；点击弹窗中的「保存并关闭」会即时写入，且不会覆写主窗开关。
 - **删除规则后需要重载 UCLC（`Ctrl + Shift + R`）才会生效**。
 
-::: info TODO 截图占位（IMG-12）
-待补充：`设置 -> 集成 -> 2. 输入法自动切换` 配置界面及点击抓取程序 `.exe` 规则的截图。
+![AutoIME 规则配置与托盘右键菜单](/pic/manual/12-autoime-and-tray.png)
+
+<!-- uclc-img-todo:start 12-autoime-and-tray.png -->
+::: info 待补截图（IMG-12 · `pic/manual/12-autoime-and-tray.png`）
+`设置 -> 集成 -> 2. 输入法自动切换` 配置界面、点击抓取程序 `.exe` 规则，以及托盘右键菜单截图。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
+<!-- uclc-img-todo:end 12-autoime-and-tray.png -->
 
 ## Everything 快速呼出
 

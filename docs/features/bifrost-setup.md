@@ -46,9 +46,13 @@
 7. 选中目标条目后点击 `测试选中项` 验证。**点击前请先保存当前 CATIA 文档**，测试过程可能对 CATIA 产生干扰，未保存的修改存在丢失风险。
 8. 测试通过后确认参数，修改会立即自动落盘并热生效（无需点击额外保存按钮，也无需重启）。
 
-::: info TODO 截图占位（IMG-05）
-待补充：`配置参数...` 窗口中点击 `查找参数...` 后的扫描结果列表截图，需体现 `N/M 常驻`、`延迟` 标签以及 `测试选中项` 按钮。
+![Bifrost 查找参数扫描结果窗口](/pic/manual/05-bifrost-pe-finder.png)
+
+<!-- uclc-img-todo:start 05-bifrost-pe-finder.png -->
+::: info 待补截图（IMG-05 · `pic/manual/05-bifrost-pe-finder.png`）
+`配置参数...` 窗口中点击 `查找参数...` 后的扫描结果列表截图，需体现 `N/M 常驻`、`延迟` 标签以及 `测试选中项` 按钮（注意打码个人路径）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
+<!-- uclc-img-todo:end 05-bifrost-pe-finder.png -->
 
 ## 验证连接：`测试连接`
 
@@ -57,9 +61,13 @@
 - 若多开的所有实例都显示正常状态，说明 Bifrost 已按进程隔离接管全部实例。
 - 若某个实例显示错误码，请对照下方故障处理。
 
-::: info TODO 截图占位（IMG-06）
-待补充：`测试连接` 返回的多实例检测结果截图，展示多个 `CNEXT.exe` 实例各自的工作台/文档状态。
+![测试连接多实例检测结果](/pic/manual/06-bifrost-test-connection.png)
+
+<!-- uclc-img-todo:start 06-bifrost-test-connection.png -->
+::: info 待补截图（IMG-06 · `pic/manual/06-bifrost-test-connection.png`）
+`测试连接` 返回的多实例检测结果截图，展示多个 `CNEXT.exe` 实例各自的工作台/文档状态。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
+<!-- uclc-img-todo:end 06-bifrost-test-connection.png -->
 
 ## 自动回退机制
 

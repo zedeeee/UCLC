@@ -25,9 +25,13 @@
 4. 点击 `手动标记窗口...`。
 5. 在弹出的标记界面中，分别对绘图窗口与弹窗进行标记。
 
-::: info TODO 截图占位（IMG-02）
-待补充：设置中心「高级」页中「手动标记窗口...」按钮位置，以及手动标记窗口界面的操作画面（标注如何选择并标记绘图窗口与弹窗）。
+![手动标记窗口弹窗](/pic/manual/02-manual-mark-window.png)
+
+<!-- uclc-img-todo:start 02-manual-mark-window.png -->
+::: info 待补截图（IMG-02 · `pic/manual/02-manual-mark-window.png`）
+设置中心「高级」页中「手动标记窗口...」按钮位置，以及手动标记窗口界面的操作画面（标注如何选择并标记绘图窗口与弹窗）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
+<!-- uclc-img-todo:end 02-manual-mark-window.png -->
 
 ### 绘图窗口与弹窗要分开标记
 
@@ -48,9 +52,13 @@
 如果你从旧版升级，启动时若检测到旧版 `%AppData%\UCLC\vector_nodes.json` 且当前 `config.json` 尚无 `WindowRules`，UCLC 会自动迁移并将其重命名为 `vector_nodes.json.bak`。详见[迁移与配置说明](/getting-started/migration-and-config)。
 :::
 
-::: info TODO 截图占位（IMG-03）
-待补充：高级页「管理已标记的窗口...」与只读 Debug 状态框（已移除手动「保存高级设置」按钮）。
+![高级标签页全貌](/pic/manual/03-advanced-tab-overview.png)
+
+<!-- uclc-img-todo:start 03-advanced-tab-overview.png -->
+::: info 待补截图（IMG-03 · `pic/manual/03-advanced-tab-overview.png`）
+高级页「管理已标记的窗口...」与只读 Debug 状态框（已移除手动「保存高级设置」按钮）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
+<!-- uclc-img-todo:end 03-advanced-tab-overview.png -->
 
 ## 哪些内容会自动适配
 

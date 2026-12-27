@@ -60,13 +60,21 @@ HUD 提供三个独立的透明度滑块，数值范围为 `0~255`，其中 **0 
 
 调整字号、抗锯齿或透明度时，桌面会**实时弹出预览窗**展示效果，无需手动点击保存按钮（新版已移除「保存集成设置」按钮）。其中 HUD 开关、停靠模式与抗锯齿切换会**立即自动落盘**；字号与透明度滑块/数值框会按 **350ms 防抖**或失焦 / `Enter` 自动提交落盘，切页、关闭窗口或退出时也会兜底强制落盘。
 
-::: info TODO 截图占位（IMG-08）
-待补充：`设置 → 集成 → 6. HUD` 设置页截图，展示 HUD 开关、停靠模式、字号、抗锯齿以及三项透明度滑块。
-:::
+![HUD 参数设置面板](/pic/manual/08-hud-settings-panel.png)
 
-::: info TODO 截图占位（IMG-09）
-待补充：命令盲打 HUD 实际弹出效果截图（含光标跟随与底部停靠两种形态，以及输入筛选后的列表）。
+<!-- uclc-img-todo:start 08-hud-settings-panel.png -->
+::: info 待补截图（IMG-08 · `pic/manual/08-hud-settings-panel.png`）
+`设置 → 集成 → 6. HUD` 设置页截图，展示 HUD 开关、停靠模式、字号、抗锯齿以及三项透明度滑块。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
+<!-- uclc-img-todo:end 08-hud-settings-panel.png -->
+
+![命令盲打 HUD 光标跟随与底部停靠效果对比](/pic/manual/09-hud-cursor-vs-bottom.png)
+
+<!-- uclc-img-todo:start 09-hud-cursor-vs-bottom.png -->
+::: info 待补截图（IMG-09 · `pic/manual/09-hud-cursor-vs-bottom.png`）
+命令盲打 HUD 实际弹出效果截图（含光标跟随与底部停靠两种形态，以及输入筛选后的列表）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
+:::
+<!-- uclc-img-todo:end 09-hud-cursor-vs-bottom.png -->
 
 ## 使用限制
 

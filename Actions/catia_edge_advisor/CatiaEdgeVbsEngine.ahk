@@ -6,6 +6,8 @@
  */
 class CatiaEdgeVbsEngine {
     static _vbs_cache := Map()
+    static last_vbs_status := ""
+    static last_vbs_error := ""
 
     static _IsBrepRefDescriptor(obj) {
         if !IsObject(obj)
@@ -13,7 +15,8 @@ class CatiaEdgeVbsEngine {
         try {
             if obj.HasOwnProp("__uclc_brep_ref") && obj.__uclc_brep_ref
                 return true
-        } catch {
+        } catch Error as err {
+            ; expected: property probe on non-descriptor object
         }
         return false
     }
@@ -42,19 +45,24 @@ class CatiaEdgeVbsEngine {
         contents := []
         for fname in files {
             content := ""
+            load_err := ""
             for d in dirs {
                 p := d . "\" . fname
                 if !FileExist(p)
                     continue
                 try {
                     content := FileRead(p, "UTF-8")
-                } catch {
+                } catch Error as err {
+                    load_err := fname . ": " . err.Message
                     content := ""
                 }
                 if (content != "")
                     break
             }
             if (content == "") {
+                CatiaEdgeVbsEngine.last_vbs_status := "load_error"
+                CatiaEdgeVbsEngine.last_vbs_error := (load_err != "") ? load_err : "missing file: " . fname
+                OutputDebug("[CatiaEdgeVbsEngine] _LoadVbs: " . CatiaEdgeVbsEngine.last_vbs_error)
                 CatiaEdgeVbsEngine._vbs_cache[cache_key] := ""
                 return ""
             }
@@ -71,28 +79,42 @@ class CatiaEdgeVbsEngine {
     }
 
     static _EvalVbs(app, vbs, args) {
-        if !IsObject(app)
+        if !IsObject(app) {
+            CatiaEdgeVbsEngine.last_vbs_status := "bad_app"
+            CatiaEdgeVbsEngine.last_vbs_error := "app is not an object"
             return ""
+        }
         res := ""
         try {
             res := app.SystemService.Evaluate(vbs, 1, "CATMain", args)
-        } catch {
+        } catch Error as err {
+            CatiaEdgeVbsEngine.last_vbs_status := "eval_error"
+            CatiaEdgeVbsEngine.last_vbs_error := err.Message . (err.Extra != "" ? " | " . err.Extra : "")
+            OutputDebug("[CatiaEdgeVbsEngine] _EvalVbs: " . CatiaEdgeVbsEngine.last_vbs_error)
             return ""
         }
         if IsObject(res) {
             rv := ""
             try {
                 rv := String(res.Value)
-            } catch {
+            } catch Error as err {
                 try {
                     rv := String(res)
-                } catch {
+                } catch Error as err2 {
+                    CatiaEdgeVbsEngine.last_vbs_status := "eval_error"
+                    CatiaEdgeVbsEngine.last_vbs_error := err2.Message . (err2.Extra != "" ? " | " . err2.Extra : "")
+                    OutputDebug("[CatiaEdgeVbsEngine] _EvalVbs: " . CatiaEdgeVbsEngine.last_vbs_error)
                     return ""
                 }
             }
+            CatiaEdgeVbsEngine.last_vbs_status := (rv == "" ? "empty_result" : "ok")
+            CatiaEdgeVbsEngine.last_vbs_error := ""
             return rv
         }
-        return String(res)
+        rv := String(res)
+        CatiaEdgeVbsEngine.last_vbs_status := (rv == "" ? "empty_result" : "ok")
+        CatiaEdgeVbsEngine.last_vbs_error := ""
+        return rv
     }
 
     static _ParseCsvDoubles(s) {
@@ -136,7 +158,8 @@ class CatiaEdgeVbsEngine {
             args[2] := Integer(Round(CatiaEdgeCache._Num(max_edges)))
             args[3] := Integer(Round(CatiaEdgeCache._Num(max_ms)))
             args[4] := queries_joined
-        } catch {
+        } catch Error as err {
+            ; expected: COM array allocation/assignment probe
             return ""
         }
         res_str := CatiaEdgeVbsEngine._EvalVbs(app, vbs, args)
@@ -322,7 +345,8 @@ class CatiaEdgeVbsEngine {
             args[2] := Integer(Round(CatiaEdgeCache._Num(max_faces)))
             args[3] := Integer(Round(CatiaEdgeCache._Num(max_ms)))
             args[4] := queries_joined
-        } catch {
+        } catch Error as err {
+            ; expected: COM array allocation/assignment probe
             return ""
         }
         res_str := CatiaEdgeVbsEngine._EvalVbs(app, vbs, args)
@@ -455,7 +479,8 @@ class CatiaEdgeVbsEngine {
             args[1] := wrapped
             args[2] := append ? 1 : 0
             args[3] := queries_joined
-        } catch {
+        } catch Error as err {
+            ; expected: COM array allocation/assignment probe
             return false
         }
         res_str := CatiaEdgeVbsEngine._EvalVbs(app, vbs, args)

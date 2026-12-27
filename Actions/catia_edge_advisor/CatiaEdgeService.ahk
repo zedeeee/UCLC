@@ -2953,7 +2953,7 @@ class CatiaEdgeService {
         queries_joined := this._JoinTab(queries)
         if (queries_joined == "")
             return ""
-        vbs := '
+        vbs := '
 (
 Function FmtNum(v)
     On Error Resume Next
@@ -3445,7 +3445,7 @@ End Function
             return ""
         if (!(face_geom_map is Map))
             face_geom_map := Map()
-        vbs := '
+        vbs := '
 (
 Function FmtNum(v)
     On Error Resume Next
@@ -3828,7 +3828,7 @@ End Function
             if (s != "")
                 wrapped .= s . Chr(10)
         }
-        vbs := '
+        vbs := '
 (
 Function CATMain(bodyName, wrappedTargets, appendFlag, queriesJoined)
     On Error Resume Next

@@ -27,12 +27,6 @@
 
 ![手动标记窗口弹窗](/pic/manual/getting-started/02-manual-mark-window.png)
 
-<!-- uclc-img-todo:start getting-started/02-manual-mark-window.png -->
-::: info 待补截图（IMG-02 · `pic/manual/getting-started/02-manual-mark-window.png`）
-设置中心「高级」页中「手动标记窗口...」按钮位置，以及手动标记窗口界面的操作画面（标注如何选择并标记绘图窗口与弹窗）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end getting-started/02-manual-mark-window.png -->
-
 ### 绘图窗口与弹窗要分开标记
 
 两类窗口承担的功能不同，请分别标记，不要混用：
@@ -53,12 +47,6 @@
 :::
 
 ![高级标签页全貌](/pic/manual/getting-started/03-advanced-tab-overview.png)
-
-<!-- uclc-img-todo:start getting-started/03-advanced-tab-overview.png -->
-::: info 待补截图（IMG-03 · `pic/manual/getting-started/03-advanced-tab-overview.png`）
-高级页「管理已标记的窗口...」与只读 Debug 状态框（已移除手动「保存高级设置」按钮）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end getting-started/03-advanced-tab-overview.png -->
 
 ## 哪些内容会自动适配
 

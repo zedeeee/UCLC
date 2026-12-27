@@ -48,12 +48,6 @@
 
 ![Bifrost 查找参数扫描结果窗口](/pic/manual/features/05-bifrost-pe-finder.png)
 
-<!-- uclc-img-todo:start features/05-bifrost-pe-finder.png -->
-::: info 待补截图（IMG-05 · `pic/manual/features/05-bifrost-pe-finder.png`）
-`配置参数...` 窗口中点击 `查找参数...` 后的扫描结果列表截图，需体现 `N/M 常驻`、`延迟` 标签以及 `测试选中项` 按钮（注意打码个人路径）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/05-bifrost-pe-finder.png -->
-
 ## 验证连接：`测试连接`
 
 参数确认后，点击 `测试连接`。UCLC 会**逐个检查当前所有运行中的 `CNEXT.exe` 实例**，并显示每个实例的工作台与文档状态，或给出具体错误码。
@@ -62,12 +56,6 @@
 - 若某个实例显示错误码，请对照下方故障处理。
 
 ![测试连接多实例检测结果](/pic/manual/features/06-bifrost-test-connection.png)
-
-<!-- uclc-img-todo:start features/06-bifrost-test-connection.png -->
-::: info 待补截图（IMG-06 · `pic/manual/features/06-bifrost-test-connection.png`）
-`测试连接` 返回的多实例检测结果截图，展示多个 `CNEXT.exe` 实例各自的工作台/文档状态。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/06-bifrost-test-connection.png -->
 
 ## 自动回退机制
 

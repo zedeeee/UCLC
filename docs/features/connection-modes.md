@@ -71,12 +71,6 @@ UCLC 通过「设置 → 集成 → `5. CATIA 通信接口`」与 CATIA 建立�
 
 ![CATIA 通信接口三种模式设置](/pic/manual/features/04-connection-modes.png)
 
-<!-- uclc-img-todo:start features/04-connection-modes.png -->
-::: info 待补截图（IMG-04 · `pic/manual/features/04-connection-modes.png`）
-设置 → 集成 → `5. CATIA 通信接口` 页面截图，展示三种模式的单选框以及 `COM 接口（标准单实例）` 下的「优先通过 COM 自动识别工作台（无需工具栏吸附）」勾选项。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/04-connection-modes.png -->
-
 ## 延伸阅读
 
 - [Bifrost 多实例配置](/features/bifrost-setup)

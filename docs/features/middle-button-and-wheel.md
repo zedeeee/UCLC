@@ -4,12 +4,6 @@ UCLC 围绕鼠标中键和滚轮提供了几组高频快捷操作：在 CATIA �
 
 ![CATIA 弹窗中键快捷操作](/pic/manual/features/13-mbutton-dialog.png)
 
-<!-- uclc-img-todo:start features/13-mbutton-dialog.png -->
-::: info 待补截图（IMG-13 · `pic/manual/features/13-mbutton-dialog.png`）
-展示 `设置 -> 集成 -> 1. CATIA 中键增强` 开关，以及 CATIA 命令弹窗上 `Alt + 中键`（确认）与 `Shift + 中键`（预览）示意。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/13-mbutton-dialog.png -->
-
 ## CATIA 对话框中的中键增强
 
 启用位置：`设置 -> 集成 -> 1. CATIA 中键增强`（切换开关即自动落盘）。

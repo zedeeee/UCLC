@@ -27,12 +27,6 @@
 
 ![AutoIME 规则配置与托盘右键菜单](/pic/manual/features/12-autoime-and-tray.png)
 
-<!-- uclc-img-todo:start features/12-autoime-and-tray.png -->
-::: info 待补截图（IMG-12 · `pic/manual/features/12-autoime-and-tray.png`）
-`设置 -> 集成 -> 2. 输入法自动切换` 配置界面、点击抓取程序 `.exe` 规则，以及托盘右键菜单截图。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/12-autoime-and-tray.png -->
-
 ## Everything 快速呼出
 
 - 呼出方式：双击右 `Ctrl`，或使用自定义热键。

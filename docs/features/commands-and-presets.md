@@ -8,12 +8,6 @@ UCLC 的核心用法是把常用的 CATIA 命令收拢成一套自己顺手的�
 
 ![设置中心命令标签页新版全貌](/pic/manual/features/07-commands-tab-overview.png)
 
-<!-- uclc-img-todo:start features/07-commands-tab-overview.png -->
-::: info 待补截图（IMG-07 · `pic/manual/features/07-commands-tab-overview.png`）
-当前版本设置中心「命令」标签页的完整截图，包含工作台过滤、搜索框、别名/热键输入区、命令列表及底部 4 个按钮。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/07-commands-tab-overview.png -->
-
 ## 管理命令
 
 ### 别名与全局热键

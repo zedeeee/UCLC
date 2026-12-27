@@ -62,19 +62,7 @@ HUD 提供三个独立的透明度滑块，数值范围为 `0~255`，其中 **0 
 
 ![HUD 参数设置面板](/pic/manual/features/08-hud-settings-panel.png)
 
-<!-- uclc-img-todo:start features/08-hud-settings-panel.png -->
-::: info 待补截图（IMG-08 · `pic/manual/features/08-hud-settings-panel.png`）
-`设置 → 集成 → 6. HUD` 设置页截图，展示 HUD 开关、停靠模式、字号、抗锯齿以及三项透明度滑块。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/08-hud-settings-panel.png -->
-
 ![命令盲打 HUD 光标跟随与底部停靠效果对比](/pic/manual/features/09-hud-cursor-vs-bottom.png)
-
-<!-- uclc-img-todo:start features/09-hud-cursor-vs-bottom.png -->
-::: info 待补截图（IMG-09 · `pic/manual/features/09-hud-cursor-vs-bottom.png`）
-命令盲打 HUD 实际弹出效果截图（含光标跟随与底部停靠两种形态，以及输入筛选后的列表）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
-:::
-<!-- uclc-img-todo:end features/09-hud-cursor-vs-bottom.png -->
 
 ## 使用限制
 

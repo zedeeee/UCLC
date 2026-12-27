@@ -268,8 +268,29 @@ class CatiaPropsDialog extends Gui {
 
     ; ---------------- 配置读写与校验 ----------------
 
-    _Defaults() {
+    _GetLimits() {
+        if IsSet(AppSettings) && AppSettings.HasMethod("GetEdgeAdvisorLimits") {
+            try {
+                lim := AppSettings.GetEdgeAdvisorLimits()
+                if IsObject(lim)
+                    return lim
+            }
+        }
         return Map(
+            "angle_tol_deg", Map("min", 0.0, "max", 89.0, "default", 5.0),
+            "len_tol_mm", Map("min", -1.0, "max", 1000.0, "default", 0.1),
+            "sharp_angle_tol_deg", Map("min", 0.5, "max", 89.0, "default", 5.0),
+            "strict_dir_tol_deg", Map("min", 0.01, "max", 10.0, "default", 0.1),
+            "strict_len_tol_mm", Map("min", 0.001, "max", 10.0, "default", 0.01),
+            "debounce_ms", Map("min", 50, "max", 2000, "default", 200),
+            "poll_ms", Map("min", 100, "max", 2000, "default", 200),
+            "max_edges", Map("min", 50, "max", 10000, "default", 2500),
+            "max_ms", Map("min", 200, "max", 20000, "default", 3500)
+        )
+    }
+
+    _Defaults() {
+        def := Map(
             "scope", "body",
             "angle_tol_deg", 5.0,
             "len_tol_mm", 0.1,
@@ -280,10 +301,24 @@ class CatiaPropsDialog extends Gui {
             "allow_dialog_mode", false,
             "debounce_ms", 200,
             "poll_ms", 200,
-            "max_edges", 800,
-            "max_ms", 2000,
-            "b27_graphic_dir", CatiaPathProbe.ResolveGraphicDir(CatiaPropsDialog.DEFAULT_GRAPHIC_DIR)
+            "max_edges", 2500,
+            "max_ms", 3500,
+            "b27_graphic_dir", ""
         )
+        if IsSet(AppSettings) && AppSettings.HasMethod("GetDefaultEdgeAdvisorConfig") {
+            try {
+                src := AppSettings.GetDefaultEdgeAdvisorConfig()
+                if IsObject(src) {
+                    for key, def_val in def {
+                        if (key == "b27_graphic_dir")
+                            continue
+                        def[key] := this._CfgGet(src, key, def_val)
+                    }
+                }
+            }
+        }
+        def["b27_graphic_dir"] := CatiaPathProbe.ResolveGraphicDir(CatiaPropsDialog.DEFAULT_GRAPHIC_DIR)
+        return def
     }
 
     _CfgGet(cfg, key, default := "") {
@@ -337,14 +372,14 @@ class CatiaPropsDialog extends Gui {
         return Integer(Round(this._ClampNum(v, minv, maxv)))
     }
 
-    _NormLenTol(v, default := 0.1) {
+    _NormLenTol(v, default := 0.1, minv := -1.0, maxv := 1000.0) {
         if !IsNumber(v)
             return default
         n := v + 0.0
         if (n < 0)
-            return -1.0
-        if (n > 1000.0)
-            return 1000.0
+            return minv
+        if (n > maxv)
+            return maxv
         return n
     }
 
@@ -361,33 +396,35 @@ class CatiaPropsDialog extends Gui {
     _ApplyCfgToControls(cfg) {
         this._syncing := true
         try {
+            lim := this._GetLimits()
             ; 范围固定为 body（不再接受 part_visible）
-            poll_ms := this._ClampInt(this._CfgGet(cfg, "poll_ms", 200), 100, 2000)
-            debounce_ms := this._ClampInt(this._CfgGet(cfg, "debounce_ms", 200), 50, 2000)
+            poll_ms := this._ClampInt(this._CfgGet(cfg, "poll_ms", lim["poll_ms"]["default"]), lim["poll_ms"]["min"], lim["poll_ms"]["max"])
+            debounce_ms := this._ClampInt(this._CfgGet(cfg, "debounce_ms", lim["debounce_ms"]["default"]), lim["debounce_ms"]["min"], lim["debounce_ms"]["max"])
             this._ctl_poll.Value := String(poll_ms)
             this._ctl_debounce.Value := String(debounce_ms)
             this._ctl_allow_dialog.Value := this._ToBool(this._CfgGet(cfg, "allow_dialog_mode", false)) ? 1 : 0
 
-            angle := this._ClampNum(this._CfgGet(cfg, "angle_tol_deg", 5.0), 0.0, 89.0)
+            angle := this._ClampNum(this._CfgGet(cfg, "angle_tol_deg", lim["angle_tol_deg"]["default"]), lim["angle_tol_deg"]["min"], lim["angle_tol_deg"]["max"])
             this._ctl_angle_slider.Value := Integer(Round(angle * 10))
             this._ctl_angle_edit.Value := Format("{1:.1f} °", angle)
 
-            len_tol := this._NormLenTol(this._ToNum(this._CfgGet(cfg, "len_tol_mm", 0.1), 0.1), 0.1)
-            dir_tol := this._ClampNum(this._CfgGet(cfg, "strict_dir_tol_deg", 0.1), 0.01, 10.0)
-            strict_len := this._ClampNum(this._CfgGet(cfg, "strict_len_tol_mm", 0.01), 0.001, 10.0)
+            len_lim := lim["len_tol_mm"]
+            len_tol := this._NormLenTol(this._ToNum(this._CfgGet(cfg, "len_tol_mm", len_lim["default"]), len_lim["default"]), len_lim["default"], len_lim["min"], len_lim["max"])
+            dir_tol := this._ClampNum(this._CfgGet(cfg, "strict_dir_tol_deg", lim["strict_dir_tol_deg"]["default"]), lim["strict_dir_tol_deg"]["min"], lim["strict_dir_tol_deg"]["max"])
+            strict_len := this._ClampNum(this._CfgGet(cfg, "strict_len_tol_mm", lim["strict_len_tol_mm"]["default"]), lim["strict_len_tol_mm"]["min"], lim["strict_len_tol_mm"]["max"])
             this._ctl_len_tol.Value := this._FmtNum(len_tol, 4)
             this._ctl_dir_tol.Value := this._FmtNum(dir_tol, 4)
             this._ctl_strict_len.Value := this._FmtNum(strict_len, 4)
 
-            c0 := this._ClampNum(this._CfgGet(cfg, "sharp_angle_tol_deg", 5.0), 0.5, 89.0)
+            c0 := this._ClampNum(this._CfgGet(cfg, "sharp_angle_tol_deg", lim["sharp_angle_tol_deg"]["default"]), lim["sharp_angle_tol_deg"]["min"], lim["sharp_angle_tol_deg"]["max"])
             this._ctl_c0_slider.Value := Integer(Round(c0 * 10))
             this._ctl_c0_edit.Value := Format("{1:.1f} °", c0)
 
             keep_unknown := this._ToBool(this._CfgGet(cfg, "keep_unknown_sharp", true))
             this._ctl_unknown_strategy.Choose(keep_unknown ? 1 : 2)
 
-            max_edges := this._ClampInt(this._CfgGet(cfg, "max_edges", 800), 50, 5000)
-            max_ms := this._ClampInt(this._CfgGet(cfg, "max_ms", 2000), 200, 15000)
+            max_edges := this._ClampInt(this._CfgGet(cfg, "max_edges", lim["max_edges"]["default"]), lim["max_edges"]["min"], lim["max_edges"]["max"])
+            max_ms := this._ClampInt(this._CfgGet(cfg, "max_ms", lim["max_ms"]["default"]), lim["max_ms"]["min"], lim["max_ms"]["max"])
             this._ctl_max_edges.Value := String(max_edges)
             this._ctl_max_ms.Value := String(max_ms)
 
@@ -423,7 +460,7 @@ class CatiaPropsDialog extends Gui {
         return v
     }
 
-    _ReadLenTol(text, label) {
+    _ReadLenTol(text, label, minv := -1.0, maxv := 1000.0) {
         s := Trim(String(text))
         s := StrReplace(s, "mm", "")
         s := Trim(s)
@@ -431,22 +468,23 @@ class CatiaPropsDialog extends Gui {
             throw Error(label . " 需为数字")
         v := Round(s + 0.0, 4)
         if (v < 0)
-            return -1.0
-        if (v > 1000.0)
-            return 1000.0
+            return minv
+        if (v > maxv)
+            return maxv
         return v
     }
 
     _BuildCfgFromControls() {
-        poll_ms := this._ReadNumber(this._ctl_poll.Value, "轮询间隔", 100, 2000, true)
-        debounce_ms := this._ReadNumber(this._ctl_debounce.Value, "悬停防抖", 50, 2000, true)
-        angle := this._ReadNumber(this._ctl_angle_edit.Value, "拔模角度容差", 0.0, 89.0, false)
-        len_tol := this._ReadLenTol(this._ctl_len_tol.Value, "长度容差")
-        dir_tol := this._ReadNumber(this._ctl_dir_tol.Value, "严格平行容差", 0.01, 10.0, false)
-        strict_len := this._ReadNumber(this._ctl_strict_len.Value, "严格等长容差", 0.001, 10.0, false)
-        c0 := this._ReadNumber(this._ctl_c0_edit.Value, "C0 折角阈值", 0.5, 89.0, false)
-        max_edges := this._ReadNumber(this._ctl_max_edges.Value, "候选边数熔断上限", 50, 5000, true)
-        max_ms := this._ReadNumber(this._ctl_max_ms.Value, "扫描超时熔断", 200, 15000, true)
+        lim := this._GetLimits()
+        poll_ms := this._ReadNumber(this._ctl_poll.Value, "轮询间隔", lim["poll_ms"]["min"], lim["poll_ms"]["max"], true)
+        debounce_ms := this._ReadNumber(this._ctl_debounce.Value, "悬停防抖", lim["debounce_ms"]["min"], lim["debounce_ms"]["max"], true)
+        angle := this._ReadNumber(this._ctl_angle_edit.Value, "拔模角度容差", lim["angle_tol_deg"]["min"], lim["angle_tol_deg"]["max"], false)
+        len_tol := this._ReadLenTol(this._ctl_len_tol.Value, "长度容差", lim["len_tol_mm"]["min"], lim["len_tol_mm"]["max"])
+        dir_tol := this._ReadNumber(this._ctl_dir_tol.Value, "严格平行容差", lim["strict_dir_tol_deg"]["min"], lim["strict_dir_tol_deg"]["max"], false)
+        strict_len := this._ReadNumber(this._ctl_strict_len.Value, "严格等长容差", lim["strict_len_tol_mm"]["min"], lim["strict_len_tol_mm"]["max"], false)
+        c0 := this._ReadNumber(this._ctl_c0_edit.Value, "C0 折角阈值", lim["sharp_angle_tol_deg"]["min"], lim["sharp_angle_tol_deg"]["max"], false)
+        max_edges := this._ReadNumber(this._ctl_max_edges.Value, "候选边数熔断上限", lim["max_edges"]["min"], lim["max_edges"]["max"], true)
+        max_ms := this._ReadNumber(this._ctl_max_ms.Value, "扫描超时熔断", lim["max_ms"]["min"], lim["max_ms"]["max"], true)
 
         graphic_dir := CatiaPathProbe.ResolveGraphicDir(Trim(String(this._ctl_graphic_dir.Value)))
 
@@ -669,6 +707,9 @@ class CatiaPropsDialog extends Gui {
                 this._SetStatus("恢复默认失败：" . e.Message, true)
                 return
             }
+            this._ApplyCfgToControls(defaults)
+            this._SetStatus("已恢复默认", false)
+            return
         }
         this._ApplyCfgToControls(defaults)
         if IsObject(this._on_apply) {

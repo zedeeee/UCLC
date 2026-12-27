@@ -50,6 +50,7 @@ class CatiaEdgeAdvisor {
     static _active_similar_mode := ""
     static _last_similar_shift := false
     static _param_save_timer_fn := ""
+    static _param_save_pending := false
     static _param_reapply_timer_fn := ""
     static _param_reapply_inst_key := ""
     static _loop_plan := ""
@@ -71,7 +72,7 @@ class CatiaEdgeAdvisor {
     ; ---------------- 配置 ----------------
 
     static _DefaultCfg() {
-        return Map(
+        def := Map(
             "scope", "body",
             "angle_tol_deg", 5.0,
             "len_tol_mm", 0.1,
@@ -87,6 +88,20 @@ class CatiaEdgeAdvisor {
             "max_ms", 3500,
             "b27_graphic_dir", ""
         )
+        if IsSet(AppSettings) && AppSettings.HasMethod("GetDefaultEdgeAdvisorConfig") {
+            try {
+                src := AppSettings.GetDefaultEdgeAdvisorConfig()
+                if IsObject(src) {
+                    for key, def_val in def {
+                        if (key == "filter_tangent")
+                            continue
+                        def[key] := this._CfgGet(src, key, def_val)
+                    }
+                }
+            }
+        }
+        def["filter_tangent"] := true
+        return def
     }
 
     static _LoadCfg() {
@@ -290,6 +305,8 @@ class CatiaEdgeAdvisor {
                 SetTimer(this._debounce_timer_fn, 0)
         } catch {
         }
+        if (this._param_save_pending)
+            this._FlushCfgSave()
         try {
             if IsObject(this._param_save_timer_fn)
                 SetTimer(this._param_save_timer_fn, 0)
@@ -962,25 +979,12 @@ class CatiaEdgeAdvisor {
 
     static _ApplyDialogConfig(new_cfg) {
         normalized := this._NormalizeCfg(new_cfg)
-        saved := false
         if IsSet(AppSettings) {
-            try {
-                AppSettings.SaveEdgeAdvisorConfig(normalized)
-                saved := true
-            } catch as e {
-                saved := false
-            }
-            if (!saved) {
-                try {
-                    if IsObject(AppSettings.config_obj) {
-                        AppSettings.config_obj["EdgeAdvisor"] := normalized
-                        AppSettings.FlushConfig()
-                    }
-                } catch as e {
-                }
-            }
+            AppSettings.SaveEdgeAdvisorConfig(normalized)
+            this._local_cfg_override := ""
+        } else {
+            this._local_cfg_override := normalized
         }
-        this._local_cfg_override := saved ? "" : normalized
         this.ReloadConfig()
         if IsObject(this._hud) {
             try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, this._active_hwnd))
@@ -1923,6 +1927,10 @@ class CatiaEdgeAdvisor {
         ; 防抖落盘 450ms
         if !IsObject(this._param_save_timer_fn)
             this._param_save_timer_fn := ObjBindMethod(this, "_FlushCfgSave")
+        this._param_save_pending := true
+        if IsSet(AppSettings) && AppSettings.HasMethod("RegisterPendingFlush") {
+            try AppSettings.RegisterPendingFlush("edge_advisor_cfg", ObjBindMethod(this, "_FlushPendingIfDirty"))
+        }
         try SetTimer(this._param_save_timer_fn, 0)
         try SetTimer(this._param_save_timer_fn, -450)
 
@@ -1941,11 +1949,30 @@ class CatiaEdgeAdvisor {
         }
     }
 
+    static _FlushPendingIfDirty() {
+        if (this._param_save_pending)
+            this._FlushCfgSave()
+    }
+
     static _FlushCfgSave() {
+        try {
+            if IsObject(this._param_save_timer_fn)
+                SetTimer(this._param_save_timer_fn, 0)
+        } catch {
+        }
+        if !IsSet(AppSettings)
+            return
         if !IsObject(this._cfg)
             return
-        if IsSet(AppSettings) {
-            try AppSettings.SaveEdgeAdvisorConfig(this._cfg)
+        try {
+            AppSettings.SaveEdgeAdvisorConfig(this._cfg)
+            this._param_save_pending := false
+            if AppSettings.HasMethod("UnregisterPendingFlush")
+                AppSettings.UnregisterPendingFlush("edge_advisor_cfg")
+        } catch as err {
+            if IsSet(Logger)
+                Logger.info("保存选边推荐参数失败: " . err.Message)
+            this._status_text := "保存选边推荐参数失败: " . err.Message
         }
     }
 

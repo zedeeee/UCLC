@@ -35,6 +35,7 @@ class UCLCApp {
     Run() {
         DpiMonitorHelper.EnablePerMonitorV2()
         AppSettings.Init()
+        FeatureMatcher.InitFromConfig()
         add_coustom_tray_menu()
 
         this.check_commands_config()
@@ -66,6 +67,7 @@ class UCLCApp {
         HudRuntime.SyncWithSettings()
         ActionRegistry.Init()
         ActionRegistry.SyncResidents()
+        OnExit((*) => AppSettings.FlushPendingConfig())
         OnExit((*) => ActionRegistry.ShutdownResidents())
         OnExit((*) => HudRuntime.Shutdown())
         OnExit((*) => WinEventHook.Stop())
@@ -102,8 +104,12 @@ class UCLCApp {
 
     check_commands_config() {
         if (!FileExist(AppSettings.commands_json_path)) {
+            cmd_file_name := ""
+            SplitPath(AppSettings.commands_json_path, &cmd_file_name)
+            if (cmd_file_name == "")
+                cmd_file_name := "commands.json"
             MsgBox(
-                "未找到主配置文件 (commands.json)，且默认配置模板 (data\commands.example.json) 也缺失！`n"
+                "未找到主配置文件 (" cmd_file_name ")，且默认配置模板 (data\commands.example.json) 也缺失！`n"
                 "请检查程序包完整性后重试。", "UCLC - 配置文件缺失", 16
             )
             ExitApp
@@ -144,7 +150,6 @@ class UCLCApp {
     }
 }
 
-FeatureMatcher.Init(A_AppData "\UCLC\vector_nodes.json")
 app := UCLCApp()
 app.Run()
 
@@ -289,7 +294,7 @@ RAlt & MButton::
     }
 }
 
-#HotIf (AppSettings.config_obj.Has("CatiaMButton") && Integer(AppSettings.config_obj["CatiaMButton"]["Enabled"]) && CATIAInstance.is_catia_dialog_context())
+#HotIf (AppSettings.config_obj.Has("CatiaMButton") && Type(AppSettings.config_obj["CatiaMButton"]) == "Map" && AppSettings.config_obj["CatiaMButton"].Has("Enabled") && AppSettings.ToBoolInt(AppSettings.config_obj["CatiaMButton"]["Enabled"], 0) && CATIAInstance.is_catia_dialog_context())
 !MButton:: CATIAInstance.click_dialog_confirm_button()
 +MButton:: CATIAInstance.click_dialog_preview_button()
 #HotIf

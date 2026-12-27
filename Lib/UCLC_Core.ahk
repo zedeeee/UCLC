@@ -5,7 +5,7 @@
 
 ;-==== [ 状态管理模块: StateManager (.state) ] ====-
 class StateManager {
-    static StateFile => (AppSettings.ConfigDir != "" ? AppSettings.ConfigDir : AppSettings.DefaultConfigDir) "\.state"
+    static StateFile => AppSettings.DefaultConfigDir "\.state"
     static _state_obj := Map()
     static _loaded := false
 
@@ -16,10 +16,9 @@ class StateManager {
         if FileExist(this.StateFile) {
             try {
                 text := FileRead(this.StateFile, "UTF-8")
-                this._state_obj := JSON.parse(text)
-                if (!IsObject(this._state_obj))
-                    this._state_obj := Map()
-            } catch {
+                parsed := JSON.parse(text)
+                this._state_obj := (Type(parsed) == "Map") ? parsed : Map()
+            } catch Error as err {
                 this._state_obj := Map()
             }
         }
@@ -39,14 +38,7 @@ class StateManager {
             this._state_obj[key] := value
         }
         try {
-            dir := (AppSettings.ConfigDir != "" ? AppSettings.ConfigDir : AppSettings.DefaultConfigDir)
-            if (!DirExist(dir))
-                DirCreate(dir)
-            if FileExist(this.StateFile . ".bak")
-                try FileDelete(this.StateFile . ".bak")
-            if FileExist(this.StateFile)
-                FileDelete(this.StateFile)
-            FileAppend(JSON.stringify(this._state_obj), this.StateFile, "UTF-8")
+            AppSettings._atomic_write(this.StateFile, JSON.stringify(this._state_obj))
         } catch Error as e {
             Logger.info("保存 .state 状态文件失败: " . e.Message)
         }
@@ -64,6 +56,7 @@ class AppSettings {
     static commands_obj := Map()
     static alias_obj := Map()
     static hotkey_obj := Map()
+    static _pending_flushes := Map()
 
     static DEBUG_I := ""
     static workbench_list := Map()
@@ -284,20 +277,595 @@ class AppSettings {
     static EdgeAdvisor_MaxMs := 0
     static EdgeAdvisor_B27GraphicDir := ""
 
+    static GetEdgeAdvisorLimits() {
+        return Map(
+            "angle_tol_deg", Map("min", 0.0, "max", 89.0, "default", 5.0),
+            "len_tol_mm", Map("min", -1.0, "max", 1000.0, "default", 0.1),
+            "sharp_angle_tol_deg", Map("min", 0.5, "max", 89.0, "default", 5.0),
+            "strict_dir_tol_deg", Map("min", 0.01, "max", 10.0, "default", 0.1),
+            "strict_len_tol_mm", Map("min", 0.001, "max", 10.0, "default", 0.01),
+            "debounce_ms", Map("min", 50, "max", 2000, "default", 200),
+            "poll_ms", Map("min", 100, "max", 2000, "default", 200),
+            "max_edges", Map("min", 50, "max", 10000, "default", 2500),
+            "max_ms", Map("min", 200, "max", 20000, "default", 3500)
+        )
+    }
+
+    static ToBoolInt(val, fallback := 0) {
+        t := Type(val)
+        if (t == "Integer")
+            return val != 0 ? 1 : 0
+        if (t == "Float")
+            return val != 0 ? 1 : 0
+        if (t == "String") {
+            s := Trim(val, " `t`r`n")
+            if (s == "")
+                return fallback ? 1 : 0
+            low := StrLower(s)
+            if (low == "true" || low == "yes" || low == "on")
+                return 1
+            if (low == "false" || low == "no" || low == "off")
+                return 0
+            if IsNumber(s)
+                return Number(s) != 0 ? 1 : 0
+            return fallback ? 1 : 0
+        }
+        return fallback ? 1 : 0
+    }
+
+    static NormalizeDirPath(dir_path) {
+        s := Trim(String(dir_path), " `t`r`n")
+        if (s == "")
+            return ""
+        s := StrReplace(s, "/", "\")
+        try {
+            capacity := 32768
+            buf := Buffer(capacity * 2, 0)
+            len := DllCall("GetFullPathNameW", "Str", s, "UInt", capacity, "Ptr", buf.Ptr, "Ptr", 0, "UInt")
+            if (len > 0 && len < capacity) {
+                full := StrGet(buf.Ptr, len, "UTF-16")
+                if (full != "")
+                    s := StrReplace(full, "/", "\")
+            }
+        } catch Error as err {
+            ; GetFullPathNameW unavailable: keep normalized input path
+        }
+        while (StrLen(s) > 3 && SubStr(s, -1) == "\")
+            s := SubStr(s, 1, StrLen(s) - 1)
+        return s
+    }
+
+    static PathsEqual(p1, p2) {
+        return StrCompare(this.NormalizeDirPath(p1), this.NormalizeDirPath(p2), false) == 0
+    }
+
+    static IsUsingCustomConfigDir() {
+        return this.ConfigDir != "" && !this.PathsEqual(this.ConfigDir, this.DefaultConfigDir)
+    }
+
+    static _DeepClone(val) {
+        t := Type(val)
+        if (t == "Map") {
+            out := Map()
+            for k, v in val
+                out[k] := this._DeepClone(v)
+            return out
+        }
+        if (t == "Array") {
+            out := []
+            for _, v in val
+                out.Push(this._DeepClone(v))
+            return out
+        }
+        if (t == "Object") {
+            out := {}
+            for k, v in val.OwnProps()
+                out.%k% := this._DeepClone(v)
+            return out
+        }
+        return val
+    }
+
+    static _ExtractLocalConfig(cfg) {
+        local_cfg := Map()
+        if (Type(cfg) != "Map")
+            return local_cfg
+        if (cfg.Has("UserConf") && Type(cfg["UserConf"]) == "Map" && cfg["UserConf"].Has("配置目录"))
+            local_cfg["UserConf"] := Map("配置目录", this._DeepClone(cfg["UserConf"]["配置目录"]))
+        if (cfg.Has("General") && Type(cfg["General"]) == "Map") {
+            gen_local := Map()
+            if cfg["General"].Has("Startup")
+                gen_local["Startup"] := this._DeepClone(cfg["General"]["Startup"])
+            if cfg["General"].Has("DesktopShortcut")
+                gen_local["DesktopShortcut"] := this._DeepClone(cfg["General"]["DesktopShortcut"])
+            if (gen_local.Count > 0)
+                local_cfg["General"] := gen_local
+        }
+        if (cfg.Has("Everything") && Type(cfg["Everything"]) == "Map" && cfg["Everything"].Has("Path"))
+            local_cfg["Everything"] := Map("Path", this._DeepClone(cfg["Everything"]["Path"]))
+        if (cfg.Has("EdgeAdvisor") && Type(cfg["EdgeAdvisor"]) == "Map" && cfg["EdgeAdvisor"].Has("b27_graphic_dir"))
+            local_cfg["EdgeAdvisor"] := Map("b27_graphic_dir", this._DeepClone(cfg["EdgeAdvisor"]["b27_graphic_dir"]))
+        return local_cfg
+    }
+
+    static _ExtractSyncConfig(cfg) {
+        sync := Map()
+        if (Type(cfg) != "Map")
+            return sync
+        local_keys := Map(
+            "UserConf", ["配置目录"],
+            "General", ["Startup", "DesktopShortcut"],
+            "Everything", ["Path"],
+            "EdgeAdvisor", ["b27_graphic_dir"]
+        )
+        for section, val in cfg {
+            if (Type(val) != "Map" || !local_keys.Has(section)) {
+                sync[section] := this._DeepClone(val)
+                continue
+            }
+            skip := Map()
+            for k in local_keys[section]
+                skip[k] := true
+            copy := Map()
+            for k, v in val {
+                if (!skip.Has(k))
+                    copy[k] := this._DeepClone(v)
+            }
+            if (copy.Count > 0)
+                sync[section] := copy
+        }
+        return sync
+    }
+
+    static _MergeConfigLayers(sync_cfg, local_cfg) {
+        result := this._ExtractSyncConfig(sync_cfg)
+        local_layer := this._ExtractLocalConfig(local_cfg)
+        for section, local_section in local_layer {
+            if (result.Has(section) && Type(result[section]) == "Map" && Type(local_section) == "Map") {
+                target := result[section]
+                for k, v in local_section
+                    target[k] := this._DeepClone(v)
+                result[section] := target
+            } else {
+                result[section] := this._DeepClone(local_section)
+            }
+        }
+        return result
+    }
+
+    static _CreateDefaultConfig() {
+        return Map(
+            "通用", Map("DEBUG", 0),
+            "UserConf", Map("命令配置", "commands.json", "配置目录", ""),
+            "Everything", Map("Enabled", 0, "Path", "", "Hotkey", ""),
+            "AutoIME", Map(
+                "AUTOCAD", "ACAD.exe",
+                "CATIA", "CNEXT.exe"
+            ),
+            "General", Map("Startup", 0, "DesktopShortcut", 0),
+            "Updater", Map("Enabled", 1, "Channel", "Release")
+        )
+    }
+
+    static _IsCorruptResetResult(val) {
+        return IsObject(val) && Type(val) == "Object" && val.HasOwnProp("__corrupt_reset") && val.__corrupt_reset
+    }
+
+    static _ValidateJsonSyntax(text) {
+        s := String(text)
+        len := StrLen(s)
+        pos := 1
+        quote := Chr(34)
+        bslash := Chr(92)
+
+        if (len > 0 && Ord(SubStr(s, 1, 1)) == 0xFEFF)
+            pos := 2
+
+        is_digit(ch) {
+            return InStr("0123456789", ch) > 0
+        }
+
+        skip_ws() {
+            while (pos <= len) {
+                ch := SubStr(s, pos, 1)
+                if (ch == " " || ch == "`t" || ch == "`r" || ch == "`n")
+                    pos += 1
+                else
+                    break
+            }
+        }
+
+        parse_string() {
+            pos += 1
+            while (pos <= len) {
+                ch := SubStr(s, pos, 1)
+                if (ch == quote) {
+                    pos += 1
+                    return
+                }
+                if (ch == bslash) {
+                    pos += 1
+                    if (pos > len)
+                        throw Error("JSON 语法错误，位置 " pos)
+                    esc := SubStr(s, pos, 1)
+                    if (esc == quote || esc == bslash || esc == "/" || esc == "b" || esc == "f" || esc == "n" || esc == "r" || esc == "t") {
+                        pos += 1
+                        continue
+                    }
+                    if (esc == "u") {
+                        if (pos + 4 > len)
+                            throw Error("JSON 语法错误，位置 " pos)
+                        Loop 4 {
+                            hch := SubStr(s, pos + A_Index, 1)
+                            if (InStr("0123456789abcdefABCDEF", hch) == 0)
+                                throw Error("JSON 语法错误，位置 " (pos + A_Index))
+                        }
+                        pos += 5
+                        continue
+                    }
+                    throw Error("JSON 语法错误，位置 " pos)
+                }
+                if (Ord(ch) < 0x20)
+                    throw Error("JSON 语法错误，位置 " pos)
+                pos += 1
+            }
+            throw Error("JSON 语法错误，位置 " pos)
+        }
+
+        parse_number() {
+            if (pos <= len && SubStr(s, pos, 1) == "-")
+                pos += 1
+            if (pos > len)
+                throw Error("JSON 语法错误，位置 " pos)
+            ch := SubStr(s, pos, 1)
+            if (ch == "0") {
+                pos += 1
+            } else if (is_digit(ch)) {
+                pos += 1
+                while (pos <= len && is_digit(SubStr(s, pos, 1)))
+                    pos += 1
+            } else {
+                throw Error("JSON 语法错误，位置 " pos)
+            }
+            if (pos <= len && SubStr(s, pos, 1) == ".") {
+                pos += 1
+                if (pos > len || !is_digit(SubStr(s, pos, 1)))
+                    throw Error("JSON 语法错误，位置 " pos)
+                while (pos <= len && is_digit(SubStr(s, pos, 1)))
+                    pos += 1
+            }
+            if (pos <= len) {
+                e := SubStr(s, pos, 1)
+                if (e == "e" || e == "E") {
+                    pos += 1
+                    if (pos <= len) {
+                        sign := SubStr(s, pos, 1)
+                        if (sign == "+" || sign == "-")
+                            pos += 1
+                    }
+                    if (pos > len || !is_digit(SubStr(s, pos, 1)))
+                        throw Error("JSON 语法错误，位置 " pos)
+                    while (pos <= len && is_digit(SubStr(s, pos, 1)))
+                        pos += 1
+                }
+            }
+        }
+
+        parse_literal(word) {
+            wlen := StrLen(word)
+            if (pos + wlen - 1 > len || SubStr(s, pos, wlen) !== word)
+                throw Error("JSON 语法错误，位置 " pos)
+            pos += wlen
+        }
+
+        parse_object() {
+            pos += 1
+            skip_ws()
+            if (pos <= len && SubStr(s, pos, 1) == "}") {
+                pos += 1
+                return
+            }
+            loop {
+                skip_ws()
+                if (pos > len || SubStr(s, pos, 1) != quote)
+                    throw Error("JSON 语法错误，位置 " pos)
+                parse_string()
+                skip_ws()
+                if (pos > len || SubStr(s, pos, 1) != ":")
+                    throw Error("JSON 语法错误，位置 " pos)
+                pos += 1
+                skip_ws()
+                parse_value()
+                skip_ws()
+                if (pos > len)
+                    throw Error("JSON 语法错误，位置 " pos)
+                ch := SubStr(s, pos, 1)
+                if (ch == "}") {
+                    pos += 1
+                    return
+                }
+                if (ch != ",")
+                    throw Error("JSON 语法错误，位置 " pos)
+                pos += 1
+            }
+        }
+
+        parse_array() {
+            pos += 1
+            skip_ws()
+            if (pos <= len && SubStr(s, pos, 1) == "]") {
+                pos += 1
+                return
+            }
+            loop {
+                skip_ws()
+                parse_value()
+                skip_ws()
+                if (pos > len)
+                    throw Error("JSON 语法错误，位置 " pos)
+                ch := SubStr(s, pos, 1)
+                if (ch == "]") {
+                    pos += 1
+                    return
+                }
+                if (ch != ",")
+                    throw Error("JSON 语法错误，位置 " pos)
+                pos += 1
+            }
+        }
+
+        parse_value() {
+            skip_ws()
+            if (pos > len)
+                throw Error("JSON 语法错误，位置 " pos)
+            ch := SubStr(s, pos, 1)
+            if (ch == "{") {
+                parse_object()
+            } else if (ch == "[") {
+                parse_array()
+            } else if (ch == quote) {
+                parse_string()
+            } else if (ch == "t") {
+                parse_literal("true")
+            } else if (ch == "f") {
+                parse_literal("false")
+            } else if (ch == "n") {
+                parse_literal("null")
+            } else if (ch == "-" || is_digit(ch)) {
+                parse_number()
+            } else {
+                throw Error("JSON 语法错误，位置 " pos)
+            }
+        }
+
+        skip_ws()
+        parse_value()
+        skip_ws()
+        if (pos <= len)
+            throw Error("JSON 语法错误，位置 " pos)
+        return true
+    }
+
+    static _LoadJsonFileStrict(filepath, label, allow_prompt := true, expected_type := "Map") {
+        try {
+            if (!FileExist(filepath))
+                throw Error("文件不存在")
+            text := FileRead(filepath, "UTF-8")
+            if (Trim(text) == "")
+                throw Error("文件内容为空")
+            this._ValidateJsonSyntax(text)
+            parsed := JSON.parse(text)
+            actual_type := Type(parsed)
+            if (expected_type == "Array") {
+                if (actual_type != "Array")
+                    throw Error("顶层类型应为 Array，实际为 " actual_type)
+            } else {
+                if (actual_type != "Map")
+                    throw Error("顶层类型应为 Map，实际为 " actual_type)
+            }
+            return parsed
+        } catch Error as err {
+            err_msg := err.Message
+            if (!allow_prompt)
+                throw Error("解析 " label " 失败 (" filepath "): " err_msg)
+            backup_path := filepath ".corrupt." FormatTime(A_Now, "yyyyMMddHHmmss")
+            prompt := label " 配置文件已损坏，无法解析：`n" filepath "`n`n错误信息：" err_msg "`n`n是否将损坏文件备份为：`n" backup_path "`n并重置为默认配置？`n`n选择“是”备份并重置；选择“否”退出程序。"
+            res := MsgBox(prompt, "UCLC - 配置文件损坏", "YesNo Icon!")
+            if (res == "Yes") {
+                if FileExist(filepath) {
+                    try {
+                        FileCopy(filepath, backup_path, true)
+                    } catch Error as bak_err {
+                        MsgBox("备份损坏文件失败：" bak_err.Message "`n`n为避免覆盖原始文件，程序将退出。", "UCLC - 配置文件损坏", "Iconx")
+                        ExitApp
+                    }
+                }
+                return {__corrupt_reset: true, filepath: filepath, backup_path: backup_path}
+            }
+            ExitApp
+        }
+    }
+
+    static _MakeCommandDedupeKey(cmd) {
+        if (!IsObject(cmd))
+            return "||"
+        command := ""
+        callback := ""
+        args_val := ""
+        if (cmd is Map) {
+            if cmd.Has("command")
+                command := cmd["command"]
+            if cmd.Has("callback")
+                callback := cmd["callback"]
+            if cmd.Has("args")
+                args_val := cmd["args"]
+        } else {
+            if cmd.HasOwnProp("command")
+                command := cmd.command
+            if cmd.HasOwnProp("callback")
+                callback := cmd.callback
+            if cmd.HasOwnProp("args")
+                args_val := cmd.args
+        }
+        args_key := ""
+        if (Type(args_val) == "Array") {
+            if (args_val.Length > 0)
+                args_key := JSON.stringify(args_val)
+        } else if IsObject(args_val) {
+            args_key := JSON.stringify(args_val)
+        } else if (args_val != "") {
+            args_key := String(args_val)
+        }
+        return Trim(String(command)) . "|" . args_key . "|" . Trim(String(callback))
+    }
+
+    static MigrateLegacyChineseWorkbenches(cmd_obj) {
+        new_obj := Map()
+        migrated := false
+        merged_count := 0
+        if (Type(cmd_obj) != "Map")
+            return {obj: new_obj, migrated: false, merged_count: 0}
+        for k, v in cmd_obj {
+            if (k == "_comment") {
+                new_obj[k] := v
+                continue
+            }
+            id := this.GetWbIdByUI(k)
+            if (id != k)
+                migrated := true
+            if (new_obj.Has(id) && Type(new_obj[id]) == "Array" && Type(v) == "Array") {
+                target := new_obj[id]
+                if (id == k) {
+                    ; 目标 ID 原生数组优先，先前由中文键迁入的命令随后去重追加
+                    merged := []
+                    for existing in v
+                        merged.Push(existing)
+                    existing_keys := Map()
+                    for existing in merged
+                        existing_keys[this._MakeCommandDedupeKey(existing)] := true
+                    for old_cmd in target {
+                        dk := this._MakeCommandDedupeKey(old_cmd)
+                        if (!existing_keys.Has(dk)) {
+                            merged.Push(old_cmd)
+                            existing_keys[dk] := true
+                            merged_count += 1
+                        }
+                    }
+                    new_obj[id] := merged
+                } else {
+                    existing_keys := Map()
+                    for existing in target
+                        existing_keys[this._MakeCommandDedupeKey(existing)] := true
+                    for cmd in v {
+                        dk := this._MakeCommandDedupeKey(cmd)
+                        if (!existing_keys.Has(dk)) {
+                            target.Push(cmd)
+                            existing_keys[dk] := true
+                            merged_count += 1
+                        }
+                    }
+                    new_obj[id] := target
+                }
+            } else {
+                new_obj[id] := v
+            }
+        }
+        return {obj: new_obj, migrated: migrated, merged_count: merged_count}
+    }
+
+    static RebuildCommandIndexes() {
+        this.alias_obj := Map()
+        this.hotkey_obj := Map()
+        this.workbench_list := Map()
+        if (Type(this.commands_obj) == "Map") {
+            for wb, cmdArray in this.commands_obj {
+                if (wb == "_comment" || Type(cmdArray) != "Array")
+                    continue
+                this.alias_obj[wb] := Map()
+                this.hotkey_obj[wb] := Map()
+                this.workbench_list[wb] := ""
+                for cmd in cmdArray {
+                    if !IsObject(cmd)
+                        continue
+                    aliases := []
+                    hotkeys := []
+                    if (cmd is Map) {
+                        if (cmd.Has("aliases") && Type(cmd["aliases"]) == "Array")
+                            aliases := cmd["aliases"]
+                        if (cmd.Has("hotkeys") && Type(cmd["hotkeys"]) == "Array")
+                            hotkeys := cmd["hotkeys"]
+                    } else {
+                        if (cmd.HasOwnProp("aliases") && Type(cmd.aliases) == "Array")
+                            aliases := cmd.aliases
+                        if (cmd.HasOwnProp("hotkeys") && Type(cmd.hotkeys) == "Array")
+                            hotkeys := cmd.hotkeys
+                    }
+                    for alias in aliases
+                        this.alias_obj[wb][alias] := cmd
+                    for hotkey in hotkeys
+                        this.hotkey_obj[wb][hotkey] := cmd
+                }
+            }
+        }
+        this.BuildHudIndex()
+    }
+
+    static MigrateLegacyVectorNodes() {
+        if (Type(this.config_obj) != "Map")
+            this.config_obj := Map()
+        legacy_path := this.DefaultConfigDir "\vector_nodes.json"
+        if (!FileExist(legacy_path) || this.config_obj.Has("WindowRules"))
+            return false
+        raw_list := ""
+        try {
+            raw_list := this._LoadJsonFileStrict(legacy_path, "vector_nodes.json", false, "Array")
+        } catch Error as err {
+            Logger.info("迁移旧版 vector_nodes.json 失败，保留原文件: " . err.Message)
+            return false
+        }
+        sanitized := []
+        for item in raw_list {
+            if !IsObject(item)
+                continue
+            rec := Map()
+            for field in ["id", "label", "exe", "class_raw", "title_raw"] {
+                val := ""
+                if (item is Map) {
+                    if item.Has(field)
+                        val := item[field]
+                } else if item.HasOwnProp(field) {
+                    val := item.%field%
+                }
+                rec[field] := val
+            }
+            sanitized.Push(rec)
+        }
+        this.config_obj["WindowRules"] := sanitized
+        this.FlushConfig()
+        bak_path := legacy_path ".bak"
+        try {
+            FileMove(legacy_path, bak_path, 1)
+        } catch Error as err {
+            Logger.info("重命名旧版 vector_nodes.json 失败: " . err.Message)
+        }
+        return true
+    }
+
     static GetDefaultEdgeAdvisorConfig() {
+        lim := this.GetEdgeAdvisorLimits()
         return {
             scope: "body",
-            angle_tol_deg: 5.0,
-            len_tol_mm: 0.1,
-            sharp_angle_tol_deg: 5.0,
-            strict_dir_tol_deg: 0.1,
-            strict_len_tol_mm: 0.01,
+            angle_tol_deg: lim["angle_tol_deg"]["default"],
+            len_tol_mm: lim["len_tol_mm"]["default"],
+            sharp_angle_tol_deg: lim["sharp_angle_tol_deg"]["default"],
+            strict_dir_tol_deg: lim["strict_dir_tol_deg"]["default"],
+            strict_len_tol_mm: lim["strict_len_tol_mm"]["default"],
             keep_unknown_sharp: true,
             allow_dialog_mode: false,
-            debounce_ms: 200,
-            poll_ms: 200,
-            max_edges: 2500,
-            max_ms: 3500,
+            debounce_ms: lim["debounce_ms"]["default"],
+            poll_ms: lim["poll_ms"]["default"],
+            max_edges: lim["max_edges"]["default"],
+            max_ms: lim["max_ms"]["default"],
             b27_graphic_dir: ""
         }
     }
@@ -328,37 +896,37 @@ class AppSettings {
 
     static NormalizeEdgeAdvisorConfig(raw) {
         d := this.GetDefaultEdgeAdvisorConfig()
+        lim := this.GetEdgeAdvisorLimits()
         getv := (k, fb) => (Type(raw) == "Map" ? (raw.Has(k) ? raw[k] : fb) : (IsObject(raw) && HasProp(raw, k) ? raw.%k% : fb))
         scope := "body"
-        keep_raw := getv("keep_unknown_sharp", d.keep_unknown_sharp)
-        keep_unknown := IsNumber(keep_raw) ? (Number(keep_raw) != 0) : (StrLower(Trim(String(keep_raw))) != "false" && StrLower(Trim(String(keep_raw))) != "0")
-        dlg_raw := getv("allow_dialog_mode", d.allow_dialog_mode)
-        allow_dlg := IsNumber(dlg_raw) ? (Number(dlg_raw) != 0) : (StrLower(Trim(String(dlg_raw))) == "true" || StrLower(Trim(String(dlg_raw))) == "1")
-        len_raw := Trim(String(getv("len_tol_mm", d.len_tol_mm)))
-        len_tol := d.len_tol_mm
+        keep_unknown := this.ToBoolInt(getv("keep_unknown_sharp", d.keep_unknown_sharp), 1) ? true : false
+        allow_dlg := this.ToBoolInt(getv("allow_dialog_mode", d.allow_dialog_mode), 0) ? true : false
+        len_lim := lim["len_tol_mm"]
+        len_raw := Trim(String(getv("len_tol_mm", len_lim["default"])))
+        len_tol := len_lim["default"]
         if (len_raw != "" && IsNumber(len_raw)) {
             len_n := Number(len_raw)
             if (len_n < 0)
-                len_tol := -1.0
-            else if (len_n > 1000.0)
-                len_tol := 1000.0
+                len_tol := len_lim["min"]
+            else if (len_n > len_lim["max"])
+                len_tol := len_lim["max"]
             else
                 len_tol := len_n
         }
         b27_dir := Trim(String(getv("b27_graphic_dir", d.b27_graphic_dir)))
         return {
             scope: scope,
-            angle_tol_deg: this._ClampFloat(getv("angle_tol_deg", d.angle_tol_deg), 0.0, 89.0, d.angle_tol_deg),
+            angle_tol_deg: this._ClampFloat(getv("angle_tol_deg", lim["angle_tol_deg"]["default"]), lim["angle_tol_deg"]["min"], lim["angle_tol_deg"]["max"], lim["angle_tol_deg"]["default"]),
             len_tol_mm: len_tol,
-            sharp_angle_tol_deg: this._ClampFloat(getv("sharp_angle_tol_deg", d.sharp_angle_tol_deg), 0.5, 89.0, d.sharp_angle_tol_deg),
-            strict_dir_tol_deg: this._ClampFloat(getv("strict_dir_tol_deg", d.strict_dir_tol_deg), 0.01, 10.0, d.strict_dir_tol_deg),
-            strict_len_tol_mm: this._ClampFloat(getv("strict_len_tol_mm", d.strict_len_tol_mm), 0.001, 10.0, d.strict_len_tol_mm),
+            sharp_angle_tol_deg: this._ClampFloat(getv("sharp_angle_tol_deg", lim["sharp_angle_tol_deg"]["default"]), lim["sharp_angle_tol_deg"]["min"], lim["sharp_angle_tol_deg"]["max"], lim["sharp_angle_tol_deg"]["default"]),
+            strict_dir_tol_deg: this._ClampFloat(getv("strict_dir_tol_deg", lim["strict_dir_tol_deg"]["default"]), lim["strict_dir_tol_deg"]["min"], lim["strict_dir_tol_deg"]["max"], lim["strict_dir_tol_deg"]["default"]),
+            strict_len_tol_mm: this._ClampFloat(getv("strict_len_tol_mm", lim["strict_len_tol_mm"]["default"]), lim["strict_len_tol_mm"]["min"], lim["strict_len_tol_mm"]["max"], lim["strict_len_tol_mm"]["default"]),
             keep_unknown_sharp: keep_unknown,
             allow_dialog_mode: allow_dlg,
-            debounce_ms: this._ClampInt(getv("debounce_ms", d.debounce_ms), 50, 2000, d.debounce_ms),
-            poll_ms: this._ClampInt(getv("poll_ms", d.poll_ms), 100, 2000, d.poll_ms),
-            max_edges: this._ClampInt(getv("max_edges", d.max_edges), 50, 10000, d.max_edges),
-            max_ms: this._ClampInt(getv("max_ms", d.max_ms), 200, 20000, d.max_ms),
+            debounce_ms: this._ClampInt(getv("debounce_ms", lim["debounce_ms"]["default"]), lim["debounce_ms"]["min"], lim["debounce_ms"]["max"], lim["debounce_ms"]["default"]),
+            poll_ms: this._ClampInt(getv("poll_ms", lim["poll_ms"]["default"]), lim["poll_ms"]["min"], lim["poll_ms"]["max"], lim["poll_ms"]["default"]),
+            max_edges: this._ClampInt(getv("max_edges", lim["max_edges"]["default"]), lim["max_edges"]["min"], lim["max_edges"]["max"], lim["max_edges"]["default"]),
+            max_ms: this._ClampInt(getv("max_ms", lim["max_ms"]["default"]), lim["max_ms"]["min"], lim["max_ms"]["max"], lim["max_ms"]["default"]),
             b27_graphic_dir: b27_dir
         }
     }
@@ -398,6 +966,23 @@ class AppSettings {
     }
 
     static SaveEdgeAdvisorConfig(new_cfg) {
+        if (Type(this.config_obj) != "Map")
+            this.config_obj := Map()
+        had_ea := this.config_obj.Has("EdgeAdvisor")
+        prev_ea := had_ea ? this._DeepClone(this.config_obj["EdgeAdvisor"]) : ""
+        prev_scope := this.EdgeAdvisor_Scope
+        prev_angle := this.EdgeAdvisor_AngleTolDeg
+        prev_len := this.EdgeAdvisor_LenTolMm
+        prev_sharp := this.EdgeAdvisor_SharpAngleTolDeg
+        prev_strict_dir := this.EdgeAdvisor_StrictDirTolDeg
+        prev_strict_len := this.EdgeAdvisor_StrictLenTolMm
+        prev_keep := this.EdgeAdvisor_KeepUnknownSharp
+        prev_dialog := this.EdgeAdvisor_AllowDialogMode
+        prev_debounce := this.EdgeAdvisor_DebounceMs
+        prev_poll := this.EdgeAdvisor_PollMs
+        prev_max_edges := this.EdgeAdvisor_MaxEdges
+        prev_max_ms := this.EdgeAdvisor_MaxMs
+        prev_b27 := this.EdgeAdvisor_B27GraphicDir
         norm := this.NormalizeEdgeAdvisorConfig(new_cfg)
         this._ApplyEdgeAdvisorNorm(norm)
         this.config_obj["EdgeAdvisor"] := Map(
@@ -415,18 +1000,112 @@ class AppSettings {
             "max_ms", norm.max_ms,
             "b27_graphic_dir", norm.b27_graphic_dir
         )
-        return this.FlushConfig()
+        try {
+            this.FlushConfig()
+        } catch Error as err {
+            if (had_ea)
+                this.config_obj["EdgeAdvisor"] := prev_ea
+            else
+                this.config_obj.Delete("EdgeAdvisor")
+            this.EdgeAdvisor_Scope := prev_scope
+            this.EdgeAdvisor_AngleTolDeg := prev_angle
+            this.EdgeAdvisor_LenTolMm := prev_len
+            this.EdgeAdvisor_SharpAngleTolDeg := prev_sharp
+            this.EdgeAdvisor_StrictDirTolDeg := prev_strict_dir
+            this.EdgeAdvisor_StrictLenTolMm := prev_strict_len
+            this.EdgeAdvisor_KeepUnknownSharp := prev_keep
+            this.EdgeAdvisor_AllowDialogMode := prev_dialog
+            this.EdgeAdvisor_DebounceMs := prev_debounce
+            this.EdgeAdvisor_PollMs := prev_poll
+            this.EdgeAdvisor_MaxEdges := prev_max_edges
+            this.EdgeAdvisor_MaxMs := prev_max_ms
+            this.EdgeAdvisor_B27GraphicDir := prev_b27
+            throw err
+        }
+        return true
     }
 
     static SaveActionStates() {
+        if (Type(this.config_obj) != "Map")
+            this.config_obj := Map()
+        had_actions := this.config_obj.Has("Actions")
+        prev_actions := had_actions ? this._DeepClone(this.config_obj["Actions"]) : ""
         states_copy := Map()
         for k, v in this.Actions_States
             states_copy[String(k)] := v ? 1 : 0
         this.config_obj["Actions"] := Map(
             "States", states_copy,
-            "Disabled", this.Actions_Disabled
+            "Disabled", this._DeepClone(this.Actions_Disabled)
         )
-        return this.FlushConfig()
+        try {
+            this.FlushConfig()
+        } catch Error as err {
+            if (had_actions)
+                this.config_obj["Actions"] := prev_actions
+            else
+                this.config_obj.Delete("Actions")
+            throw err
+        }
+        return true
+    }
+
+    static SaveConfigPatch(section, updates_map) {
+        if (Type(this.config_obj) != "Map")
+            this.config_obj := Map()
+        sec := String(section)
+        had_section := this.config_obj.Has(sec)
+        prev_section := had_section ? this._DeepClone(this.config_obj[sec]) : ""
+        if (!this.config_obj.Has(sec) || Type(this.config_obj[sec]) != "Map")
+            this.config_obj[sec] := Map()
+        if (Type(updates_map) == "Map") {
+            for k, v in updates_map
+                this.config_obj[sec][k] := this._DeepClone(v)
+        } else if (Type(updates_map) == "Object") {
+            for k, v in updates_map.OwnProps()
+                this.config_obj[sec][k] := this._DeepClone(v)
+        }
+        try {
+            this.FlushConfig()
+        } catch Error as err {
+            if (had_section)
+                this.config_obj[sec] := prev_section
+            else
+                this.config_obj.Delete(sec)
+            throw err
+        }
+        return true
+    }
+
+    static RegisterPendingFlush(key, fn) {
+        if (Type(this._pending_flushes) != "Map")
+            this._pending_flushes := Map()
+        this._pending_flushes[String(key)] := fn
+    }
+
+    static UnregisterPendingFlush(key) {
+        if (Type(this._pending_flushes) != "Map")
+            return
+        k := String(key)
+        if (this._pending_flushes.Has(k))
+            this._pending_flushes.Delete(k)
+    }
+
+    static FlushPendingConfig() {
+        if (Type(this._pending_flushes) != "Map")
+            return
+        keys := []
+        for k, _ in this._pending_flushes
+            keys.Push(k)
+        for k in keys {
+            if (!this._pending_flushes.Has(k))
+                continue
+            fn := this._pending_flushes[k]
+            try {
+                fn.Call()
+            } catch Error as err {
+                Logger.info("刷新待保存配置失败 (" . k . "): " . err.Message)
+            }
+        }
     }
 
     static IsComMode() {
@@ -887,55 +1566,62 @@ class AppSettings {
             }
         }
 
-        ; 读取默认目录的全局配置
+        ; 读取默认目录的全局配置（严格校验，损坏时备份后重置）
         if (FileExist(default_config_path)) {
-            text := FileRead(default_config_path, "UTF-8")
-            this.config_obj := JSON.parse(text)
+            default_loaded := this._LoadJsonFileStrict(default_config_path, "config.json", true)
+            if (this._IsCorruptResetResult(default_loaded)) {
+                this.config_obj := this._CreateDefaultConfig()
+                this._atomic_write(default_config_path, JSON.stringify(this.config_obj))
+            } else {
+                this.config_obj := default_loaded
+            }
         } else {
-            this.config_obj := Map(
-                "通用", Map("DEBUG", "0"),
-                "UserConf", Map("命令配置", "commands.json", "配置目录", ""),
-                "Everything", Map("Enabled", "0", "Path", "", "Hotkey", ""),
-                "AutoIME", Map(
-                    "AUTOCAD", "ACAD.exe",
-                    "CATIA", "CNEXT.exe"
-                ),
-                "General", Map("Startup", "0", "DesktopShortcut", "0"),
-                "Updater", Map("Enabled", "1", "Channel", "Release")
-            )
-            FileAppend(JSON.stringify(this.config_obj), default_config_path, "UTF-8")
+            this.config_obj := this._CreateDefaultConfig()
+            this._atomic_write(default_config_path, JSON.stringify(this.config_obj))
         }
 
         ; 检查用户是否自定义了配置存储/网盘同步目录
         custom_dir := ""
-        if (this.config_obj.Has("UserConf") && this.config_obj["UserConf"].Has("配置目录")) {
-            custom_dir := Trim(this.config_obj["UserConf"]["配置目录"])
+        if (this.config_obj.Has("UserConf") && Type(this.config_obj["UserConf"]) == "Map" && this.config_obj["UserConf"].Has("配置目录")) {
+            custom_dir := Trim(String(this.config_obj["UserConf"]["配置目录"]))
         }
-        if (custom_dir != "" && DirExist(custom_dir)) {
-            this.ConfigDir := custom_dir
-        } else if (custom_dir != "") {
-            try {
-                DirCreate(custom_dir)
-                this.ConfigDir := custom_dir
-            } catch {
-                this.ConfigDir := this.DefaultConfigDir
+        custom_dir := this.NormalizeDirPath(custom_dir)
+        if (custom_dir != "" && !this.PathsEqual(custom_dir, this.DefaultConfigDir)) {
+            if !DirExist(custom_dir) {
+                try {
+                    DirCreate(custom_dir)
+                } catch Error as err {
+                    Logger.info("创建自定义配置目录失败: " . err.Message)
+                    custom_dir := ""
+                }
             }
-        } else {
-            this.ConfigDir := this.DefaultConfigDir
+            if (custom_dir != "" && !DirExist(custom_dir))
+                custom_dir := ""
         }
+        if (custom_dir != "" && !this.PathsEqual(custom_dir, this.DefaultConfigDir))
+            this.ConfigDir := custom_dir
+        else
+            this.ConfigDir := this.DefaultConfigDir
+        this.ConfigDir := this.NormalizeDirPath(this.ConfigDir)
         this.config_json_path := this.ConfigDir "\config.json"
 
-        ; 若启用外部自定义目录且存在独立 config.json，载入该同步配置
-        if (this.ConfigDir != this.DefaultConfigDir && FileExist(this.config_json_path)) {
-            try {
-                text := FileRead(this.config_json_path, "UTF-8")
-                this.config_obj := JSON.parse(text)
+        ; 若启用外部自定义目录且存在独立 config.json，载入该同步配置并与本地配置层合并（本地字段永不回灌）
+        if (this.IsUsingCustomConfigDir() && FileExist(this.config_json_path)) {
+            sync_loaded := this._LoadJsonFileStrict(this.config_json_path, "config.json", true)
+            if (this._IsCorruptResetResult(sync_loaded)) {
+                default_sync := this._ExtractSyncConfig(this._CreateDefaultConfig())
+                this.config_obj := this._MergeConfigLayers(default_sync, this.config_obj)
+                this._atomic_write(this.config_json_path, JSON.stringify(this._ExtractSyncConfig(this.config_obj)))
+            } else {
+                this.config_obj := this._MergeConfigLayers(sync_loaded, this.config_obj)
             }
         }
 
         commands_file := "commands.json"
-        if (this.config_obj.Has("UserConf") && this.config_obj["UserConf"].Has("命令配置")) {
-            commands_file := this.config_obj["UserConf"]["命令配置"]
+        if (this.config_obj.Has("UserConf") && Type(this.config_obj["UserConf"]) == "Map" && this.config_obj["UserConf"].Has("命令配置")) {
+            cf := Trim(String(this.config_obj["UserConf"]["命令配置"]))
+            if (cf != "")
+                commands_file := cf
         }
         this.commands_json_path := this.ConfigDir "\" commands_file
 
@@ -960,69 +1646,37 @@ class AppSettings {
             }
         }
 
-        ; 载入 JSON 到内存树
+        ; 载入 JSON 到内存树（严格校验，损坏时备份后仅重置命令层）
         if (FileExist(this.commands_json_path)) {
-            this.commands_obj := JSON.parse(FileRead(this.commands_json_path, "UTF-8"))
+            cmds_loaded := this._LoadJsonFileStrict(this.commands_json_path, commands_file, true)
+            if (this._IsCorruptResetResult(cmds_loaded)) {
+                this.commands_obj := Map()
+                this._atomic_write(this.commands_json_path, JSON.stringify(this.commands_obj))
+            } else {
+                this.commands_obj := cmds_loaded
+            }
         } else {
             this.commands_obj := Map()
         }
 
-        ; 自动升维（迁移）：将旧版中文名的 Key 替换为 Internal ID
-        migrated := false
-        new_commands_obj := Map()
-        for k, v in this.commands_obj {
-            if (k == "_comment") {
-                new_commands_obj[k] := v
-                continue
-            }
-            id := this.GetWbIdByUI(k)
-            if (id != k) {
-                migrated := true
-            }
-            new_commands_obj[id] := v
-        }
-
-        if (migrated) {
-            this.commands_obj := new_commands_obj
+        ; 自动升维（迁移）：将旧版中文名的 Key 替换为 Internal ID，并合并重复工作台命令
+        mig := this.MigrateLegacyChineseWorkbenches(this.commands_obj)
+        this.commands_obj := mig.obj
+        if (mig.migrated) {
             try {
                 this.FlushCommands()
-            }
-        }
-
-        ; 内存反向映射，向下兼容核心执行引擎
-        this.alias_obj := Map()
-        this.hotkey_obj := Map()
-
-        for wb, cmdArray in this.commands_obj {
-            if (wb == "_comment" || Type(cmdArray) != "Array")
-                continue
-            this.alias_obj[wb] := Map()
-            this.hotkey_obj[wb] := Map()
-
-            for cmd in cmdArray {
-                if (cmd.Has("aliases")) {
-
-                    for alias in cmd["aliases"] {
-                        this.alias_obj[wb][alias] := cmd
-                    }
-                }
-                if (cmd.Has("hotkeys")) {
-                    for hotkey in cmd["hotkeys"] {
-                        this.hotkey_obj[wb][hotkey] := cmd
-                    }
-                }
+            } catch Error as err {
+                Logger.info("迁移旧版中文工作台命令失败: " . err.Message)
             }
         }
 
         ; 读取常规设置
-        this.DEBUG_I := this.config_obj.Has("通用") && this.config_obj["通用"].Has("DEBUG") ? this.config_obj["通用"]["DEBUG"
-            ] : 0
-        this.Everything_Enabled := this.config_obj.Has("Everything") && this.config_obj["Everything"].Has("Enabled") ?
-            Integer(this.config_obj["Everything"]["Enabled"]) : 0
-        this.Everything_Path := this.config_obj.Has("Everything") && this.config_obj["Everything"].Has("Path") ? this.config_obj[
-            "Everything"]["Path"] : ""
-        this.Everything_Hotkey := this.config_obj.Has("Everything") && this.config_obj["Everything"].Has("Hotkey") ? this.config_obj[
-            "Everything"]["Hotkey"] : ""
+        debug_cfg := (this.config_obj.Has("通用") && Type(this.config_obj["通用"]) == "Map") ? this.config_obj["通用"] : Map()
+        this.DEBUG_I := debug_cfg.Has("DEBUG") ? this.ToBoolInt(debug_cfg["DEBUG"], 0) : 0
+        everything_cfg := (this.config_obj.Has("Everything") && Type(this.config_obj["Everything"]) == "Map") ? this.config_obj["Everything"] : Map()
+        this.Everything_Enabled := everything_cfg.Has("Enabled") ? this.ToBoolInt(everything_cfg["Enabled"], 0) : 0
+        this.Everything_Path := everything_cfg.Has("Path") ? String(everything_cfg["Path"]) : ""
+        this.Everything_Hotkey := everything_cfg.Has("Hotkey") ? String(everything_cfg["Hotkey"]) : ""
         if (this.Everything_Path == "" || !FileExist(this.Everything_Path)) {
             auto_p := this.FindEverythingPath()
             if (auto_p != "")
@@ -1034,24 +1688,23 @@ class AppSettings {
                 this.Everything_Hotkey := ini_hk
             }
         }
-        this.AutoIME_Enabled := this.config_obj.Has("AutoIME") && this.config_obj["AutoIME"].Has("Enabled") ?
-            this.config_obj["AutoIME"]["Enabled"] : 1
+        autoime_cfg := (this.config_obj.Has("AutoIME") && Type(this.config_obj["AutoIME"]) == "Map") ? this.config_obj["AutoIME"] : Map()
+        this.AutoIME_Enabled := autoime_cfg.Has("Enabled") ? this.ToBoolInt(autoime_cfg["Enabled"], 1) : 1
 
-        this.Volume_Enabled := this.config_obj.Has("Volume") && this.config_obj["Volume"].Has("Enabled") ?
-            Integer(this.config_obj["Volume"]["Enabled"]) : 0
-        this.Calc_Enabled := this.config_obj.Has("Calculator") && this.config_obj["Calculator"].Has("Enabled") ?
-            Integer(this.config_obj["Calculator"]["Enabled"]) : 0
-        this.Calc_Hotkey := this.config_obj.Has("Calculator") && this.config_obj["Calculator"].Has("Hotkey") ?
-            this.config_obj["Calculator"]["Hotkey"] : ""
+        volume_cfg := (this.config_obj.Has("Volume") && Type(this.config_obj["Volume"]) == "Map") ? this.config_obj["Volume"] : Map()
+        this.Volume_Enabled := volume_cfg.Has("Enabled") ? this.ToBoolInt(volume_cfg["Enabled"], 0) : 0
+        calc_cfg := (this.config_obj.Has("Calculator") && Type(this.config_obj["Calculator"]) == "Map") ? this.config_obj["Calculator"] : Map()
+        this.Calc_Enabled := calc_cfg.Has("Enabled") ? this.ToBoolInt(calc_cfg["Enabled"], 0) : 0
+        this.Calc_Hotkey := calc_cfg.Has("Hotkey") ? String(calc_cfg["Hotkey"]) : ""
 
         engine_cfg := this.config_obj.Has("CATIAEngine") && Type(this.config_obj["CATIAEngine"]) == "Map"
             ? this.config_obj["CATIAEngine"] : Map()
-        legacy_use_com := engine_cfg.Has("UseCOM") ? Integer(engine_cfg["UseCOM"]) : 0
+        legacy_use_com := engine_cfg.Has("UseCOM") ? this.ToBoolInt(engine_cfg["UseCOM"], 0) : 0
         raw_mode := engine_cfg.Has("Mode") ? engine_cfg["Mode"] : ""
         this.CATIA_Engine_Mode := this.NormalizeEngineMode(raw_mode, legacy_use_com)
         this.CATIA_Use_COM := this.IsComMode() ? 1 : 0
         this.CATIA_COM_Workbench := engine_cfg.Has("UseCOMWorkbench") ?
-            Integer(engine_cfg["UseCOMWorkbench"]) : 1
+            this.ToBoolInt(engine_cfg["UseCOMWorkbench"], 1) : 1
         this.CATIA_Bifrost_Module := engine_cfg.Has("BifrostModule") ?
             Trim(String(engine_cfg["BifrostModule"])) : ""
         this.CATIA_Bifrost_Symbol := engine_cfg.Has("BifrostSymbol") ?
@@ -1084,39 +1737,31 @@ class AppSettings {
         this.HUD_BottomListTransparency := hud_norm.bottom_list_transparency
         this.HUD_BottomHoverTransparency := hud_norm.bottom_hover_transparency
 
-        this.Updater_Enabled := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Enabled") ?
-            Integer(this.config_obj["Updater"]["Enabled"]) : 1
-        this.Updater_Channel := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("Channel") ?
-            this.config_obj["Updater"]["Channel"] : "Release"
+        updater_cfg := (this.config_obj.Has("Updater") && Type(this.config_obj["Updater"]) == "Map")
+            ? this.config_obj["Updater"] : Map()
+        this.Updater_Enabled := updater_cfg.Has("Enabled") ? this.ToBoolInt(updater_cfg["Enabled"], 1) : 1
+        this.Updater_Channel := updater_cfg.Has("Channel") ? String(updater_cfg["Channel"]) : "Release"
 
         ; 启动选项：全新配置默认关闭；并以系统实时状态兜底（外部删除快捷方式/关闭自启后自动视为未开启）
         gen_cfg := this.config_obj.Has("General") && Type(this.config_obj["General"]) == "Map"
             ? this.config_obj["General"] : Map()
-        startup_cfg_on := gen_cfg.Has("Startup") ? Integer(gen_cfg["Startup"]) : 1
-        desktop_cfg_on := gen_cfg.Has("DesktopShortcut") ? Integer(gen_cfg["DesktopShortcut"]) : 1
+        startup_cfg_on := gen_cfg.Has("Startup") ? this.ToBoolInt(gen_cfg["Startup"], 0) : 0
+        desktop_cfg_on := gen_cfg.Has("DesktopShortcut") ? this.ToBoolInt(gen_cfg["DesktopShortcut"], 0) : 0
         this.Startup_Enabled := (startup_cfg_on && StartupManager.IsEnabled()) ? 1 : 0
         this.DesktopShortcut_Enabled := (desktop_cfg_on && FileExist(A_Desktop "\UCLC.lnk")) ? 1 : 0
         this.Updater_LastCheckTime := StateManager.Get("LastCheckTime", "")
-        if (this.Updater_LastCheckTime == "" && this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("LastCheckTime")) {
-            this.Updater_LastCheckTime := this.config_obj["Updater"]["LastCheckTime"]
+        if (this.Updater_LastCheckTime == "" && updater_cfg.Has("LastCheckTime")) {
+            this.Updater_LastCheckTime := updater_cfg["LastCheckTime"]
         }
-        this.Updater_SkippedVersion := this.config_obj.Has("Updater") && this.config_obj["Updater"].Has("SkippedVersion") ?
-            this.config_obj["Updater"]["SkippedVersion"] : ""
-
-        ; 初始化工作台列表
-        this.workbench_list := Map()
-        if (this.hotkey_obj != "") {
-            for wb, _ in this.hotkey_obj {
-                this.workbench_list[wb] := ""
-            }
-        }
+        this.Updater_SkippedVersion := updater_cfg.Has("SkippedVersion") ?
+            String(updater_cfg["SkippedVersion"]) : ""
 
         actions_cfg := (this.config_obj.Has("Actions") && Type(this.config_obj["Actions"]) == "Map")
             ? this.config_obj["Actions"] : Map()
         this.Actions_States := Map()
         if (actions_cfg.Has("States") && Type(actions_cfg["States"]) == "Map") {
             for ak, av in actions_cfg["States"]
-                this.Actions_States[String(ak)] := (IsNumber(av) ? (Number(av) != 0) : (StrLower(Trim(String(av))) == "true" || StrLower(Trim(String(av))) == "1"))
+                this.Actions_States[String(ak)] := this.ToBoolInt(av, 0)
         }
         this.Actions_Disabled := []
         if (actions_cfg.Has("Disabled") && Type(actions_cfg["Disabled"]) == "Array") {
@@ -1130,7 +1775,8 @@ class AppSettings {
         this._ApplyEdgeAdvisorNorm(this.NormalizeEdgeAdvisorConfig(ea_cfg))
 
         this.current_workbench := ""
-        this.BuildHudIndex()
+        this.RebuildCommandIndexes()
+        this.MigrateLegacyVectorNodes()
     }
 
     static SaveUpdaterConfig(key, value) {
@@ -1139,56 +1785,116 @@ class AppSettings {
             StateManager.Set("LastCheckTime", value)
             return
         }
-        if (!this.config_obj.Has("Updater")) {
+        if (Type(this.config_obj) != "Map")
+            this.config_obj := Map()
+        had_updater := this.config_obj.Has("Updater")
+        prev_updater := had_updater ? this._DeepClone(this.config_obj["Updater"]) : ""
+        prev_enabled := this.Updater_Enabled
+        prev_channel := this.Updater_Channel
+        prev_skipped := this.Updater_SkippedVersion
+        if (!this.config_obj.Has("Updater") || Type(this.config_obj["Updater"]) != "Map")
             this.config_obj["Updater"] := Map()
-        }
         this.config_obj["Updater"][key] := value
 
         if (key == "Enabled")
-            this.Updater_Enabled := Integer(value)
+            this.Updater_Enabled := this.ToBoolInt(value, 0)
         else if (key == "Channel")
             this.Updater_Channel := value
-        else if (key == "LastCheckTime")
-            this.Updater_LastCheckTime := value
         else if (key == "SkippedVersion")
             this.Updater_SkippedVersion := value
 
         try {
             this.FlushConfig()
-        } catch Error as e {
-            Logger.info("保存 Updater 配置失败: " . e.Message)
+        } catch Error as err {
+            if (had_updater)
+                this.config_obj["Updater"] := prev_updater
+            else
+                this.config_obj.Delete("Updater")
+            this.Updater_Enabled := prev_enabled
+            this.Updater_Channel := prev_channel
+            this.Updater_SkippedVersion := prev_skipped
+            throw err
         }
+        return true
     }
 
     static _atomic_write(filepath, content) {
+        if (Trim(String(filepath)) == "")
+            throw Error("文件原子写入失败: 文件路径为空")
+        SplitPath(String(filepath), , &parent_dir)
+        if (parent_dir != "" && !DirExist(parent_dir)) {
+            try {
+                DirCreate(parent_dir)
+            } catch Error as err {
+                throw Error("文件原子写入失败: 无法创建目录 " parent_dir " - " err.Message)
+            }
+        }
         tmp_path := filepath . ".tmp"
         bak_path := filepath . ".bak"
-        if FileExist(tmp_path)
-            FileDelete(tmp_path)
-        f := FileOpen(tmp_path, "w", "UTF-8")
-        f.Write(content)
-        f.Close()
-        has_orig := FileExist(filepath)
-        if (has_orig)
-            FileCopy(filepath, bak_path, 1)
+        if FileExist(tmp_path) {
+            try FileDelete(tmp_path)
+        }
+        f := 0
+        write_ok := false
+        try {
+            try {
+                f := FileOpen(tmp_path, "w", "UTF-8-RAW")
+                if (!IsObject(f))
+                    throw Error("无法打开临时文件: " tmp_path)
+                f.Write(content)
+                f.Close()
+                f := 0
+                write_ok := true
+            } finally {
+                if IsObject(f) {
+                    try f.Close()
+                }
+                if (!write_ok && FileExist(tmp_path)) {
+                    try FileDelete(tmp_path)
+                }
+            }
+        } catch Error as err {
+            throw Error("文件原子写入失败: " err.Message)
+        }
+        has_orig := FileExist(filepath) ? true : false
+        if (has_orig) {
+            try {
+                FileCopy(filepath, bak_path, 1)
+            } catch Error as err {
+                if FileExist(tmp_path) {
+                    try FileDelete(tmp_path)
+                }
+                throw Error("文件原子写入失败: 无法备份原文件 - " err.Message)
+            }
+        }
         try {
             FileMove(tmp_path, filepath, 1)
             return true
         } catch Error as err {
-            if (has_orig && FileExist(bak_path))
-                FileCopy(bak_path, filepath, 1)
+            if (has_orig && FileExist(bak_path)) {
+                try FileCopy(bak_path, filepath, 1)
+            }
+            if FileExist(tmp_path) {
+                try FileDelete(tmp_path)
+            }
             throw Error("文件原子写入失败: " err.Message)
         }
     }
 
     static FlushConfig() {
-        if (this.config_obj.Has("Updater") && IsObject(this.config_obj["Updater"]) && this.config_obj["Updater"].Has("LastCheckTime")) {
+        if (this.config_obj.Has("Updater") && Type(this.config_obj["Updater"]) == "Map" && this.config_obj["Updater"].Has("LastCheckTime")) {
             this.config_obj["Updater"].Delete("LastCheckTime")
         }
-        this._atomic_write(this.config_json_path, JSON.stringify(this.config_obj))
-        if (this.ConfigDir != "" && this.ConfigDir != this.DefaultConfigDir && DirExist(this.DefaultConfigDir)) {
-            try this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(this.config_obj))
+        if (this.IsUsingCustomConfigDir()) {
+            sync_path := this.config_json_path
+            if (sync_path == "")
+                sync_path := this.ConfigDir "\config.json"
+            this._atomic_write(sync_path, JSON.stringify(this._ExtractSyncConfig(this.config_obj)))
+            this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(this._ExtractLocalConfig(this.config_obj)))
+        } else {
+            this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(this.config_obj))
         }
+        return true
     }
 
     static StripEmptyCommandKeys(obj) {
@@ -1213,76 +1919,220 @@ class AppSettings {
     }
 
     static FlushCommands() {
+        payload := this._DeepClone(this.commands_obj)
+        this.StripEmptyCommandKeys(payload)
+        this._atomic_write(this.commands_json_path, JSON.stringify(payload))
         this.StripEmptyCommandKeys(this.commands_obj)
-        this._atomic_write(this.commands_json_path, JSON.stringify(this.commands_obj))
-        this.BuildHudIndex()
+        this.RebuildCommandIndexes()
+        return true
     }
 
-    static SaveConfigDir(new_dir) {
-        new_dir := Trim(new_dir)
+    static GetCommandsFilename(cfg := "") {
+        target_cfg := (Type(cfg) == "Map") ? cfg : this.config_obj
+        name := "commands.json"
+        if (Type(target_cfg) == "Map" && target_cfg.Has("UserConf") && Type(target_cfg["UserConf"]) == "Map" && target_cfg["UserConf"].Has("命令配置")) {
+            cand := Trim(String(target_cfg["UserConf"]["命令配置"]))
+            cand := StrReplace(cand, "/", "\")
+            if (cand != "" && !InStr(cand, "\") && !InStr(cand, ":") && !InStr(cand, ".."))
+                name := cand
+        }
+        return name
+    }
+
+    static HasExistingConfigFiles(dir_path) {
+        norm := this.NormalizeDirPath(dir_path)
+        cmd_file := this.GetCommandsFilename()
+        has_cfg := (norm != "" && FileExist(norm "\config.json")) ? true : false
+        has_cmd := (norm != "" && FileExist(norm "\" cmd_file)) ? true : false
+        if (!has_cmd && cmd_file != "commands.json" && norm != "" && FileExist(norm "\commands.json"))
+            has_cmd := true
+        return {has_config: has_cfg, has_commands: has_cmd, commands_file: cmd_file}
+    }
+
+    static SaveConfigDir(new_dir, conflict_mode := "load") {
+        new_dir := this.NormalizeDirPath(new_dir)
         if (new_dir == "")
-            new_dir := this.DefaultConfigDir
+            new_dir := this.NormalizeDirPath(this.DefaultConfigDir)
         if !DirExist(new_dir) {
             try DirCreate(new_dir)
         }
         if !DirExist(new_dir)
             throw Error("无法创建自定义目标目录: " new_dir)
 
-        if (!FileExist(new_dir "\config.json") && FileExist(this.config_json_path))
-            try FileCopy(this.config_json_path, new_dir "\config.json", false)
-        if (!FileExist(new_dir "\commands.json") && FileExist(this.commands_json_path))
-            try FileCopy(this.commands_json_path, new_dir "\commands.json", false)
+        old_dir := this.ConfigDir
+        old_cfg_path := this.config_json_path
+        old_cmd_path := this.commands_json_path
+        old_cfg_obj := this._DeepClone(this.config_obj)
+        old_cmd_obj := this._DeepClone(this.commands_obj)
 
-        this.ConfigDir := new_dir
-        this.config_json_path := new_dir "\config.json"
-        this.commands_json_path := new_dir "\commands.json"
+        if (old_dir != "" && this.PathsEqual(new_dir, old_dir))
+            return true
 
-        if !this.config_obj.Has("UserConf")
-            this.config_obj["UserConf"] := Map()
-        this.config_obj["UserConf"]["配置目录"] := (new_dir == this.DefaultConfigDir) ? "" : new_dir
+        is_default := this.PathsEqual(new_dir, this.DefaultConfigDir)
+        cmd_file := this.GetCommandsFilename()
+        target_cfg_path := new_dir "\config.json"
+        target_cmd_path := new_dir "\" cmd_file
+        existing := this.HasExistingConfigFiles(new_dir)
 
-        this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(this.config_obj))
-        if (new_dir != this.DefaultConfigDir)
-            this._atomic_write(this.config_json_path, JSON.stringify(this.config_obj))
+        try {
+            if (Type(this.config_obj) != "Map")
+                this.config_obj := Map()
+            if (!this.config_obj.Has("UserConf") || Type(this.config_obj["UserConf"]) != "Map")
+                this.config_obj["UserConf"] := Map()
+
+            mode := StrLower(Trim(String(conflict_mode)))
+            if (mode == "auto")
+                mode := (existing.has_config || existing.has_commands) ? "load" : "migrate"
+
+            if (mode == "migrate" || mode == "overwrite") {
+                ; 写目标目录配置与命令（目标已存在时 _atomic_write 自动保留 .bak）
+                if (is_default) {
+                    full_cfg := this._DeepClone(this.config_obj)
+                    full_cfg["UserConf"]["配置目录"] := ""
+                    this._atomic_write(target_cfg_path, JSON.stringify(full_cfg))
+                } else {
+                    sync_cfg := this._ExtractSyncConfig(this.config_obj)
+                    this._atomic_write(target_cfg_path, JSON.stringify(sync_cfg))
+                }
+
+                if (old_cmd_path != "" && !this.PathsEqual(old_cmd_path, target_cmd_path)) {
+                    if FileExist(old_cmd_path) {
+                        cmd_text := FileRead(old_cmd_path, "UTF-8")
+                        this._atomic_write(target_cmd_path, cmd_text)
+                    } else if (Type(this.commands_obj) == "Map") {
+                        this._atomic_write(target_cmd_path, JSON.stringify(this.commands_obj))
+                    }
+                }
+
+                this.config_obj["UserConf"]["配置目录"] := is_default ? "" : new_dir
+                this.ConfigDir := new_dir
+                this.config_json_path := target_cfg_path
+                this.commands_json_path := target_cmd_path
+                this.FlushConfig()
+                this.RebuildCommandIndexes()
+                if IsSet(FeatureMatcher)
+                    FeatureMatcher.InitFromConfig()
+            } else {
+                ; load 模式：不覆盖目标目录现有文件，仅更新本机指针后完整重载
+                local_cfg := this._ExtractLocalConfig(this.config_obj)
+                if (!local_cfg.Has("UserConf") || Type(local_cfg["UserConf"]) != "Map")
+                    local_cfg["UserConf"] := Map()
+                local_cfg["UserConf"]["配置目录"] := is_default ? "" : new_dir
+                if (is_default) {
+                    full_local := this._DeepClone(this.config_obj)
+                    full_local["UserConf"]["配置目录"] := ""
+                    this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(full_local))
+                } else {
+                    this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(local_cfg))
+                }
+                this.ConfigDir := new_dir
+                this.config_json_path := target_cfg_path
+                this.commands_json_path := target_cmd_path
+                this.Init()
+                if IsSet(FeatureMatcher)
+                    FeatureMatcher.InitFromConfig()
+            }
+            return true
+        } catch Error as err {
+            this.ConfigDir := old_dir
+            this.config_json_path := old_cfg_path
+            this.commands_json_path := old_cmd_path
+            this.config_obj := old_cfg_obj
+            this.commands_obj := old_cmd_obj
+            try this.RebuildCommandIndexes()
+            throw Error("切换配置目录失败: " err.Message)
+        }
     }
 
     static ExportConfig(target_dir) {
-        target_dir := Trim(target_dir)
+        target_dir := this.NormalizeDirPath(target_dir)
         if (target_dir == "")
             return false
+        if (this.ConfigDir != "" && this.PathsEqual(target_dir, this.ConfigDir))
+            throw Error("不能导出到当前配置目录本身！")
         if !DirExist(target_dir) {
             try DirCreate(target_dir)
         }
         if !DirExist(target_dir)
             throw Error("无法创建或访问目标备份目录: " target_dir)
 
-        this.FlushConfig()
-        this.FlushCommands()
+        cmd_file := this.GetCommandsFilename()
+        exported_cfg := false
+        exported_cmd := false
 
-        if FileExist(this.config_json_path)
-            FileCopy(this.config_json_path, target_dir "\config.json", true)
-        if FileExist(this.commands_json_path)
-            FileCopy(this.commands_json_path, target_dir "\commands.json", true)
-        return true
+        ; 绝不强刷活内存：仅导出已落盘内容（config 剥离本机专属字段）
+        if (this.config_json_path != "" && FileExist(this.config_json_path)) {
+            src_cfg := this._LoadJsonFileStrict(this.config_json_path, "config.json", false, "Map")
+            sync_cfg := this._ExtractSyncConfig(src_cfg)
+            this._atomic_write(target_dir "\config.json", JSON.stringify(sync_cfg))
+            exported_cfg := true
+        }
+        if (this.commands_json_path != "" && FileExist(this.commands_json_path)) {
+            cmd_text := FileRead(this.commands_json_path, "UTF-8")
+            this._atomic_write(target_dir "\" cmd_file, cmd_text)
+            exported_cmd := true
+        }
+        if (!exported_cfg && !exported_cmd)
+            throw Error("当前配置目录中没有可导出的已落盘配置文件！")
+        return {ok: true, exported_config: exported_cfg, exported_commands: exported_cmd, commands_file: cmd_file}
     }
 
     static ImportConfig(source_dir) {
-        source_dir := Trim(source_dir)
+        source_dir := this.NormalizeDirPath(source_dir)
         if (source_dir == "" || !DirExist(source_dir))
             throw Error("指定的备份目录不存在！")
+        if (this.ConfigDir != "" && this.PathsEqual(source_dir, this.ConfigDir))
+            throw Error("不能从当前配置目录本身导入！")
 
-        has_config := FileExist(source_dir "\config.json")
-        has_commands := FileExist(source_dir "\commands.json")
+        cmd_file := this.GetCommandsFilename()
+        src_cfg_path := source_dir "\config.json"
+        src_cmd_path := source_dir "\" cmd_file
+        if (!FileExist(src_cmd_path) && cmd_file != "commands.json" && FileExist(source_dir "\commands.json"))
+            src_cmd_path := source_dir "\commands.json"
+
+        has_config := FileExist(src_cfg_path) ? true : false
+        has_commands := FileExist(src_cmd_path) ? true : false
         if (!has_config && !has_commands)
-            throw Error("在目录 [" source_dir "] 中未发现 config.json 或 commands.json！")
+            throw Error("在目录 [" source_dir "] 中未发现 config.json 或 " cmd_file "！")
 
-        if (has_config)
-            FileCopy(source_dir "\config.json", this.config_json_path, true)
-        if (has_commands)
-            FileCopy(source_dir "\commands.json", this.commands_json_path, true)
+        ; 先全量严格校验再落盘，避免半覆盖或损坏现场
+        merged_cfg_text := ""
+        cmd_text := ""
+        if (has_config) {
+            src_cfg := this._LoadJsonFileStrict(src_cfg_path, "导入的 config.json", false, "Map")
+            if (this.IsUsingCustomConfigDir()) {
+                merged_cfg_text := JSON.stringify(this._ExtractSyncConfig(src_cfg))
+            } else {
+                local_layer := this._ExtractLocalConfig(this.config_obj)
+                merged_cfg := this._MergeConfigLayers(src_cfg, local_layer)
+                merged_cfg_text := JSON.stringify(merged_cfg)
+            }
+        }
+        if (has_commands) {
+            this._LoadJsonFileStrict(src_cmd_path, "导入的 " cmd_file, false, "Map")
+            cmd_text := FileRead(src_cmd_path, "UTF-8")
+        }
+
+        wrote_cfg := false
+        try {
+            if (has_config) {
+                this._atomic_write(this.config_json_path, merged_cfg_text)
+                wrote_cfg := true
+            }
+            if (has_commands) {
+                this._atomic_write(this.commands_json_path, cmd_text)
+            }
+        } catch Error as err {
+            if (wrote_cfg && FileExist(this.config_json_path ".bak")) {
+                try FileCopy(this.config_json_path ".bak", this.config_json_path, 1)
+            }
+            throw Error("导入配置写入失败: " err.Message)
+        }
 
         this.Init()
-        return true
+        if IsSet(FeatureMatcher)
+            FeatureMatcher.InitFromConfig()
+        return {ok: true, imported_config: has_config, imported_commands: has_commands, commands_file: cmd_file}
     }
 
     static FindEverythingPath() {
@@ -2771,38 +3621,99 @@ class FeatureMatcher {
     static learned_vectors := []
     static json_path := ""
 
-    static Init(storage_path) {
+    static Init(storage_path := "") {
+        if (Trim(String(storage_path)) == "") {
+            this.InitFromConfig()
+            return
+        }
         this.json_path := storage_path
         this.load_knowledge()
     }
 
+    static InitFromConfig() {
+        this.json_path := ""
+        this.learned_vectors := []
+        if (Type(AppSettings.config_obj) != "Map")
+            return
+        if (!AppSettings.config_obj.Has("WindowRules"))
+            return
+        rules := AppSettings.config_obj["WindowRules"]
+        if (Type(rules) != "Array")
+            return
+        for item in rules {
+            if !IsObject(item)
+                continue
+            this.learned_vectors.Push(this._BuildVectorRecord(item))
+        }
+    }
+
+    static _RecordGet(rec, key, default := "") {
+        if (!IsObject(rec))
+            return default
+        if (rec is Map)
+            return rec.Has(key) ? rec[key] : default
+        if (rec.HasOwnProp(key))
+            return rec.%key%
+        return default
+    }
+
+    static _BuildVectorRecord(raw) {
+        rec := Map(
+            "id", this._RecordGet(raw, "id", ""),
+            "label", this._RecordGet(raw, "label", ""),
+            "exe", this._RecordGet(raw, "exe", ""),
+            "class_raw", this._RecordGet(raw, "class_raw", ""),
+            "title_raw", this._RecordGet(raw, "title_raw", "")
+        )
+        rec["class_vec"] := this.get_ngrams(String(rec["class_raw"]))
+        rec["title_vec"] := this.get_ngrams(String(rec["title_raw"]))
+        sum_c := 0.0
+        for k, v in rec["class_vec"]
+            sum_c += v ** 2
+        rec["class_mag"] := Sqrt(sum_c)
+        sum_t := 0.0
+        for k, v in rec["title_vec"]
+            sum_t += v ** 2
+        rec["title_mag"] := Sqrt(sum_t)
+        return rec
+    }
+
+    static _BuildCleanVectorList() {
+        export_list := []
+        for item in this.learned_vectors {
+            if !IsObject(item)
+                continue
+            export_list.Push(Map(
+                "id", this._RecordGet(item, "id", ""),
+                "label", this._RecordGet(item, "label", ""),
+                "exe", this._RecordGet(item, "exe", ""),
+                "class_raw", this._RecordGet(item, "class_raw", ""),
+                "title_raw", this._RecordGet(item, "title_raw", "")
+            ))
+        }
+        return export_list
+    }
+
     static load_knowledge() {
+        if (this.json_path == "") {
+            this.InitFromConfig()
+            return
+        }
         if !FileExist(this.json_path) {
             this.learned_vectors := []
             return
         }
         try {
             json_str := FileRead(this.json_path, "UTF-8")
+            this.learned_vectors := []
             if (json_str != "") {
                 raw_list := JSON.parse(json_str)
-                this.learned_vectors := []
-                ; 启动时直接预计算向量空间 (Pre-compute vectors at load time)
-                for item in raw_list {
-                    item["class_vec"] := this.get_ngrams(item["class_raw"])
-                    item["title_vec"] := this.get_ngrams(item["title_raw"])
-                    
-                    ; 预计算分母 (Magnitude squared sum) 避免每次 predict 重复计算
-                    sum_c := 0.0
-                    for k, v in item["class_vec"]
-                        sum_c += v ** 2
-                    item["class_mag"] := Sqrt(sum_c)
-                    
-                    sum_t := 0.0
-                    for k, v in item["title_vec"]
-                        sum_t += v ** 2
-                    item["title_mag"] := Sqrt(sum_t)
-                    
-                    this.learned_vectors.Push(item)
+                if (Type(raw_list) == "Array") {
+                    for item in raw_list {
+                        if !IsObject(item)
+                            continue
+                        this.learned_vectors.Push(this._BuildVectorRecord(item))
+                    }
                 }
             }
         } catch Error as e {
@@ -2811,30 +3722,37 @@ class FeatureMatcher {
         }
     }
 
-    static save_knowledge() {
+    static SaveToConfig() {
+        export_list := this._BuildCleanVectorList()
+        if (Type(AppSettings.config_obj) != "Map")
+            AppSettings.config_obj := Map()
+        had_rules := AppSettings.config_obj.Has("WindowRules")
+        prev_rules := had_rules ? AppSettings._DeepClone(AppSettings.config_obj["WindowRules"]) : ""
+        AppSettings.config_obj["WindowRules"] := export_list
         try {
-            ; 剔除预计算的复杂对象以保证 JSON 纯净
-            export_list := []
-            for item in this.learned_vectors {
-                clean_item := Map(
-                    "id", item["id"],
-                    "label", item["label"],
-                    "exe", item["exe"],
-                    "class_raw", item["class_raw"],
-                    "title_raw", item["title_raw"]
-                )
-                export_list.Push(clean_item)
-            }
-            json_str := JSON.stringify(export_list)
-            
-            SplitPath this.json_path, &name, &dir
-            if !DirExist(dir) {
-                DirCreate dir
-            }
+            AppSettings.FlushConfig()
+        } catch Error as err {
+            if (had_rules)
+                AppSettings.config_obj["WindowRules"] := prev_rules
+            else
+                AppSettings.config_obj.Delete("WindowRules")
+            throw err
+        }
+        return true
+    }
 
-            file_obj := FileOpen(this.json_path, "w", "UTF-8")
-            file_obj.Write(json_str)
-            file_obj.Close()
+    static save_knowledge() {
+        if (this.json_path == "") {
+            try {
+                this.SaveToConfig()
+            } catch Error as e {
+                Logger.info("保存向量知识库失败：" . e.Message)
+            }
+            return
+        }
+        try {
+            json_str := JSON.stringify(this._BuildCleanVectorList())
+            AppSettings._atomic_write(this.json_path, json_str)
         } catch Error as e {
             Logger.info("保存向量知识库失败：" . e.Message)
         }
@@ -2843,35 +3761,22 @@ class FeatureMatcher {
     static learn_sample(window_info, label) {
         ; 重复数据过滤
         for existing in this.learned_vectors {
-            if (existing["class_raw"] = window_info.class && existing["title_raw"] = window_info.title) {
-                if (existing["label"] != label) {
+            if (this._RecordGet(existing, "class_raw") = window_info.class && this._RecordGet(existing, "title_raw") = window_info.title) {
+                if (this._RecordGet(existing, "label") != label) {
                     existing["label"] := label
                 }
-                return existing["id"]
+                return this._RecordGet(existing, "id")
             }
         }
 
-        new_record := Map(
+        raw := Map(
             "id", A_Now,
             "label", label,
             "exe", StrLower(window_info.exe),
             "class_raw", window_info.class,
             "title_raw", window_info.title
         )
-        ; 手动预计算放入内存
-        new_record["class_vec"] := this.get_ngrams(new_record["class_raw"])
-        new_record["title_vec"] := this.get_ngrams(new_record["title_raw"])
-        
-        sum_c := 0.0
-        for k, v in new_record["class_vec"]
-            sum_c += v ** 2
-        new_record["class_mag"] := Sqrt(sum_c)
-        
-        sum_t := 0.0
-        for k, v in new_record["title_vec"]
-            sum_t += v ** 2
-        new_record["title_mag"] := Sqrt(sum_t)
-
+        new_record := this._BuildVectorRecord(raw)
         this.learned_vectors.Push(new_record)
         return new_record["id"]
     }

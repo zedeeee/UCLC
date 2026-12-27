@@ -874,7 +874,6 @@ class SettingsView extends Gui {
         this.int_panes[7].Push(c7_desc, c7_lv, c7_btnToggle, c7_btnCfg, c7_btnRefresh, c7_hint)
 
         this.SwitchIntegrationPane(1)
-        this.Add("Text", "x225 y392 w300 h18 c888888 Center", "本页设置自动保存（计算器热键需重载 UCLC 生效）")
 
         ; =============== 第三页: 常规 (General) ===============
         this.tabs.UseTab(3)
@@ -906,7 +905,6 @@ class SettingsView extends Gui {
         this.Lbl_UpdateNotice := this.Add("Text", "x40 y312 w340 cRed w700" . (has_notice ? "" : " Hidden"), has_notice ? "✨ 发现新版本 " avail_ver ver_tag "！" : "")
         this.Link_ViewUpdate := this.Add("Link", "x390 y312 w130" . (has_notice ? "" : " Hidden"), '<a id="view_update">查看更新内容</a>')
 
-        this.Add("Text", "x225 y393 w300 h20 c888888 Center", "本页设置自动保存")
 
         ; =============== 第四页: 高级 (Advanced) ===============
         this.tabs.UseTab(4)
@@ -922,7 +920,6 @@ class SettingsView extends Gui {
         this.Chk_Debug := this.Add("Checkbox", "x35 y145 +Disabled", "开启详细 Debug 调试日志")
         this.Chk_Debug.ToolTip := "警告：仅在排查软件 Bug 时开启，日常使用请务必关闭以防产生大量冗余日志文件"
 
-        this.Add("Text", "x225 y393 w300 h20 c888888 Center", "本页设置自动保存")
 
         ; =============== (原第三页工作台命令库已重构成弹窗) ===============
     }

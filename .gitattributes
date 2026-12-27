@@ -1,0 +1,20 @@
+# Enforce consistent line endings and prevent binary misclassification.
+* text=auto
+
+*.ahk text eol=lf
+*.vbs text eol=crlf
+*.ps1 text eol=crlf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.dll binary
+*.exe binary
+*.zip binary

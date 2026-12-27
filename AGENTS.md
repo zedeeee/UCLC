@@ -2,16 +2,17 @@
 
 ## 1. 分支与集成规范 (Branch & Integration Flow)
 
-- **`v3-dev` 为唯一主干**：`v3-dev` 是唯一集成分支及 GitHub 默认分支；变更从 `v3-dev` 切出 `feat/*`、`fix/*`、`test/*`、`refactor/*`，以 `git merge --no-ff -F <temp_file>` 合入。
+- **分支与合并模型**：遵循 `ai-brain` 双层合并规范——`v3-dev` 为唯一集成分支及 GitHub 默认分支；`feat/*`、`fix/*`、`test/*`、`refactor/*`、`chore/*` 合入 `v3-dev` 保留 `git merge --no-ff -F <temp_file>`（标题格式 `merge(<scope>): <branch> -> v3-dev`），合入后立即删除短命分支；`agmux/*` 子任务分支一律以 `rebase`/`--ff-only` 或 `squash` 线性合入特性分支。
 - **`master` 已冻结**：冻结在 `v2.4.2` 作历史归档，严禁合入 v3 改动或直接提交。
 - **暂存与禁区**：严禁 `git add .`（显式指定路径）、对共享分支 `git push --force`、提交密钥或构建/依赖产物（`dist/`、`Lib/Bifrost/Bifrost64.dll`、`licenses/`、`.deps-cache/`）。
-- **消息文件约定**：`git commit` / `merge` / `tag` 含多行或中文时一律用 `-F <temp_file>`（UTF-8 无 BOM，用后删除），禁用 `-m`。
+- **消息与正文**：`git commit` / `merge` / `tag` 含多行或中文时一律用 `-F <temp_file>`（UTF-8 无 BOM，用后删除），禁用 `-m`；`non-merge` 实质提交正文须含 `Why / Changes / Verified` 与 Task/Issue 引用。
+- **行尾与编码**：仓库通过 `.gitattributes` 锁死行尾（`*.ahk` 为 `LF`，`*.vbs`/`*.ps1` 为 `CRLF`），严禁引入 `\r\r\n` 或非法编码导致文件被识别为二进制。
 
 ## 2. 代码质量与构建前约束 (Static Checks & Packaging Constraints)
 
 - **AHK v2 语法校验**：本地与 CI 均须通过 `AutoHotkey64.exe /validate /ErrorStdOut UCLC.ahk`（exit code `0`；常见路径 `%LOCALAPPDATA%\Programs\AutoHotkey\v2\AutoHotkey64.exe` 或 `C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe`；CI 使用固定版本 AutoHotkey v2）。
 - **模态弹窗审计**：`python scripts/check_modal_audit.py` 必须零违规通过（exit code `0`）。
-- **外部依赖**：`Bifrost64.dll` 等通过 `deps.lock.json` 锁定，统一用 `scripts/fetch-deps.ps1` 拉取（CI 启用 `-Arch win-x64 -ExportLicenses -VerifyAttestation` 做双层 SHA-256 与 SLSA Attestation 校验），严禁将 `.dll` 提交至 Git。
+- **外部依赖**：`Bifrost64.dll` 等通过 `deps.lock.json` 锁定，统一用 `scripts/fetch-deps.ps1` 拉取（CI 启用 `-Arch win-x64 -ExportLicenses -VerifyAttestation` 做双层 SHA-256 与 SLSA Attestation 校验），严禁将 `.dll` 提交至 Git；**严禁单独同步未发版 `dev@SHA` 的 `Lib/Bifrost/Bifrost.ahk`**，binding 与锁定二进制必须原子升级。
 - **版本号零钩子**：
   - 严禁重新引入 `Lib/Version.ahk`、`VERSION` 文件或本地 Git Hook。
   - `Lib/UCLC_Core.ahk` 的 `static _BUILD_VERSION := "" ; @CI_INJECT_VERSION` 为唯一 CI 注入锚点，严禁重复或破坏；开发态通过纯文件 I/O 读 `.git` 生成 `dev/<branch>@<sha7>`（`AppSettings.IsDev == true`），不拉起 `git.exe`。

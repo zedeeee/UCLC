@@ -894,6 +894,122 @@ try {
     AssertEq(AppSettings.Actions_Disabled[1], "c1", "Init trims Actions.Disabled entry")
     AssertEq(AppSettings.Actions_Disabled[2], "123", "Init stringifies Actions.Disabled numeric entry")
     AssertEq(AppSettings.Actions_Disabled[3], "c2", "Init keeps Actions.Disabled entry 3")
+
+    ; -------------------------------------------------------------------------
+    ; 15. PR 4: SaveConfigDir conflict modes, ExportConfig (no flush), ImportConfig
+    ; -------------------------------------------------------------------------
+    dir_p4_def := temp_root "\p4_default"
+    dir_p4_mig := temp_root "\p4_migrate"
+    dir_p4_exist := temp_root "\p4_existing"
+    dir_p4_exp := temp_root "\p4_export"
+    DirCreate(dir_p4_def)
+    DirCreate(dir_p4_mig)
+    DirCreate(dir_p4_exist)
+    DirCreate(dir_p4_exp)
+
+    p4_init_cfg := Map(
+        "UserConf", Map("命令配置", "custom_cmds.json", "配置目录", ""),
+        "General", Map("Startup", 1, "DesktopShortcut", 0, "Theme", "orig"),
+        "Everything", Map("Enabled", 1, "Path", "D:\local\Ev.exe", "Hotkey", "Win+]"),
+        "EdgeAdvisor", Map("angle_tol_deg", 7.0, "b27_graphic_dir", "D:\b27_local"),
+        "Updater", Map("Enabled", 1, "Channel", "Release")
+    )
+    p4_init_cmd := Map("CATPcfPartWkb", [Map("command", "DiskCmd", "aliases", ["d1"])])
+    _WriteText(dir_p4_def "\config.json", JSON.stringify(p4_init_cfg))
+    _WriteText(dir_p4_def "\custom_cmds.json", JSON.stringify(p4_init_cmd))
+
+    AppSettings.DefaultConfigDir := dir_p4_def
+    AppSettings.ConfigDir := ""
+    AppSettings.config_json_path := ""
+    AppSettings.commands_json_path := ""
+    AppSettings.config_obj := Map()
+    AppSettings.commands_obj := Map()
+    StateManager._loaded := false
+    StateManager._state_obj := Map()
+    AppSettings.Init()
+
+    ; 15a. ExportConfig does NOT flush dirty in-memory commands & respects custom commands filename
+    AppSettings.commands_obj["CATPcfPartWkb"].Push(Map("command", "UnsavedDraft", "aliases", ["u1"]))
+    exp_res := AppSettings.ExportConfig(dir_p4_exp)
+    AssertEq(exp_res.exported_config, true, "ExportConfig exports config.json")
+    AssertEq(exp_res.exported_commands, true, "ExportConfig exports custom commands file")
+    AssertEq(exp_res.commands_file, "custom_cmds.json", "ExportConfig respects UserConf 命令配置")
+    exp_cfg := JSON.parse(FileRead(dir_p4_exp "\config.json", "UTF-8"))
+    AssertTrue(!exp_cfg["UserConf"].Has("配置目录") && !exp_cfg["Everything"].Has("Path"), "ExportConfig strips local-only fields")
+    exp_cmd := JSON.parse(FileRead(dir_p4_exp "\custom_cmds.json", "UTF-8"))
+    AssertEq(exp_cmd["CATPcfPartWkb"].Length, 1, "ExportConfig does NOT flush unsaved memory commands")
+    AssertEq(exp_cmd["CATPcfPartWkb"][1]["command"], "DiskCmd", "ExportConfig exports on-disk command")
+
+    self_exp_threw := false
+    try AppSettings.ExportConfig(dir_p4_def)
+    catch Error as err
+        self_exp_threw := true
+    AssertTrue(self_exp_threw, "ExportConfig rejects exporting into active ConfigDir")
+
+    ; 15b. SaveConfigDir migrate to empty dir
+    AppSettings.commands_obj := JSON.parse(FileRead(dir_p4_def "\custom_cmds.json", "UTF-8"))
+    AppSettings.SaveConfigDir(dir_p4_mig, "migrate")
+    AssertTrue(AppSettings.PathsEqual(AppSettings.ConfigDir, dir_p4_mig), "SaveConfigDir migrate updates ConfigDir")
+    AssertTrue(FileExist(dir_p4_mig "\config.json"), "SaveConfigDir migrate creates sync config.json")
+    AssertTrue(FileExist(dir_p4_mig "\custom_cmds.json"), "SaveConfigDir migrate copies custom commands file")
+    mig_sync := JSON.parse(FileRead(dir_p4_mig "\config.json", "UTF-8"))
+    AssertTrue(!mig_sync["UserConf"].Has("配置目录") && !mig_sync["General"].Has("Startup"), "migrated sync config excludes local fields")
+    mig_local := JSON.parse(FileRead(dir_p4_def "\config.json", "UTF-8"))
+    AssertTrue(AppSettings.PathsEqual(mig_local["UserConf"]["配置目录"], dir_p4_mig), "local pointer updated on migrate")
+
+    ; 15c. SaveConfigDir load existing dir without overwriting target or clobbering local fields
+    exist_sync := Map(
+        "UserConf", Map("命令配置", "custom_cmds.json", "配置目录", "\\foreign\bad"),
+        "General", Map("Startup", 0, "Theme", "existing_theme"),
+        "Everything", Map("Enabled", 0, "Path", "Z:\bad.exe"),
+        "EdgeAdvisor", Map("angle_tol_deg", 15.0, "b27_graphic_dir", "Z:\bad_b27"),
+        "Updater", Map("Enabled", 1, "Channel", "Preview")
+    )
+    exist_cmd := Map("CATPcfPartWkb", [Map("command", "ExistCmd", "aliases", ["e1"])])
+    _WriteText(dir_p4_exist "\config.json", JSON.stringify(exist_sync))
+    _WriteText(dir_p4_exist "\custom_cmds.json", JSON.stringify(exist_cmd))
+    AppSettings.SaveConfigDir(dir_p4_exist, "load")
+    AssertEq(AppSettings.config_obj["General"]["Theme"], "existing_theme", "SaveConfigDir load adopts target sync theme")
+    AssertEq(AppSettings.config_obj["Everything"]["Path"], "D:\local\Ev.exe", "SaveConfigDir load preserves local Everything.Path")
+    AssertEq(AppSettings.config_obj["EdgeAdvisor"]["b27_graphic_dir"], "D:\b27_local", "SaveConfigDir load preserves local b27_graphic_dir")
+    AssertEq(AppSettings.commands_obj["CATPcfPartWkb"][1]["command"], "ExistCmd", "SaveConfigDir load reloads target commands")
+    AssertTrue(AppSettings.PathsEqual(AppSettings.config_obj["UserConf"]["配置目录"], dir_p4_exist), "SaveConfigDir load ignores foreign 配置目录")
+    disk_exist_after_load := JSON.parse(FileRead(dir_p4_exist "\config.json", "UTF-8"))
+    AssertEq(disk_exist_after_load["General"]["Theme"], "existing_theme", "SaveConfigDir load does not overwrite target config")
+
+    ; 15d. SaveConfigDir overwrite creates .bak and replaces target
+    AppSettings.config_obj["General"]["Theme"] := "from_current"
+    AppSettings.SaveConfigDir(dir_p4_mig, "overwrite")
+    AssertTrue(FileExist(dir_p4_mig "\config.json.bak"), "SaveConfigDir overwrite creates target .bak")
+    over_disk := JSON.parse(FileRead(dir_p4_mig "\config.json", "UTF-8"))
+    AssertEq(over_disk["General"]["Theme"], "from_current", "SaveConfigDir overwrite replaces target sync config")
+
+    ; 15e. ImportConfig: rejects corrupt without destroying current, single-file & self-copy guards
+    dir_p4_bad_imp := temp_root "\p4_bad_imp"
+    DirCreate(dir_p4_bad_imp)
+    _WriteText(dir_p4_bad_imp "\config.json", "{ bad json")
+    imp_bad_threw := false
+    try AppSettings.ImportConfig(dir_p4_bad_imp)
+    catch Error as err
+        imp_bad_threw := true
+    AssertTrue(imp_bad_threw, "ImportConfig rejects malformed config.json")
+    AssertEq(AppSettings.config_obj["General"]["Theme"], "from_current", "ImportConfig failure keeps current config intact")
+
+    self_imp_threw := false
+    try AppSettings.ImportConfig(AppSettings.ConfigDir)
+    catch Error as err
+        self_imp_threw := true
+    AssertTrue(self_imp_threw, "ImportConfig rejects importing from active ConfigDir")
+
+    dir_p4_single := temp_root "\p4_single_imp"
+    DirCreate(dir_p4_single)
+    _WriteText(dir_p4_single "\custom_cmds.json", JSON.stringify(Map("CATPcfPartWkb", [Map("command", "ImportedCmd", "aliases", ["i1"])])))
+    imp_res := AppSettings.ImportConfig(dir_p4_single)
+    AssertEq(imp_res.imported_config, false, "ImportConfig single-file reports imported_config=false")
+    AssertEq(imp_res.imported_commands, true, "ImportConfig single-file reports imported_commands=true")
+    AssertEq(AppSettings.commands_obj["CATPcfPartWkb"][1]["command"], "ImportedCmd", "ImportConfig reloads imported commands")
+    AssertTrue(FileExist(AppSettings.commands_json_path ".bak"), "ImportConfig creates .bak for replaced commands file")
+    AssertEq(AppSettings.config_obj["Everything"]["Path"], "D:\local\Ev.exe", "ImportConfig keeps local Everything.Path")
 } catch Error as err {
     failures.Push("ERROR: " . err.Message)
 } finally {

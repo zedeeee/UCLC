@@ -1927,7 +1927,29 @@ class AppSettings {
         return true
     }
 
-    static SaveConfigDir(new_dir) {
+    static GetCommandsFilename(cfg := "") {
+        target_cfg := (Type(cfg) == "Map") ? cfg : this.config_obj
+        name := "commands.json"
+        if (Type(target_cfg) == "Map" && target_cfg.Has("UserConf") && Type(target_cfg["UserConf"]) == "Map" && target_cfg["UserConf"].Has("命令配置")) {
+            cand := Trim(String(target_cfg["UserConf"]["命令配置"]))
+            cand := StrReplace(cand, "/", "\")
+            if (cand != "" && !InStr(cand, "\") && !InStr(cand, ":") && !InStr(cand, ".."))
+                name := cand
+        }
+        return name
+    }
+
+    static HasExistingConfigFiles(dir_path) {
+        norm := this.NormalizeDirPath(dir_path)
+        cmd_file := this.GetCommandsFilename()
+        has_cfg := (norm != "" && FileExist(norm "\config.json")) ? true : false
+        has_cmd := (norm != "" && FileExist(norm "\" cmd_file)) ? true : false
+        if (!has_cmd && cmd_file != "commands.json" && norm != "" && FileExist(norm "\commands.json"))
+            has_cmd := true
+        return {has_config: has_cfg, has_commands: has_cmd, commands_file: cmd_file}
+    }
+
+    static SaveConfigDir(new_dir, conflict_mode := "load") {
         new_dir := this.NormalizeDirPath(new_dir)
         if (new_dir == "")
             new_dir := this.NormalizeDirPath(this.DefaultConfigDir)
@@ -1936,62 +1958,181 @@ class AppSettings {
         }
         if !DirExist(new_dir)
             throw Error("无法创建自定义目标目录: " new_dir)
-        if (Type(this.config_obj) != "Map")
-            this.config_obj := Map()
-        if (!this.config_obj.Has("UserConf") || Type(this.config_obj["UserConf"]) != "Map")
-            this.config_obj["UserConf"] := Map()
+
+        old_dir := this.ConfigDir
+        old_cfg_path := this.config_json_path
+        old_cmd_path := this.commands_json_path
+        old_cfg_obj := this._DeepClone(this.config_obj)
+        old_cmd_obj := this._DeepClone(this.commands_obj)
+
+        if (old_dir != "" && this.PathsEqual(new_dir, old_dir))
+            return true
+
         is_default := this.PathsEqual(new_dir, this.DefaultConfigDir)
-        this.config_obj["UserConf"]["配置目录"] := is_default ? "" : new_dir
+        cmd_file := this.GetCommandsFilename()
+        target_cfg_path := new_dir "\config.json"
+        target_cmd_path := new_dir "\" cmd_file
+        existing := this.HasExistingConfigFiles(new_dir)
 
-        if (!is_default && !FileExist(new_dir "\config.json"))
-            this._atomic_write(new_dir "\config.json", JSON.stringify(this._ExtractSyncConfig(this.config_obj)))
-        if (!FileExist(new_dir "\commands.json") && this.commands_json_path != "" && FileExist(this.commands_json_path))
-            try FileCopy(this.commands_json_path, new_dir "\commands.json", false)
+        try {
+            if (Type(this.config_obj) != "Map")
+                this.config_obj := Map()
+            if (!this.config_obj.Has("UserConf") || Type(this.config_obj["UserConf"]) != "Map")
+                this.config_obj["UserConf"] := Map()
 
-        this.ConfigDir := new_dir
-        this.config_json_path := new_dir "\config.json"
-        this.commands_json_path := new_dir "\commands.json"
-        this.FlushConfig()
-        return true
+            mode := StrLower(Trim(String(conflict_mode)))
+            if (mode == "auto")
+                mode := (existing.has_config || existing.has_commands) ? "load" : "migrate"
+
+            if (mode == "migrate" || mode == "overwrite") {
+                ; 写目标目录配置与命令（目标已存在时 _atomic_write 自动保留 .bak）
+                if (is_default) {
+                    full_cfg := this._DeepClone(this.config_obj)
+                    full_cfg["UserConf"]["配置目录"] := ""
+                    this._atomic_write(target_cfg_path, JSON.stringify(full_cfg))
+                } else {
+                    sync_cfg := this._ExtractSyncConfig(this.config_obj)
+                    this._atomic_write(target_cfg_path, JSON.stringify(sync_cfg))
+                }
+
+                if (old_cmd_path != "" && !this.PathsEqual(old_cmd_path, target_cmd_path)) {
+                    if FileExist(old_cmd_path) {
+                        cmd_text := FileRead(old_cmd_path, "UTF-8")
+                        this._atomic_write(target_cmd_path, cmd_text)
+                    } else if (Type(this.commands_obj) == "Map") {
+                        this._atomic_write(target_cmd_path, JSON.stringify(this.commands_obj))
+                    }
+                }
+
+                this.config_obj["UserConf"]["配置目录"] := is_default ? "" : new_dir
+                this.ConfigDir := new_dir
+                this.config_json_path := target_cfg_path
+                this.commands_json_path := target_cmd_path
+                this.FlushConfig()
+                this.RebuildCommandIndexes()
+                if IsSet(FeatureMatcher)
+                    FeatureMatcher.InitFromConfig()
+            } else {
+                ; load 模式：不覆盖目标目录现有文件，仅更新本机指针后完整重载
+                local_cfg := this._ExtractLocalConfig(this.config_obj)
+                if (!local_cfg.Has("UserConf") || Type(local_cfg["UserConf"]) != "Map")
+                    local_cfg["UserConf"] := Map()
+                local_cfg["UserConf"]["配置目录"] := is_default ? "" : new_dir
+                if (is_default) {
+                    full_local := this._DeepClone(this.config_obj)
+                    full_local["UserConf"]["配置目录"] := ""
+                    this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(full_local))
+                } else {
+                    this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(local_cfg))
+                }
+                this.ConfigDir := new_dir
+                this.config_json_path := target_cfg_path
+                this.commands_json_path := target_cmd_path
+                this.Init()
+                if IsSet(FeatureMatcher)
+                    FeatureMatcher.InitFromConfig()
+            }
+            return true
+        } catch Error as err {
+            this.ConfigDir := old_dir
+            this.config_json_path := old_cfg_path
+            this.commands_json_path := old_cmd_path
+            this.config_obj := old_cfg_obj
+            this.commands_obj := old_cmd_obj
+            try this.RebuildCommandIndexes()
+            throw Error("切换配置目录失败: " err.Message)
+        }
     }
 
     static ExportConfig(target_dir) {
-        target_dir := Trim(target_dir)
+        target_dir := this.NormalizeDirPath(target_dir)
         if (target_dir == "")
             return false
+        if (this.ConfigDir != "" && this.PathsEqual(target_dir, this.ConfigDir))
+            throw Error("不能导出到当前配置目录本身！")
         if !DirExist(target_dir) {
             try DirCreate(target_dir)
         }
         if !DirExist(target_dir)
             throw Error("无法创建或访问目标备份目录: " target_dir)
 
-        this.FlushConfig()
-        this.FlushCommands()
+        cmd_file := this.GetCommandsFilename()
+        exported_cfg := false
+        exported_cmd := false
 
-        if FileExist(this.config_json_path)
-            FileCopy(this.config_json_path, target_dir "\config.json", true)
-        if FileExist(this.commands_json_path)
-            FileCopy(this.commands_json_path, target_dir "\commands.json", true)
-        return true
+        ; 绝不强刷活内存：仅导出已落盘内容（config 剥离本机专属字段）
+        if (this.config_json_path != "" && FileExist(this.config_json_path)) {
+            src_cfg := this._LoadJsonFileStrict(this.config_json_path, "config.json", false, "Map")
+            sync_cfg := this._ExtractSyncConfig(src_cfg)
+            this._atomic_write(target_dir "\config.json", JSON.stringify(sync_cfg))
+            exported_cfg := true
+        }
+        if (this.commands_json_path != "" && FileExist(this.commands_json_path)) {
+            cmd_text := FileRead(this.commands_json_path, "UTF-8")
+            this._atomic_write(target_dir "\" cmd_file, cmd_text)
+            exported_cmd := true
+        }
+        if (!exported_cfg && !exported_cmd)
+            throw Error("当前配置目录中没有可导出的已落盘配置文件！")
+        return {ok: true, exported_config: exported_cfg, exported_commands: exported_cmd, commands_file: cmd_file}
     }
 
     static ImportConfig(source_dir) {
-        source_dir := Trim(source_dir)
+        source_dir := this.NormalizeDirPath(source_dir)
         if (source_dir == "" || !DirExist(source_dir))
             throw Error("指定的备份目录不存在！")
+        if (this.ConfigDir != "" && this.PathsEqual(source_dir, this.ConfigDir))
+            throw Error("不能从当前配置目录本身导入！")
 
-        has_config := FileExist(source_dir "\config.json")
-        has_commands := FileExist(source_dir "\commands.json")
+        cmd_file := this.GetCommandsFilename()
+        src_cfg_path := source_dir "\config.json"
+        src_cmd_path := source_dir "\" cmd_file
+        if (!FileExist(src_cmd_path) && cmd_file != "commands.json" && FileExist(source_dir "\commands.json"))
+            src_cmd_path := source_dir "\commands.json"
+
+        has_config := FileExist(src_cfg_path) ? true : false
+        has_commands := FileExist(src_cmd_path) ? true : false
         if (!has_config && !has_commands)
-            throw Error("在目录 [" source_dir "] 中未发现 config.json 或 commands.json！")
+            throw Error("在目录 [" source_dir "] 中未发现 config.json 或 " cmd_file "！")
 
-        if (has_config)
-            FileCopy(source_dir "\config.json", this.config_json_path, true)
-        if (has_commands)
-            FileCopy(source_dir "\commands.json", this.commands_json_path, true)
+        ; 先全量严格校验再落盘，避免半覆盖或损坏现场
+        merged_cfg_text := ""
+        cmd_text := ""
+        if (has_config) {
+            src_cfg := this._LoadJsonFileStrict(src_cfg_path, "导入的 config.json", false, "Map")
+            if (this.IsUsingCustomConfigDir()) {
+                merged_cfg_text := JSON.stringify(this._ExtractSyncConfig(src_cfg))
+            } else {
+                local_layer := this._ExtractLocalConfig(this.config_obj)
+                merged_cfg := this._MergeConfigLayers(src_cfg, local_layer)
+                merged_cfg_text := JSON.stringify(merged_cfg)
+            }
+        }
+        if (has_commands) {
+            this._LoadJsonFileStrict(src_cmd_path, "导入的 " cmd_file, false, "Map")
+            cmd_text := FileRead(src_cmd_path, "UTF-8")
+        }
+
+        wrote_cfg := false
+        try {
+            if (has_config) {
+                this._atomic_write(this.config_json_path, merged_cfg_text)
+                wrote_cfg := true
+            }
+            if (has_commands) {
+                this._atomic_write(this.commands_json_path, cmd_text)
+            }
+        } catch Error as err {
+            if (wrote_cfg && FileExist(this.config_json_path ".bak")) {
+                try FileCopy(this.config_json_path ".bak", this.config_json_path, 1)
+            }
+            throw Error("导入配置写入失败: " err.Message)
+        }
 
         this.Init()
-        return true
+        if IsSet(FeatureMatcher)
+            FeatureMatcher.InitFromConfig()
+        return {ok: true, imported_config: has_config, imported_commands: has_commands, commands_file: cmd_file}
     }
 
     static FindEverythingPath() {

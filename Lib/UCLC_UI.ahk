@@ -885,11 +885,12 @@ class SettingsView extends Gui {
 
         this.Add("GroupBox", "x20 y125 w510 h115", "个人配置")
         this.Add("Text", "x40 y153 w65", "存储路径:")
-        this.Edit_ConfigDir := this.Add("Edit", "x105 y150 w320 h24", AppSettings.ConfigDir)
-        this.Edit_ConfigDir.ToolTip := "  配置文件的存放路径，点击【选择...】可自定义目标目录"
-        this.Btn_BrowseConfigDir := this.Add("Button", "x435 y149 w65 h25", "选择...")
-        this.Btn_ImportConfig := this.Add("Button", "x40 y192 w140 h26 +Disabled", "📥 导入备份配置")
-        this.Btn_ExportConfig := this.Add("Button", "x190 y192 w140 h26 +Disabled", "📤 导出备份配置")
+        this.Edit_ConfigDir := this.Add("Edit", "x105 y150 w270 h24 ReadOnly", AppSettings.ConfigDir)
+        this.Edit_ConfigDir.ToolTip := "  配置文件的存放路径（只读），点击【选择...】或【恢复默认】切换目录"
+        this.Btn_BrowseConfigDir := this.Add("Button", "x382 y149 w62 h25", "选择...")
+        this.Btn_ResetConfigDir := this.Add("Button", "x449 y149 w66 h25", "恢复默认")
+        this.Btn_ImportConfig := this.Add("Button", "x40 y192 w140 h26", "📥 导入备份配置")
+        this.Btn_ExportConfig := this.Add("Button", "x190 y192 w140 h26", "📤 导出备份配置")
 
         this.Add("GroupBox", "x20 y255 w510 h85", "软件更新")
         this.Chk_Updater := this.Add("Checkbox", "x40 y282", "启用自动检查更新")
@@ -1167,6 +1168,7 @@ class SettingsController {
 
         this.view.Btn_BrowseEverything.OnEvent("Click", ObjBindMethod(this, "BrowseEverything"))
         this.view.Btn_BrowseConfigDir.OnEvent("Click", ObjBindMethod(this, "BrowseConfigDir"))
+        this.view.Btn_ResetConfigDir.OnEvent("Click", ObjBindMethod(this, "ResetConfigDir"))
         this.view.Btn_ImportConfig.OnEvent("Click", ObjBindMethod(this, "ImportConfigFile"))
         this.view.Btn_ExportConfig.OnEvent("Click", ObjBindMethod(this, "ExportConfigFile"))
 
@@ -2818,8 +2820,91 @@ class SettingsController {
 
     BrowseConfigDir(*) {
         path := DirSelect("*" . AppSettings.ConfigDir, 3, "请选择自定义同步/备份目录 (支持网盘文件夹)")
-        if path {
-            this.view.Edit_ConfigDir.Value := path
+        if !path
+            return
+        this._ApplyConfigDirSwitch(path)
+    }
+
+    ResetConfigDir(*) {
+        this._ApplyConfigDirSwitch(AppSettings.DefaultConfigDir)
+    }
+
+    _EnsureCommandsDraftSettledForSwitch() {
+        if (!this.HasProp("model") || !this.model || this.model.original_json_str == "")
+            return true
+        this.SaveInputsToCurrentCmd()
+        if (!this.model.check_dirty(AppSettings.commands_obj))
+            return true
+        ans := this.ShowModalMsgBox(
+            "「命令」页存在未保存的修改。切换配置目录或导入前请先处理：`n`n选择【是】保存命令修改后继续；`n选择【否】放弃未保存修改后继续；`n选择【取消】中止操作。",
+            "未保存的命令修改",
+            "YesNoCancel Icon?"
+        )
+        if (ans == "Cancel")
+            return false
+        if (ans == "Yes")
+            return this.SaveCurrentItem()
+        this.model.rollback_commands()
+        return true
+    }
+
+    _RefreshAllAfterConfigReload(sb_msg := "") {
+        this.model.init(false)
+        this.LoadGeneralSettings()
+        this.load_command_tree(this.view.edit_search.Value)
+        this.CheckGlobalDirty()
+        this.RefreshActionsList()
+        SettingsController.RefreshUpdateNotice()
+        if IsSet(ActionRegistry)
+            try ActionRegistry.SyncResidents()
+        if IsSet(HudRuntime)
+            try HudRuntime.SyncWithSettings()
+        if (sb_msg != "")
+            this.view.SB.SetText(sb_msg)
+    }
+
+    _ApplyConfigDirSwitch(target_dir) {
+        norm_target := AppSettings.NormalizeDirPath(target_dir)
+        if (norm_target == "")
+            norm_target := AppSettings.NormalizeDirPath(AppSettings.DefaultConfigDir)
+        if (AppSettings.PathsEqual(norm_target, AppSettings.ConfigDir)) {
+            this.view.SB.SetText("目标目录与当前配置目录相同，无需切换。")
+            return
+        }
+        AppSettings.FlushPendingConfig()
+        if (!this._EnsureCommandsDraftSettledForSwitch())
+            return
+
+        existing := AppSettings.HasExistingConfigFiles(norm_target)
+        conflict_mode := "migrate"
+        if (existing.has_config || existing.has_commands) {
+            found_desc := (existing.has_config ? "config.json" : "")
+                . ((existing.has_config && existing.has_commands) ? " 与 " : "")
+                . (existing.has_commands ? existing.commands_file : "")
+            ans := this.ShowModalMsgBox(
+                "目标目录中已存在配置文件（" found_desc "）：`n" norm_target "`n`n"
+                "选择【是】：加载目标目录现有配置并立即重载；`n"
+                "选择【否】：用当前配置覆盖目标目录（先备份目标为 .bak）；`n"
+                "选择【取消】：放弃切换。",
+                "目标目录存在已有配置",
+                "YesNoCancel Icon?"
+            )
+            if (ans == "Cancel")
+                return
+            conflict_mode := (ans == "Yes") ? "load" : "overwrite"
+        }
+
+        try {
+            AppSettings.SaveConfigDir(norm_target, conflict_mode)
+            msg := (conflict_mode == "load")
+                ? "已切换并加载目标目录配置（若热键有变更请重载 UCLC 生效）。"
+                : ((conflict_mode == "overwrite")
+                    ? "已用当前配置覆盖目标目录并完成切换（原文件已备份为 .bak）。"
+                    : "已迁移并切换至新的配置目录。")
+            this._RefreshAllAfterConfigReload(msg)
+        } catch Error as err {
+            this.view.Edit_ConfigDir.Value := AppSettings.ConfigDir
+            this.ShowModalMsgBox(err.Message, "切换配置目录失败", "Icon! 16")
         }
     }
 
@@ -4545,29 +4630,64 @@ class SettingsController {
     }
 
     ImportConfigFile(*) {
-        source_dir := DirSelect("*" . AppSettings.ConfigDir, 3, "请选择要导入的 UCLC 备份文件夹 (应包含 config.json / commands.json)")
+        cmd_file := AppSettings.GetCommandsFilename()
+        source_dir := DirSelect("*" . AppSettings.ConfigDir, 3, "请选择要导入的 UCLC 备份文件夹 (可含 config.json 或 " cmd_file ")")
         if !source_dir
             return
-        if (this.ShowModalMsgBox("导入备份配置将覆盖当前的系统设置与命令库，是否继续？", "导入确认", "YesNo Icon?") != "Yes")
+        AppSettings.FlushPendingConfig()
+        if (!this._EnsureCommandsDraftSettledForSwitch())
+            return
+        if (this.ShowModalMsgBox(
+            "导入备份支持仅含 config.json 或仅含 " cmd_file " 的单文件或双文件导入。`n"
+            "导入 config.json 将保留本机存储路径、启动项、Everything 路径与 B27 图标路径，原文件自动备份为 .bak。是否继续？",
+            "导入确认",
+            "YesNo Icon?"
+        ) != "Yes")
             return
         try {
-            if AppSettings.ImportConfig(source_dir) {
-                this.ShowModalMsgBox("配置与命令数据导入成功！界面即将重新载入新设置。", "成功", "Iconi")
-                this.LoadGeneralSettings()
-            }
+            res := AppSettings.ImportConfig(source_dir)
+            imported := []
+            if res.imported_config
+                imported.Push("config.json")
+            if res.imported_commands
+                imported.Push(res.commands_file)
+            label := ""
+            for i, name in imported
+                label .= (i > 1 ? " 与 " : "") . name
+            this._RefreshAllAfterConfigReload("已导入 " label " 并重载设置（热键改动请重载 UCLC 生效）。")
+            this.ShowModalMsgBox("已成功导入：" label "。`n界面已重新载入最新设置；若快捷键有变化，请重新载入 UCLC。", "导入成功", "Iconi")
         } catch Error as e {
             this.ShowModalMsgBox("导入失败: " e.Message, "错误", 16)
         }
     }
 
     ExportConfigFile(*) {
+        AppSettings.FlushPendingConfig()
+        if (this.HasProp("model") && this.model && this.model.original_json_str != "") {
+            this.SaveInputsToCurrentCmd()
+            if (this.model.check_dirty(AppSettings.commands_obj)) {
+                if (this.ShowModalMsgBox(
+                    "「命令」页存在未保存修改。本次导出仅包含磁盘上已落盘的配置与命令文件，不会自动保存草稿。是否继续？",
+                    "导出提示",
+                    "YesNo Icon?"
+                ) != "Yes")
+                    return
+            }
+        }
         target_dir := DirSelect("*" . AppSettings.ConfigDir, 3, "请选择或新建一个文件夹以保存 UCLC 配置备份")
         if !target_dir
             return
         try {
-            if AppSettings.ExportConfig(target_dir) {
-                this.ShowModalMsgBox("配置成功备份至：`n" target_dir "`n`n包含 config.json 与 commands.json。", "导出成功", "Iconi")
-            }
+            res := AppSettings.ExportConfig(target_dir)
+            items := []
+            if res.exported_config
+                items.Push("config.json（仅同步偏好）")
+            if res.exported_commands
+                items.Push(res.commands_file)
+            list_str := ""
+            for i, name in items
+                list_str .= (i > 1 ? " 与 " : "") . name
+            this.ShowModalMsgBox("配置成功备份至：`n" target_dir "`n`n已导出：" list_str "。", "导出成功", "Iconi")
         } catch Error as e {
             this.ShowModalMsgBox("导出失败: " e.Message, "错误", 16)
         }
@@ -5042,175 +5162,6 @@ class SettingsController {
         dlg.OnEvent("Close", close_dlg)
         dlg.OnEvent("Escape", close_dlg)
         dlg.Show("w440 h450")
-    }
-
-    on_add_cmd_from_other(*) {
-        wb_idx := this.view.ddl_workbench.Value
-        target_wb := (wb_idx > 1 && wb_idx <= this.workbench_ids.Length) ? AppSettings.GetWbName(this.workbench_ids[wb_idx]) : ""
-        if (target_wb == "") {
-            return
-        }
-
-        owner_win := this.GetActiveModalOwner()
-        dlg := Gui("+Resize +Owner" owner_win.hwnd " +MinSize350x300", "从指定工作台添加命令 - 目标: " target_wb)
-        owner_win.Opt("+Disabled")
-
-        on_dlg_size(GuiObj, MinMax, Width, Height) {
-            if (MinMax == -1)
-                return
-            try {
-                dlg_ddl_src.Move(, , Width - 120)
-                dlg_edit_filter.Move(, , Width - 120)
-                dlg_lv.Move(, , Width - 40, Height - 140)
-                btn_w := (Width - 60) // 2
-                dlg_btn_add.Move(20, Height - 45, btn_w)
-                dlg_btn_cancel.Move(20 + btn_w + 20, Height - 45, btn_w)
-            }
-        }
-        close_other_dlg(*) {
-            try owner_win.Opt("-Disabled")
-            try dlg.Destroy()
-        }
-        dlg.OnEvent("Size", on_dlg_size)
-        dlg.OnEvent("Close", close_other_dlg)
-        dlg.OnEvent("Escape", close_other_dlg)
-        dlg.Add("Text", "x20 y20 w80 h20", "源工作台:")
-
-        src_wbs := []
-        for k, v in AppSettings.commands_obj {
-            if (k != "_comment" && k != target_wb) {
-                src_wbs.Push(k)
-            }
-        }
-        if (src_wbs.Length == 0) {
-            this.ShowModalMsgBox("没有其他工作台可供选择！", "提示", "Iconi", owner_win.Hwnd)
-            close_other_dlg()
-            return
-        }
-
-        dlg_ddl_src := dlg.Add("DropDownList", "x100 y16 w330 Choose1", src_wbs)
-        dlg.Add("Text", "x20 y52 w80 h20", "快速过滤:")
-        dlg_edit_filter := dlg.Add("Edit", "x100 y48 w330 h22")
-        dlg_lv := dlg.Add("ListView", "x20 y85 w410 h360", ["功能描述", "命令 ID"])
-        dlg_lv.ModifyCol(1, 140)
-        dlg_lv.ModifyCol(2, 200)
-        dlg_btn_add := dlg.Add("Button", "x20 y455 w195 h30 Default", "添加")
-        dlg_btn_cancel := dlg.Add("Button", "x235 y455 w195 h30", "取消")
-
-        load_dlg_cmds(*) {
-            dlg_lv.Delete()
-            src_wb := dlg_ddl_src.Text
-            if (src_wb == "")
-                return
-
-            filter := Trim(dlg_edit_filter.Value)
-            target_cmds := Map()
-            if AppSettings.commands_obj.Has(target_wb) {
-                for cmd in AppSettings.commands_obj[target_wb] {
-                    if cmd.Has("command")
-                        target_cmds[cmd["command"]] := 1
-                }
-            }
-
-            if AppSettings.commands_obj.Has(src_wb) {
-                dlg_lv.Opt("-Redraw")
-                for cmd in AppSettings.commands_obj[src_wb] {
-                    desc := cmd.Has("desc") ? cmd["desc"] : ""
-                    command := cmd.Has("command") ? cmd["command"] : ""
-                    if (filter != "" && !InStr(desc, filter) && !InStr(command, filter)) {
-                        continue
-                    }
-                    is_dup := target_cmds.Has(command)
-                    dlg_lv.Add("", is_dup ? desc " (已存在)" : desc, command)
-                }
-                dlg_lv.Opt("+Redraw")
-            }
-        }
-
-        dlg_ddl_src.OnEvent("Change", load_dlg_cmds)
-        dlg_edit_filter.OnEvent("Change", load_dlg_cmds)
-
-        do_add(*) {
-            selected_indices := []
-            row := 0
-            while (row := dlg_lv.GetNext(row)) {
-                selected_indices.Push(row)
-            }
-
-            if (selected_indices.Length == 0) {
-                this.ShowModalMsgBox("请先选择要添加的命令！", "提示", "Iconi", dlg.Hwnd)
-                return
-            }
-
-            if !AppSettings.commands_obj.Has(target_wb)
-                AppSettings.commands_obj[target_wb] := []
-
-            target_cmd_list := AppSettings.commands_obj[target_wb]
-            existing_cmds := Map()
-            for c in target_cmd_list {
-                if c.Has("command")
-                    existing_cmds[c["command"]] := 1
-            }
-
-            src_wb := dlg_ddl_src.Text
-            src_cmd_list := AppSettings.commands_obj[src_wb]
-            added_count := 0
-            skipped_count := 0
-
-            for idx in selected_indices {
-                cmd_id := dlg_lv.GetText(idx, 2)
-                src_cmd := ""
-                for c in src_cmd_list {
-                    if (c.Has("command") && c["command"] == cmd_id) {
-                        src_cmd := c
-                        break
-                    }
-                }
-                if (!src_cmd)
-                    continue
-
-                if (existing_cmds.Has(cmd_id)) {
-                    skipped_count++
-                    continue
-                }
-
-                new_cmd := Map()
-                for k, v in src_cmd {
-                    if (k == "aliases" || k == "hotkeys") {
-                        arr_copy := []
-                        for item in v {
-                            arr_copy.Push(item)
-                        }
-                        new_cmd[k] := arr_copy
-                    } else {
-                        new_cmd[k] := v
-                    }
-                }
-                target_cmd_list.Push(new_cmd)
-                added_count++
-            }
-
-            if (added_count > 0) {
-                if (!this.model.flush_commands_json(AppSettings.commands_obj)) {
-                    return
-                }
-                this.model.init()
-                this.load_command_tree(this.view.edit_search.Value)
-
-                msg := "成功添加 " added_count " 个命令到 [" target_wb "]"
-                if (skipped_count > 0)
-                    msg .= "`n已自动忽略 " skipped_count " 个重复命令"
-                this.ShowModalMsgBox(msg, "成功", "Iconi T2", dlg.Hwnd)
-                close_other_dlg()
-            } else {
-                this.ShowModalMsgBox("未添加任何命令（所选命令在目标工作台均已存在）。", "提示", "Iconi", dlg.Hwnd)
-            }
-        }
-
-        dlg_btn_add.OnEvent("Click", do_add)
-        dlg_btn_cancel.OnEvent("Click", close_other_dlg)
-        load_dlg_cmds()
-        dlg.Show("w450 h500")
     }
 
     _BuildImportRowKey(title, old_id, new_id, action) {

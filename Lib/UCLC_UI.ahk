@@ -752,7 +752,7 @@ class SettingsView extends Gui {
         this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口", "6. HUD", "7. 扩展 / Actions"])
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
         ; 增大列表项行高（LB_SETITEMHEIGHT），避免中文与英文混排时行距过紧
-        SendMessage(0x01A0, 0, 24, this.lb_integration.Hwnd)
+        SendMessage(0x01A0, 0, 19, this.lb_integration.Hwnd)
 
         ; ====================
         ; 右侧上：分类标题与分割线

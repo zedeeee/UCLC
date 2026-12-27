@@ -4,6 +4,14 @@
 #Include "UCLC_System.ahk"
 #Include "UCLC_PEFactoryFinder.ahk"
 
+class UIFont {
+    static NAME := "Microsoft YaHei UI"
+
+    static Apply(target, opts := "s9") {
+        target.SetFont(opts, UIFont.NAME)
+    }
+}
+
 ;-==== [ 原模块: tray_menu.ahk ] ====-
 showProjectHomepage_cb(*) {
     Run "https://github.com/zedeeee/UCLC"
@@ -145,16 +153,16 @@ class AboutGUI extends Gui {
     __New() {
         super.__New("-Resize -MaximizeBox", "关于 UCLC")
         this.OnEvent("Escape", (*) => this.Destroy())
-        this.SetFont("s9", "Microsoft YaHei UI")
+        UIFont.Apply(this, "s9")
 
         ; 图标与标题
         if FileExist(A_ScriptDir "\icon\UCLC.ico")
             this.Add("Picture", "x20 y20 w48 h48", A_ScriptDir "\icon\UCLC.ico")
 
-        this.SetFont("s14 bold", "Microsoft YaHei UI")
+        UIFont.Apply(this, "s14 bold")
         this.Add("Text", "x80 y18 w320 h28", "UCLC")
 
-        this.SetFont("s9 norm c888888", "Microsoft YaHei UI")
+        UIFont.Apply(this, "s9 norm c888888")
         ver_str := "版本: " . (IsSet(AppSettings) && AppSettings.HasProp("Version") ? AppSettings.Version : "v3.0.0")
         this.Add("Text", "x80 y46 w320 h20", ver_str)
 
@@ -162,20 +170,20 @@ class AboutGUI extends Gui {
         this.Add("Text", "x20 y75 w380 h1 0x10")
 
         ; 描述说明（优化后的版本）
-        this.SetFont("s9 norm c333333", "Microsoft YaHei UI")
+        UIFont.Apply(this, "s9 norm c333333")
         descText := "像 AutoCAD 一样使用 CATIA`n简单易用的别名与快捷键配置界面`n提升绘图与建模效率"
         this.Add("Text", "x20 y88 w380 h55", descText)
 
         ; 运行环境与许可信息 GroupBox
         this.Add("GroupBox", "x20 y148 w380 h86", "运行环境与许可")
-        this.SetFont("s8 c666666", "Microsoft YaHei UI")
+        UIFont.Apply(this, "s8 c666666")
         this.Add("Text", "x32 y168 w350 h18", "AHK 内核: AutoHotkey " . A_AhkVersion . " (" . (A_PtrSize * 8) . "位)")
         this.Add("Text", "x32 y188 w350 h18", "开源协议: MIT License  |  © 2026 zedeeee")
         this.Add("Link", "x32 y208 w356 h18", 'Powered by <a href="https://github.com/zedeeee/Bifrost">Bifrost</a> by zedeeee (Apache-2.0)')
 
         ; 底部操作按钮
-        this.SetFont("s9 norm", "Microsoft YaHei UI")
-        btnRepo := this.Add("Button", "x170 y246 w110 h28", "🌐 项目主页")
+        UIFont.Apply(this, "s9 norm")
+        btnRepo := this.Add("Button", "x170 y246 w110 h28", "项目主页")
         btnRepo.OnEvent("Click", (*) => Run("https://github.com/zedeeee/UCLC"))
 
         btnClose := this.Add("Button", "x290 y246 w110 h28 Default", "确定")
@@ -653,6 +661,7 @@ class SettingsModel {
 class SettingsView extends Gui {
     __New() {
         super.__New("-Resize -MaximizeBox", "UCLC 配置管理")
+        UIFont.Apply(this)
 
         this.tabs := this.Add("Tab3", "x10 y10 w530 h460", ["命令", "集成", "常规", "高级"])
 
@@ -669,11 +678,11 @@ class SettingsView extends Gui {
         ; ====================
         ; 右侧上：全局检索区
         ; ====================
-        this.Add("Text", "x235 y45 w60", "工作台:")
+        this.Add("Text", "x235 y43 w60 h20", "工作台:")
         this.ddl_workbench := this.Add("DropDownList", "x295 y40 w195 Choose1", ["全部工作台"])
         this.ddl_workbench.ToolTip := "按所属工作台过滤左侧命令列表"
 
-        this.Txt_Search := this.Add("Text", "x235 y75 w60", "搜　索:")
+        this.Txt_Search := this.Add("Text", "x235 y73 w60 h20", "搜　索:")
         this.edit_search := this.Add("Edit", "x295 y72 w195")
         this.edit_search.ToolTip := "支持拼音首字母模糊匹配"
 
@@ -683,41 +692,41 @@ class SettingsView extends Gui {
         ; ====================
         ; 右侧下：详情编辑区
         ; ====================
-        this.Add("Text", "x230 y115 w270 c0055AA", "■ 命令详细属性")
+        this.Add("Text", "x230 y113 w270 h20 c0055AA", "■ 命令详细属性")
 
         this.tabs.UseTab(1)
-        this.Txt_Cat := this.Add("Text", "x235 y141 w60 Hidden", "所属模块:")
-        this.Txt_CatVal := this.Add("Text", "x295 y141 w195 cBlue Hidden", "")
+        this.Txt_Cat := this.Add("Text", "x235 y139 w60 h20 Hidden", "所属模块:")
+        this.Txt_CatVal := this.Add("Text", "x295 y139 w195 h20 cBlue Hidden", "")
 
-        this.Txt_Desc := this.Add("Text", "x235 y171 w60 Hidden", "功能描述:")
+        this.Txt_Desc := this.Add("Text", "x235 y169 w60 h20 Hidden", "功能描述:")
         this.Txt_Desc.ToolTip := "显示该命令的具体功能说明"
         this.edit_desc := this.Add("Edit", "x295 y168 w195 Hidden ReadOnly", "")
         this.edit_desc.ToolTip := "显示该命令的具体功能说明"
 
-        this.Txt_Cmd := this.Add("Text", "x235 y201 w60 Hidden", "执行指令:")
+        this.Txt_Cmd := this.Add("Text", "x235 y199 w60 h20 Hidden", "执行指令:")
         this.Txt_Cmd.ToolTip := "底层 CATIA 命令标识符，通常自动导入生成，无需手动修改"
         this.Edit_Cmd := this.Add("Edit", "x295 y198 w195 Hidden ReadOnly", "")
         this.Edit_Cmd.ToolTip := "底层 CATIA 命令标识符，通常自动导入生成，无需手动修改"
 
-        this.Txt_Alias := this.Add("Text", "x235 y231 w60 Hidden", "触发别名:")
+        this.Txt_Alias := this.Add("Text", "x235 y229 w60 h20 Hidden", "触发别名:")
         this.Txt_Alias.ToolTip := "在 CATIA 绘图区内直接输入这些字母即可快速触发该命令"
 
         this.alias_pool := []
         loop 10 {
             e := this.Add("Edit", "x295 y0 w135 Hidden Uppercase", "")
-            btn_add := this.Add("Button", "x440 y0 w24 h24 Hidden", "➕")
-            btn_del := this.Add("Button", "x466 y0 w24 h24 Hidden", "➖")
+            btn_add := this.Add("Button", "x440 y0 w24 h24 Hidden", "+")
+            btn_del := this.Add("Button", "x466 y0 w24 h24 Hidden", "-")
             this.alias_pool.Push({ e: e, add: btn_add, del: btn_del })
         }
 
-        this.Txt_Hotkey := this.Add("Text", "x235 y0 w60 Hidden", "绑定热键:")
+        this.Txt_Hotkey := this.Add("Text", "x235 y0 w60 h20 Hidden", "绑定热键:")
         this.Txt_Hotkey.ToolTip := "绑定全局键盘快捷键（例如：Ctrl+Shift+A），按下即触发"
         this.hotkey_pool := []
         loop 10 {
             e := this.Add("Edit", "x295 y0 w135 Hidden", "")
             SendMessage(0x1501, 1, StrPtr("直接按键录入"), e.Hwnd)
-            btn_add := this.Add("Button", "x440 y0 w24 h24 Hidden", "➕")
-            btn_del := this.Add("Button", "x466 y0 w24 h24 Hidden", "➖")
+            btn_add := this.Add("Button", "x440 y0 w24 h24 Hidden", "+")
+            btn_del := this.Add("Button", "x466 y0 w24 h24 Hidden", "-")
             this.hotkey_pool.Push({ e: e, add: btn_add, del: btn_del })
         }
 
@@ -730,7 +739,7 @@ class SettingsView extends Gui {
         this.SB := this.Add("StatusBar")
         version_str := AppSettings.Version
         ; 动态计算分段位置（收紧字宽：英文约 6.5px，加上 15px 边距）
-        part1_width := 550 - (StrLen(RegExReplace(version_str, "[^\x00-\xff]", "xx")) * 6.5 + 15)
+        part1_width := 550 - (StrLen(RegExReplace(version_str, "[^\x00-\xff]", "xx")) * 7.5 + 20)
         this.SB.SetParts(part1_width)
         this.SB.SetText(version_str, 2)
 
@@ -743,14 +752,14 @@ class SettingsView extends Gui {
         this.lb_integration := this.Add("ListBox", "x20 y45 w180 h330 Choose1", ["1. CATIA 中键增强", "2. 输入法自动切换", "3. Everything 快速呼出", "4. 系统快捷键", "5. CATIA 通信接口", "6. HUD", "7. 扩展 / Actions"])
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
         ; 增大列表项行高（LB_SETITEMHEIGHT），避免中文与英文混排时行距过紧
-        SendMessage(0x01A0, 0, 20, this.lb_integration.Hwnd)
+        SendMessage(0x01A0, 0, 24, this.lb_integration.Hwnd)
 
         ; ====================
         ; 右侧上：分类标题与分割线
         ; ====================
-        this.lbl_intTitle := this.Add("Text", "x220 y45 w300 c0055AA", "■ CATIA 中键增强设置")
-        this.lbl_intTitle.SetFont("w700")
-        this.Add("Text", "x220 y65 w300 h1 0x10")
+        this.lbl_intTitle := this.Add("Text", "x220 y45 w300 h20 c0055AA", "■ CATIA 中键增强设置")
+        UIFont.Apply(this.lbl_intTitle, "s9 w700")
+        this.Add("Text", "x220 y67 w300 h1 0x10")
 
         ; ====================
         ; 右侧下：分类动态设置面板
@@ -758,99 +767,99 @@ class SettingsView extends Gui {
         this.int_panes := [[], [], [], [], [], [], []]
 
         ; [1] CATIA 面板
-        c1_chk := this.Chk_CatiaMButton := this.Add("Checkbox", "x225 y85", "中键功能增强")
+        c1_chk := this.Chk_CatiaMButton := this.Add("Checkbox", "x225 y82 h20", "中键功能增强")
         c1_chk.ToolTip := "在 CATIA 弹窗中：Alt + 中键 = 确认，Shift + 中键 = 预览"
-        c1_desc := this.Add("Text", "x225 y120 w290 c666666", "说明：增强 CATIA 弹窗中的鼠标中键组合快捷键：`n`n• Alt ＋ 中键 ＝ 确认 (OK)`n• Shift ＋ 中键 ＝ 预览 (Preview)")
+        c1_desc := this.Add("Text", "x225 y116 w290 h72 c666666", "说明：增强 CATIA 弹窗中的鼠标中键组合快捷键：`n`n• Alt ＋ 中键 ＝ 确认 (OK)`n• Shift ＋ 中键 ＝ 预览 (Preview)")
         this.int_panes[1].Push(c1_chk, c1_desc)
 
         ; [2] 输入法自动切换面板
-        c2_chk := this.Chk_AutoIME := this.Add("Checkbox", "x225 y85", "输入法自动切换")
+        c2_chk := this.Chk_AutoIME := this.Add("Checkbox", "x225 y82 h20", "输入法自动切换")
         c2_chk.ToolTip := "保持英文状态可避免在使用命令别名时误触中文输入法"
-        c2_btn := this.Btn_ManageIME := this.Add("Button", "x355 y81 w80 h24", "配置")
-        c2_desc := this.Add("Text", "x225 y125 w290 c666666", "说明：切换至设定的 CAD/建模软件（如 CATIA、SolidWorks）时，自动切换为英文输入法，避免输入命令时被拼音打断。")
+        c2_btn := this.Btn_ManageIME := this.Add("Button", "x355 y80 w80 h24", "配置")
+        c2_desc := this.Add("Text", "x225 y116 w290 h56 c666666", "说明：切换至设定的 CAD/建模软件（如 CATIA、SolidWorks）时，自动切换为英文输入法，避免输入命令时被拼音打断。")
         this.int_panes[2].Push(c2_chk, c2_btn, c2_desc)
 
         ; [3] Everything 快速呼出面板
-        c3_chk := this.Chk_Everything := this.Add("Checkbox", "x225 y85", "Everything 快速呼出")
+        c3_chk := this.Chk_Everything := this.Add("Checkbox", "x225 y82 h20", "Everything 快速呼出")
         c3_chk.ToolTip := "双击右 Ctrl 键或按下设定快捷键唤起 Everything"
-        c3_lbl := this.Txt_EverythingPath := this.Add("Text", "x225 y120 w290", "Everything.exe 可执行文件路径:")
-        c3_edit := this.Edit_EverythingPath := this.Add("Edit", "x225 y140 w255 h24", "")
-        c3_btn := this.Btn_BrowseEverything := this.Add("Button", "x485 y139 w35 h24", "...")
+        c3_lbl := this.Txt_EverythingPath := this.Add("Text", "x225 y116 w290 h20", "Everything.exe 可执行文件路径:")
+        c3_edit := this.Edit_EverythingPath := this.Add("Edit", "x225 y138 w255 h24", "")
+        c3_btn := this.Btn_BrowseEverything := this.Add("Button", "x485 y138 w35 h24", "...")
         c3_btn.ToolTip := "选择 Everything.exe 所在路径"
-        c3_lbl2 := this.Txt_EverythingHotkey := this.Add("Text", "x225 y178 w150", "显示窗口快捷键 (热键):")
-        c3_hkedit := this.Edit_EverythingHotkey := this.Add("Edit", "x380 y175 w140 h24", "")
-        c3_desc := this.Add("Text", "x225 y210 w290 h140 c666666", "说明：支持双击【右 Ctrl】或按设定的热键唤起 Everything。`n`n💡 提示：可直接在上方编辑框录入或修改热键（自动保存），双击标签可清空；请确保与 Everything「选项」->「键盘」->「显示窗口」中的热键保持一致。")
+        c3_lbl2 := this.Txt_EverythingHotkey := this.Add("Text", "x225 y174 w150 h20", "显示窗口快捷键 (热键):")
+        c3_hkedit := this.Edit_EverythingHotkey := this.Add("Edit", "x380 y171 w140 h24", "")
+        c3_desc := this.Add("Text", "x225 y206 w290 h112 c666666", "说明：支持双击【右 Ctrl】或按设定的热键唤起 Everything。`n`n提示：可直接在上方编辑框录入或修改热键（自动保存），双击标签可清空；请确保与 Everything「选项」->「键盘」->「显示窗口」中的热键保持一致。")
         this.int_panes[3].Push(c3_chk, c3_lbl, c3_edit, c3_btn, c3_lbl2, c3_hkedit, c3_desc)
 
         ; [4] 系统快捷键面板
-        c4_chk1 := this.Chk_Volume := this.Add("Checkbox", "x225 y85", "音量快速调节")
+        c4_chk1 := this.Chk_Volume := this.Add("Checkbox", "x225 y82 h20", "音量快速调节")
         c4_chk1.ToolTip := "按住 右Alt 键并滚动鼠标滚轮调节音量，点击鼠标中键静音"
-        c4_desc1 := this.Add("Text", "x240 y110 w275 c666666", "• 按住【右Alt】＋ 鼠标滚轮：上下调节系统音量`n• 点击【鼠标滚轮（中键）】：一键静音/解除静音")
-        c4_div := this.Add("Text", "x225 y160 w290 h1 0x10")
-        c4_chk2 := this.Chk_Calc := this.Add("Checkbox", "x225 y175", "打开计算器")
+        c4_desc1 := this.Add("Text", "x240 y108 w275 h40 c666666", "• 按住【右Alt】＋ 鼠标滚轮：上下调节系统音量`n• 点击【鼠标滚轮（中键）】：一键静音/解除静音")
+        c4_div := this.Add("Text", "x225 y156 w290 h1 0x10")
+        c4_chk2 := this.Chk_Calc := this.Add("Checkbox", "x225 y172 h20", "打开计算器")
         c4_chk2.ToolTip := "快捷唤起系统自带计算器，多次按下可在前后台间捞起窗口"
-        c4_edit := this.Edit_CalcHotkey := this.Add("Edit", "x315 y172 w140 h24", "")
+        c4_edit := this.Edit_CalcHotkey := this.Add("Edit", "x315 y169 w140 h24", "")
         c4_edit.ToolTip := "鼠标点进热键录入框里，直接按下你想绑定的快捷键组合"
         SendMessage(0x1501, 1, StrPtr("点击录入热键"), c4_edit.Hwnd)
-        c4_desc2 := this.Add("Text", "x225 y215 w290 c666666", "说明：录入组合快捷键（如 Win + C）。按下即可快速呼出或隐藏系统计算器，方便切换使用。")
+        c4_desc2 := this.Add("Text", "x225 y206 w290 h40 c666666", "说明：录入组合快捷键（如 Win + C）。按下即可快速呼出或隐藏系统计算器，方便切换使用。")
         this.int_panes[4].Push(c4_chk1, c4_desc1, c4_div, c4_chk2, c4_edit, c4_desc2)
 
         ; [5] CATIA 通信接口面板（3 个 Radio 必须连续创建以满足 Win32 WS_GROUP 互斥规则）
-        c5_radLegacy := this.Rad_CatiaLegacy := this.Add("Radio", "x225 y78 Group", "- AHK / Power-Input 窗口通道")
-        c5_radStdCom := this.Rad_CatiaStdCOM := this.Add("Radio", "x225 y128", "- COM 接口（标准单实例）")
-        c5_radBifrost := this.Rad_CatiaBifrost := this.Add("Radio", "x225 y188", "- Bifrost（多实例）")
+        c5_radLegacy := this.Rad_CatiaLegacy := this.Add("Radio", "x225 y78 w290 h20 Group", "- AHK / Power-Input 窗口通道")
+        c5_radStdCom := this.Rad_CatiaStdCOM := this.Add("Radio", "x225 y134 w290 h20", "- COM 接口（标准单实例）")
+        c5_radBifrost := this.Rad_CatiaBifrost := this.Add("Radio", "x225 y208 w290 h20", "- Bifrost（多实例）")
 
-        c5_desc1 := this.Add("Text", "x243 y98 w272 h26 c666666", "兼容模式：通过 Power-Input 与 空格键 执行命令。")
-        c5_desc2 := this.Add("Text", "x243 y148 w272 h36 c666666", "直连系统 ROT 标准 COM 接口；受系统机制限制仅可控制首个注册的 CATIA 实例，其余自动降级 Power-Input。")
-        c5_desc3 := this.Add("Text", "x243 y208 w272 h42 c666666", "由 Bifrost STA 桥接引擎驱动，穿透 ROT 单实例限制：多开按 PID 精准隔离连接，直调原生接口、零闪框不依赖 GUI；")
-        c5_div1 := this.Add("Text", "x225 y254 w290 h1 0x10")
-        c5_chkWb := this.Chk_CatiaComWb := this.Add("Checkbox", "x225 y263", "优先通过 COM 自动识别工作台（无需工具栏吸附）")
+        c5_desc1 := this.Add("Text", "x243 y98 w272 h34 c666666", "兼容模式：通过 Power-Input 与 空格键 执行命令。")
+        c5_desc2 := this.Add("Text", "x243 y154 w272 h51 c666666", "直连系统 ROT 标准 COM 接口；受系统机制限制仅可控制首个注册的 CATIA 实例，其余自动降级 Power-Input。")
+        c5_desc3 := this.Add("Text", "x243 y228 w272 h51 c666666", "由 Bifrost STA 桥接引擎驱动，穿透 ROT 单实例限制：多开按 PID 精准隔离连接，直调原生接口、零闪框不依赖 GUI；")
+        c5_div1 := this.Add("Text", "x225 y283 w290 h1 0x10")
+        c5_chkWb := this.Chk_CatiaComWb := this.Add("Checkbox", "x225 y289 w300 h20", "优先通过 COM 自动识别工作台（无需工具栏吸附）")
         c5_chkWb.ToolTip := "COM 模式下优先调用 app.GetWorkbenchId() 识别当前工作台，无需工作台工具栏保持吸附；Bifrost 模式强制启用。"
-        c5_div2 := this.Add("Text", "x225 y289 w290 h1 0x10")
-        c5_status := this.Txt_CatiaComStatus := this.Add("Text", "x225 y297 w290 h28 c666666", "接口状态：待检测")
-        c5_btnCfg := this.Btn_ConfigBifrost := this.Add("Button", "x325 y330 w92 h26", "配置参数...")
+        c5_div2 := this.Add("Text", "x225 y313 w290 h1 0x10")
+        c5_status := this.Txt_CatiaComStatus := this.Add("Text", "x225 y319 w290 h34 c666666", "接口状态：待检测")
+        c5_btnCfg := this.Btn_ConfigBifrost := this.Add("Button", "x325 y359 w92 h26", "配置参数...")
         c5_btnCfg.ToolTip := "手动配置 Bifrost 连接所需的目标模块名与工厂符号名"
-        c5_btnTest := this.Btn_TestCatiaCom := this.Add("Button", "x425 y330 w92 h26", "测试连接")
+        c5_btnTest := this.Btn_TestCatiaCom := this.Add("Button", "x425 y359 w92 h26", "测试连接")
         c5_btnTest.ToolTip := "检测当前运行中的 CATIA 实例并验证所选通信接口状态"
         this.int_panes[5].Push(c5_radLegacy, c5_radStdCom, c5_radBifrost, c5_desc1, c5_desc2, c5_desc3, c5_div1, c5_chkWb, c5_div2, c5_status, c5_btnCfg, c5_btnTest)
 
         ; [6] HUD 面板
-        c6_chk := this.Chk_HudEnabled := this.Add("Checkbox", "x225 y85", "启用 HUD（仅 Bifrost 模式生效）")
-        c6_desc := this.Txt_HudDesc := this.Add("Text", "x243 y108 w272 h34 c666666", "仅在 Bifrost 多实例模式下接管命令输入并显示光标 HUD；关闭后回退 Power-Input 与 ToolTip。")
-        c6_div := this.Add("Text", "x225 y148 w290 h1 0x10")
-        c6_lblDock := this.Add("Text", "x225 y164 w65", "显示位置:")
-        c6_ddlDock := this.Ddl_HudDockMode := this.Add("DropDownList", "x295 y160 w220 Choose1", ["光标跟随", "底部"])
-        c6_lblFont := this.Add("Text", "x225 y196 w58", "字体大小:")
-        c6_editFont := this.Edit_HudFontSize := this.Add("Edit", "x285 y192 w50 h23 Number", "")
+        c6_chk := this.Chk_HudEnabled := this.Add("Checkbox", "x225 y82 w290 h20", "启用 HUD（仅 Bifrost 模式生效）")
+        c6_desc := this.Txt_HudDesc := this.Add("Text", "x243 y104 w272 h34 c666666", "仅在 Bifrost 多实例模式下接管命令输入并显示光标 HUD；关闭后回退 Power-Input 与 ToolTip。")
+        c6_div := this.Add("Text", "x225 y144 w290 h1 0x10")
+        c6_lblDock := this.Add("Text", "x225 y156 w65 h20", "显示位置:")
+        c6_ddlDock := this.Ddl_HudDockMode := this.Add("DropDownList", "x295 y152 w220 Choose1", ["光标跟随", "底部"])
+        c6_lblFont := this.Add("Text", "x225 y188 w58 h20", "字体大小:")
+        c6_editFont := this.Edit_HudFontSize := this.Add("Edit", "x285 y184 w50 h24 Number", "")
         c6_updown := this.Add("UpDown", "Range10-18")
-        c6_lblPt := this.Add("Text", "x339 y196 w18 c666666", "pt")
-        c6_lblHint := this.Add("Text", "x368 y196 w38", "渲染:")
-        c6_ddlHint := this.Ddl_HudTextHint := this.Add("DropDownList", "x408 y192 w107 Choose1", ["抗锯齿", "无抗锯齿"])
-        c6_div2 := this.Add("Text", "x225 y228 w290 h1 0x10")
+        c6_lblPt := this.Add("Text", "x339 y188 w18 h20 c666666", "pt")
+        c6_lblHint := this.Add("Text", "x368 y188 w38 h20", "渲染:")
+        c6_ddlHint := this.Ddl_HudTextHint := this.Add("DropDownList", "x408 y184 w107 Choose1", ["抗锯齿", "无抗锯齿"])
+        c6_div2 := this.Add("Text", "x225 y220 w290 h1 0x10")
         ; 透明度区块：单字独立 Text 控件像素级分散对齐（首字 x225，末字 x279，冒号 x295）
-        c6_in1 := this.Add("Text", "x225 y244 w14", "输")
-        c6_in2 := this.Add("Text", "x252 y244 w14", "入")
-        c6_in3 := this.Add("Text", "x279 y244 w14", "框")
-        c6_inCol := this.Add("Text", "x295 y244 w8", ":")
-        c6_sldInput := this.Slider_HudInputTransparency := this.Add("Slider", "x305 y240 w170 h26 Range0-255 AltSubmit ToolTip")
-        c6_txtInput := this.Txt_HudInputTransparencyVal := this.Add("Edit", "x480 y244 w35 h18 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_InputTransparency))
+        c6_in1 := this.Add("Text", "x225 y238 w14 h20", "输")
+        c6_in2 := this.Add("Text", "x252 y238 w14 h20", "入")
+        c6_in3 := this.Add("Text", "x279 y238 w14 h20", "框")
+        c6_inCol := this.Add("Text", "x295 y238 w8 h20", ":")
+        c6_sldInput := this.Slider_HudInputTransparency := this.Add("Slider", "x305 y233 w170 h26 Range0-255 AltSubmit ToolTip")
+        c6_txtInput := this.Txt_HudInputTransparencyVal := this.Add("Edit", "x480 y236 w35 h20 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_InputTransparency))
         c6_txtInput.ToolTip := "点击直接输入 0~255 精确透明度值"
-        c6_li1 := this.Add("Text", "x225 y276 w14", "列")
-        c6_li2 := this.Add("Text", "x279 y276 w14", "表")
-        c6_liCol := this.Add("Text", "x295 y276 w8", ":")
-        c6_sldList := this.Slider_HudListTransparency := this.Add("Slider", "x305 y272 w170 h26 Range0-255 AltSubmit ToolTip")
-        c6_txtList := this.Txt_HudListTransparencyVal := this.Add("Edit", "x480 y276 w35 h18 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_ListTransparency))
+        c6_li1 := this.Add("Text", "x225 y270 w14 h20", "列")
+        c6_li2 := this.Add("Text", "x279 y270 w14 h20", "表")
+        c6_liCol := this.Add("Text", "x295 y270 w8 h20", ":")
+        c6_sldList := this.Slider_HudListTransparency := this.Add("Slider", "x305 y265 w170 h26 Range0-255 AltSubmit ToolTip")
+        c6_txtList := this.Txt_HudListTransparencyVal := this.Add("Edit", "x480 y268 w35 h20 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_ListTransparency))
         c6_txtList.ToolTip := "点击直接输入 0~255 精确透明度值"
-        c6_hv1 := this.Add("Text", "x225 y308 w14", "鼠")
-        c6_hv2 := this.Add("Text", "x243 y308 w14", "标")
-        c6_hv3 := this.Add("Text", "x261 y308 w14", "悬")
-        c6_hv4 := this.Add("Text", "x279 y308 w14", "浮")
-        c6_hvCol := this.Add("Text", "x295 y308 w8", ":")
-        c6_sldHover := this.Slider_HudHoverTransparency := this.Add("Slider", "x305 y304 w170 h26 Range0-255 AltSubmit ToolTip")
-        c6_txtHover := this.Txt_HudHoverTransparencyVal := this.Add("Edit", "x480 y308 w35 h18 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_HoverTransparency))
+        c6_hv1 := this.Add("Text", "x225 y302 w14 h20", "鼠")
+        c6_hv2 := this.Add("Text", "x243 y302 w14 h20", "标")
+        c6_hv3 := this.Add("Text", "x261 y302 w14 h20", "悬")
+        c6_hv4 := this.Add("Text", "x279 y302 w14 h20", "浮")
+        c6_hvCol := this.Add("Text", "x295 y302 w8 h20", ":")
+        c6_sldHover := this.Slider_HudHoverTransparency := this.Add("Slider", "x305 y297 w170 h26 Range0-255 AltSubmit ToolTip")
+        c6_txtHover := this.Txt_HudHoverTransparencyVal := this.Add("Edit", "x480 y300 w35 h20 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_HoverTransparency))
         c6_txtHover.ToolTip := "点击直接输入 0~255 精确透明度值（不可高于输入框与列表的最小值）"
-        c6_scope := this.Txt_HudTransparencyScope := this.Add("Text", "x225 y332 w290 h16 c666666", "当前编辑：光标跟随透明度")
-        c6_inactive := this.Txt_HudInactiveTip := this.Add("Text", "x225 y350 w290 h30 c888888", "提示：HUD 仅在同时开启「启用 HUD」开关且通信接口为 Bifrost 时生效。")
+        c6_scope := this.Txt_HudTransparencyScope := this.Add("Text", "x225 y330 w290 h20 c666666", "当前编辑：光标跟随透明度")
+        c6_inactive := this.Txt_HudInactiveTip := this.Add("Text", "x225 y352 w290 h36 c888888", "提示：HUD 仅在同时开启「启用 HUD」开关且通信接口为 Bifrost 时生效。")
         this.int_panes[6].Push(
             c6_chk, c6_desc, c6_div, c6_lblDock, c6_ddlDock, c6_lblFont, c6_editFont, c6_updown, c6_lblPt,
             c6_lblHint, c6_ddlHint, c6_div2,
@@ -861,16 +870,16 @@ class SettingsView extends Gui {
         )
 
         ; [7] 扩展 / Actions 面板（仅官方源码内静态注册的内置 Action）
-        c7_desc := this.Add("Text", "x225 y78 w290 h28 c666666", "管理官方内置扩展（启停即时写入 config.json 并同步常驻服务）。")
-        c7_lv := this.Lv_Actions := this.Add("ListView", "x225 y110 w290 h175 Grid -Multi", ["名称", "类型", "状态", "ID"])
+        c7_desc := this.Add("Text", "x225 y78 w290 h34 c666666", "管理官方内置扩展（启停即时写入 config.json 并同步常驻服务）。")
+        c7_lv := this.Lv_Actions := this.Add("ListView", "x225 y116 w290 h172 Grid -Multi", ["名称", "类型", "状态", "ID"])
         c7_lv.ModifyCol(1, 128)
         c7_lv.ModifyCol(2, 54)
         c7_lv.ModifyCol(3, 62)
         c7_lv.ModifyCol(4, 0)
-        c7_btnToggle := this.Btn_ToggleAction := this.Add("Button", "x225 y294 w88 h26", "启用/禁用")
-        c7_btnCfg := this.Btn_ConfigAction := this.Add("Button", "x321 y294 w88 h26", "配置...")
-        c7_btnRefresh := this.Btn_RefreshActions := this.Add("Button", "x417 y294 w98 h26", "刷新状态")
-        c7_hint := this.Txt_ActionHint := this.Add("Text", "x225 y328 w290 h48 c666666", "选中一项查看说明、依赖与运行状态。")
+        c7_btnToggle := this.Btn_ToggleAction := this.Add("Button", "x225 y296 w88 h26", "启用/禁用")
+        c7_btnCfg := this.Btn_ConfigAction := this.Add("Button", "x321 y296 w88 h26", "配置...")
+        c7_btnRefresh := this.Btn_RefreshActions := this.Add("Button", "x417 y296 w98 h26", "刷新状态")
+        c7_hint := this.Txt_ActionHint := this.Add("Text", "x225 y330 w290 h51 c666666", "选中一项查看说明、依赖与运行状态。")
         this.int_panes[7].Push(c7_desc, c7_lv, c7_btnToggle, c7_btnCfg, c7_btnRefresh, c7_hint)
 
         this.SwitchIntegrationPane(1)
@@ -878,32 +887,32 @@ class SettingsView extends Gui {
         ; =============== 第三页: 常规 (General) ===============
         this.tabs.UseTab(3)
         this.Add("GroupBox", "x20 y40 w510 h70", "启动选项")
-        this.Chk_Startup := this.Add("Checkbox", "x40 y68", "跟随系统启动")
-        this.Chk_DesktopShortcut := this.Add("Checkbox", "x220 y68", "桌面快捷方式")
+        this.Chk_Startup := this.Add("Checkbox", "x40 y66 h20", "跟随系统启动")
+        this.Chk_DesktopShortcut := this.Add("Checkbox", "x220 y66 h20", "桌面快捷方式")
         this.Chk_DesktopShortcut.Value := AppSettings.DesktopShortcut_Enabled
 
         this.Add("GroupBox", "x20 y125 w510 h115", "个人配置")
-        this.Add("Text", "x40 y153 w65", "存储路径:")
+        this.Add("Text", "x40 y153 w65 h20", "存储路径:")
         this.Edit_ConfigDir := this.Add("Edit", "x105 y150 w270 h24 ReadOnly", AppSettings.ConfigDir)
         this.Edit_ConfigDir.ToolTip := "  配置文件的存放路径（只读），点击【选择...】或【恢复默认】切换目录"
-        this.Btn_BrowseConfigDir := this.Add("Button", "x382 y149 w62 h25", "选择...")
-        this.Btn_ResetConfigDir := this.Add("Button", "x449 y149 w66 h25", "恢复默认")
-        this.Btn_ImportConfig := this.Add("Button", "x40 y192 w140 h26", "📥 导入备份配置")
-        this.Btn_ExportConfig := this.Add("Button", "x190 y192 w140 h26", "📤 导出备份配置")
+        this.Btn_BrowseConfigDir := this.Add("Button", "x382 y149 w62 h26", "选择...")
+        this.Btn_ResetConfigDir := this.Add("Button", "x449 y149 w66 h26", "恢复默认")
+        this.Btn_ImportConfig := this.Add("Button", "x40 y192 w140 h26", "导入备份配置")
+        this.Btn_ExportConfig := this.Add("Button", "x190 y192 w140 h26", "导出备份配置")
 
         this.Add("GroupBox", "x20 y255 w510 h85", "软件更新")
-        this.Chk_Updater := this.Add("Checkbox", "x40 y282", "启用自动检查更新")
-        this.Add("Text", "x220 y283 w65", "更新分支:")
+        this.Chk_Updater := this.Add("Checkbox", "x40 y280 h20", "启用自动检查更新")
+        this.Add("Text", "x220 y282 w65 h20", "更新分支:")
         choose_idx := (AppSettings.Updater_Channel == "Preview") ? 2 : 1
         this.Ddl_UpdaterChannel := this.Add("DropDownList", "x285 y279 w150 Choose" . choose_idx, ["稳定版", "预览版"])
-        this.Btn_CheckUpdate := this.Add("Button", "x440 y278 w65 h25", "检查更新")
+        this.Btn_CheckUpdate := this.Add("Button", "x440 y278 w65 h26", "检查更新")
         avail_ver := ""
         try avail_ver := StateManager.Get("AvailableUpdateVersion", "")
         has_notice := (AppSettings.Updater_Enabled && avail_ver != "")
         is_preview := (StateManager.Get("LatestIsPreview", "0") == "1")
         ver_tag := is_preview ? " [预览版]" : " [稳定版]"
-        this.Lbl_UpdateNotice := this.Add("Text", "x40 y312 w340 cRed w700" . (has_notice ? "" : " Hidden"), has_notice ? "✨ 发现新版本 " avail_ver ver_tag "！" : "")
-        this.Link_ViewUpdate := this.Add("Link", "x390 y312 w130" . (has_notice ? "" : " Hidden"), '<a id="view_update">查看更新内容</a>')
+        this.Lbl_UpdateNotice := this.Add("Text", "x40 y311 w340 h20 cRed w700" . (has_notice ? "" : " Hidden"), has_notice ? "发现新版本 " avail_ver ver_tag "！" : "")
+        this.Link_ViewUpdate := this.Add("Link", "x390 y311 w130 h20" . (has_notice ? "" : " Hidden"), '<a id="view_update">查看更新内容</a>')
 
 
         ; =============== 第四页: 高级 (Advanced) ===============
@@ -917,7 +926,7 @@ class SettingsView extends Gui {
         this.Btn_ManualMark.OnEvent("Click", (*) => ShowManualMarkGUI(this))
 
         this.Add("GroupBox", "x20 y120 w510 h110", "调试与运行诊断")
-        this.Chk_Debug := this.Add("Checkbox", "x35 y145 +Disabled", "开启详细 Debug 调试日志")
+        this.Chk_Debug := this.Add("Checkbox", "x35 y145 h20 +Disabled", "开启详细 Debug 调试日志")
         this.Chk_Debug.ToolTip := "警告：仅在排查软件 Bug 时开启，日常使用请务必关闭以防产生大量冗余日志文件"
 
 
@@ -972,9 +981,9 @@ class SettingsView extends Gui {
                 break
             p := this.alias_pool[idx]
             p.e.Value := al
-            p.e.Move(295, cur_y, 135, 22)
-            p.add.Move(440, cur_y, 24, 22)
-            p.del.Move(466, cur_y, 24, 22)
+            p.e.Move(295, cur_y, 135, 23)
+            p.add.Move(440, cur_y, 24, 23)
+            p.del.Move(466, cur_y, 24, 23)
 
             p.e.Opt("-Hidden")
             p.add.Opt("-Hidden")
@@ -1002,9 +1011,9 @@ class SettingsView extends Gui {
             try p.e.Value := format_hotkey_for_display(hk)
             catch
                 p.e.Value := ""
-            p.e.Move(295, cur_y, 135, 22)
-            p.add.Move(440, cur_y, 24, 22)
-            p.del.Move(466, cur_y, 24, 22)
+            p.e.Move(295, cur_y, 135, 23)
+            p.add.Move(440, cur_y, 24, 23)
+            p.del.Move(466, cur_y, 24, 23)
 
             p.e.Opt("-Hidden")
             p.add.Opt("-Hidden")
@@ -1910,16 +1919,16 @@ class SettingsController {
             hk_bold := !is_array_equal(info.cmd.Has("hotkeys") ? info.cmd["hotkeys"] : [], orig_cmd.Has("hotkeys") ? orig_cmd["hotkeys"] : []) ? "bold" : "norm"
         }
         try {
-            this.view.Txt_Desc.SetFont(desc_bold)
-            this.view.edit_desc.SetFont(desc_bold)
-            this.view.Txt_Cmd.SetFont(cmd_bold)
-            this.view.Edit_Cmd.SetFont(cmd_bold)
-            this.view.Txt_Alias.SetFont(alias_bold)
+            UIFont.Apply(this.view.Txt_Desc, "s9 " . desc_bold)
+            UIFont.Apply(this.view.edit_desc, "s9 " . desc_bold)
+            UIFont.Apply(this.view.Txt_Cmd, "s9 " . cmd_bold)
+            UIFont.Apply(this.view.Edit_Cmd, "s9 " . cmd_bold)
+            UIFont.Apply(this.view.Txt_Alias, "s9 " . alias_bold)
             for e in this.alias_edits
-                e.SetFont(alias_bold)
-            this.view.Txt_Hotkey.SetFont(hk_bold)
+                UIFont.Apply(e, "s9 " . alias_bold)
+            UIFont.Apply(this.view.Txt_Hotkey, "s9 " . hk_bold)
             for e in this.hotkey_edits
-                e.SetFont(hk_bold)
+                UIFont.Apply(e, "s9 " . hk_bold)
         }
     }
 
@@ -3767,7 +3776,7 @@ class SettingsController {
     OnOpenBifrostConfigModal(*) {
         dlg := Gui("+Owner" . this.view.Hwnd . " -MinimizeBox -MaximizeBox", "Bifrost 桥接参数配置")
         this.view.Opt("+Disabled")
-        dlg.SetFont("s9", "Microsoft YaHei UI")
+        UIFont.Apply(dlg)
 
         ver := CATIAConnector.get_bifrost_version()
         ver_line := ver != "" ? "Bifrost 版本：v" . ver : "未检测到 Bifrost64.dll"
@@ -3834,7 +3843,7 @@ class SettingsController {
     OnOpenPEFactoryFinderModal(parent_dlg, edit_mod, edit_sym, preferred_pid := 0) {
         dlg := Gui("+Owner" . parent_dlg.Hwnd . " -MinimizeBox -MaximizeBox", "查找连接参数")
         parent_dlg.Opt("+Disabled")
-        dlg.SetFont("s9", "Microsoft YaHei UI")
+        UIFont.Apply(dlg)
 
         ; 顶部引导语：关联上一层参数配置窗口
         dlg.Add("Text", "x16 y12 w788 h18 c555555", "从本机查找「目标模块名」与「工厂符号名」，选中后自动填回「Bifrost 桥接参数配置」。")
@@ -4302,9 +4311,10 @@ class SettingsController {
 
     OnOpenImeRulesModal(*) {
         dlg := Gui("+Owner" this.view.hwnd " -MinimizeBox -MaximizeBox", "管理输入法自动切换规则")
+        UIFont.Apply(dlg)
         this.view.Opt("+Disabled")
 
-        dlg.Add("Text", "x20 y15 w350 cBlue", "规则列表：当匹配的进程窗口激活时自动切换至英文")
+        dlg.Add("Text", "x20 y15 w350 h20 cBlue", "规则列表：当匹配的进程窗口激活时自动切换至英文")
         lv_rules := dlg.Add("ListView", "x20 y40 w350 h200 Grid -Multi", ["软件名称", "进程名称 (exe)"])
         lv_rules.ModifyCol(1, 140)
         lv_rules.ModifyCol(2, 205)
@@ -4317,11 +4327,11 @@ class SettingsController {
             }
         }
 
-        btn_add := dlg.Add("Button", "x385 y40 w110 h28", "➕ 添加规则")
-        btn_del := dlg.Add("Button", "x385 y80 w110 h28", "➖ 删除规则")
-        btn_edit := dlg.Add("Button", "x385 y120 w110 h28", "✏️ 修改规则")
+        btn_add := dlg.Add("Button", "x385 y40 w110 h28", "添加规则")
+        btn_del := dlg.Add("Button", "x385 y80 w110 h28", "删除规则")
+        btn_edit := dlg.Add("Button", "x385 y120 w110 h28", "修改规则")
 
-        link_guide := dlg.Add("Link", "x20 y255 w350 cGray", "说明：需在 Windows 中已添加英文输入法（<a id=`"guide`">查看前提</a>）。")
+        link_guide := dlg.Add("Link", "x20 y255 w350 h20 cGray", "说明：需在 Windows 中已添加英文输入法（<a id=`"guide`">查看前提</a>）。")
 
         btn_save_rules := dlg.Add("Button", "x385 y250 w110 h30 Default", "保存并关闭")
 
@@ -4406,15 +4416,16 @@ class SettingsController {
         title := edit_row > 0 ? "修改规则" : "添加规则"
         owner_hwnd := parent_dlg ? parent_dlg.Hwnd : this.view.hwnd
         dlg := Gui("+Owner" owner_hwnd " -MinimizeBox -MaximizeBox", title)
+        UIFont.Apply(dlg)
         if parent_dlg
             parent_dlg.Opt("+Disabled")
         else
             this.view.Opt("+Disabled")
 
-        dlg.Add("Text", "x15 y20 h20 Right", "软件名称:")
+        dlg.Add("Text", "x15 y20 w64 h20 Right", "软件名称:")
         edit_label := dlg.Add("Edit", "x85 y16 w240 h24", default_label)
 
-        dlg.Add("Text", "x15 y55 h20 Right", "进程名称:")
+        dlg.Add("Text", "x15 y55 w64 h20 Right", "进程名称:")
         edit_exe := dlg.Add("Edit", "x85 y51 w240 h24 ReadOnly", default_exe)
 
         btn_capture := dlg.Add("Button", "x85 y83 w240 h26", "指定目标程序")
@@ -4643,7 +4654,7 @@ class SettingsController {
             try {
                 is_preview := (StateManager.Get("LatestIsPreview", "0") == "1")
                 ver_tag := is_preview ? " [预览版]" : " [稳定版]"
-                this.instance.view.Lbl_UpdateNotice.Text := has_notice ? "✨ 发现新版本 " avail_ver ver_tag "！" : ""
+                this.instance.view.Lbl_UpdateNotice.Text := has_notice ? "发现新版本 " avail_ver ver_tag "！" : ""
                 this.instance.view.Lbl_UpdateNotice.Opt(has_notice ? "-Hidden" : "+Hidden")
                 if (this.instance.view.HasProp("Link_ViewUpdate")) {
                     this.instance.view.Link_ViewUpdate.Opt(has_notice ? "-Hidden" : "+Hidden")
@@ -4751,11 +4762,12 @@ class SettingsController {
 
     OnOpenCmdLibraryModal(*) {
         dlg := Gui("+Owner" this.view.hwnd " -MinimizeBox -MaximizeBox", "导入命令ID")
+        UIFont.Apply(dlg)
         this.cmd_lib_dlg := dlg
         this.view.Opt("+Disabled")
 
         dlg.Add("GroupBox", "x20 y15 w740 h65", "数据源获取")
-        dlg.Add("Text", "x30 y43 w70", "目标工作台:")
+        dlg.Add("Text", "x30 y43 w70 h20", "目标工作台:")
 
         sort_str := ""
         for k, v in AppSettings.commands_obj {
@@ -4777,45 +4789,45 @@ class SettingsController {
         }
 
         this.view.ddl_import_wb := dlg.Add("DropDownList", "x100 y39 w250 Choose1", wb_list3)
-        this.view.Btn_AddWb := dlg.Add("Button", "x355 y39 w24 h22 +Disabled", "+")
-        this.view.Btn_ImportCommands := dlg.Add("Button", "x480 y39 w140 h22", "从预设导入命令")
-        this.view.Btn_ReadTxt := dlg.Add("Button", "x630 y39 w120 h22 +Disabled", "从 TXT 导入")
+        this.view.Btn_AddWb := dlg.Add("Button", "x355 y38 w24 h26 +Disabled", "+")
+        this.view.Btn_ImportCommands := dlg.Add("Button", "x480 y38 w140 h26", "从预设导入命令")
+        this.view.Btn_ReadTxt := dlg.Add("Button", "x630 y38 w120 h26 +Disabled", "从 TXT 导入")
 
         dlg.Add("GroupBox", "x20 y90 w740 h410", "同步状态视图")
-        dlg.Add("Text", "x25 y105 w60 h32 +0x200", "  筛选:")
+        dlg.Add("Text", "x25 y103 w60 h36 +0x200", "  筛选:")
 
-        this.view.chk_filter_all := dlg.Add("CheckBox", "x85 y105 w60 h32 Checked", "全部`n(0)")
-        dlg.SetFont("s9 bold c107C10")
-        dlg.Add("Text", "x155 y105 w14 h32 +0x200", "+")
-        dlg.SetFont("s9 norm cDefault")
-        this.view.chk_filter_new := dlg.Add("CheckBox", "x169 y105 w60 h32 Checked", "新增`n(0)")
+        this.view.chk_filter_all := dlg.Add("CheckBox", "x85 y103 w60 h36 Checked", "全部`n(0)")
+        UIFont.Apply(dlg, "s9 bold c107C10")
+        dlg.Add("Text", "x155 y103 w14 h36 +0x200", "+")
+        UIFont.Apply(dlg, "s9 norm cDefault")
+        this.view.chk_filter_new := dlg.Add("CheckBox", "x169 y103 w60 h36 Checked", "新增`n(0)")
 
-        dlg.SetFont("s9 bold c0078D7")
-        dlg.Add("Text", "x239 y105 w14 h32 +0x200", "T")
-        dlg.SetFont("s9 norm cDefault")
-        this.view.chk_filter_update := dlg.Add("CheckBox", "x253 y105 w85 h32 Checked", "更新标题`n(0)")
+        UIFont.Apply(dlg, "s9 bold c0078D7")
+        dlg.Add("Text", "x239 y103 w14 h36 +0x200", "T")
+        UIFont.Apply(dlg, "s9 norm cDefault")
+        this.view.chk_filter_update := dlg.Add("CheckBox", "x253 y103 w85 h36 Checked", "更新标题`n(0)")
 
-        dlg.SetFont("s9 bold c0078D7")
-        dlg.Add("Text", "x348 y105 w14 h32 +0x200", "C")
-        dlg.SetFont("s9 norm cDefault")
-        this.view.chk_filter_overwrite := dlg.Add("CheckBox", "x362 y105 w85 h32 Checked", "更新命令`n(0)")
+        UIFont.Apply(dlg, "s9 bold c0078D7")
+        dlg.Add("Text", "x348 y103 w14 h36 +0x200", "C")
+        UIFont.Apply(dlg, "s9 norm cDefault")
+        this.view.chk_filter_overwrite := dlg.Add("CheckBox", "x362 y103 w85 h36 Checked", "更新命令`n(0)")
 
-        dlg.SetFont("s9 bold c107C10")
-        dlg.Add("Text", "x457 y105 w14 h32 +0x200", "=")
-        dlg.SetFont("s9 norm cDefault")
-        this.view.chk_filter_same := dlg.Add("CheckBox", "x471 y105 w60 h32 Checked", "已有`n(0)")
+        UIFont.Apply(dlg, "s9 bold c107C10")
+        dlg.Add("Text", "x457 y103 w14 h36 +0x200", "=")
+        UIFont.Apply(dlg, "s9 norm cDefault")
+        this.view.chk_filter_same := dlg.Add("CheckBox", "x471 y103 w60 h36 Checked", "已有`n(0)")
 
-        dlg.SetFont("s9 bold cE81123")
-        dlg.Add("Text", "x541 y105 w14 h32 +0x200", "D")
-        dlg.SetFont("s9 norm cDefault")
-        this.view.chk_filter_delete := dlg.Add("CheckBox", "x555 y105 w75 h32 Checked", "删除`n(0)")
+        UIFont.Apply(dlg, "s9 bold cE81123")
+        dlg.Add("Text", "x541 y103 w14 h36 +0x200", "D")
+        UIFont.Apply(dlg, "s9 norm cDefault")
+        this.view.chk_filter_delete := dlg.Add("CheckBox", "x555 y103 w75 h36 Checked", "删除`n(0)")
 
-        dlg.SetFont("s9 bold cE81123")
-        dlg.Add("Text", "x640 y105 w14 h32 +0x200", "i")
-        dlg.SetFont("s9 norm cDefault")
-        this.view.chk_filter_ignore := dlg.Add("CheckBox", "x654 y105 w60 h32 Checked", "忽略`n(0)")
+        UIFont.Apply(dlg, "s9 bold cE81123")
+        dlg.Add("Text", "x640 y103 w14 h36 +0x200", "i")
+        UIFont.Apply(dlg, "s9 norm cDefault")
+        this.view.chk_filter_ignore := dlg.Add("CheckBox", "x654 y103 w60 h36 Checked", "忽略`n(0)")
 
-        this.view.lv_import := dlg.Add("ListView", "x30 y140 w720 h310 Grid", ["标题", "命令 ID", "导入的命令 ID", "操作"])
+        this.view.lv_import := dlg.Add("ListView", "x30 y144 w720 h306 Grid", ["标题", "命令 ID", "导入的命令 ID", "操作"])
         this.view.lv_import.ModifyCol(1, 160)
         this.view.lv_import.ModifyCol(2, 240)
         this.view.lv_import.ModifyCol(3, 253)
@@ -5119,6 +5131,7 @@ class SettingsController {
         }
 
         dlg := Gui("+Owner" owner_win.hwnd " -MinimizeBox -MaximizeBox", "导入内置工作台命令")
+        UIFont.Apply(dlg)
         owner_win.Opt("+Disabled")
         dlg.Add("Text", "x15 y15 w80 h20", "搜索工作台:")
         edit_search := dlg.Add("Edit", "x100 y11 w325 h24")
@@ -5266,8 +5279,9 @@ class SettingsController {
             full_msg .= "【删除】(数量: " c_del ")`r`n" strDel "`r`n"
 
         confirm_gui := Gui("+Owner" owner_win.hwnd " +ToolWindow -MinimizeBox -MaximizeBox", "确认执行以下操作")
-        confirm_gui.Add("Text", "x15 y12 w450 h34", "将仅应用当前选中的改动到 [" AppSettings.GetWbName(target_wb) "] 工作台（未写盘，确认后仍需点击主界面「保存全部命令修改」）：")
-        confirm_gui.Add("Edit", "x15 y50 w450 h290 ReadOnly Multi VScroll", full_msg)
+        UIFont.Apply(confirm_gui)
+        confirm_gui.Add("Text", "x15 y12 w450 h38", "将仅应用当前选中的改动到 [" AppSettings.GetWbName(target_wb) "] 工作台（未写盘，确认后仍需点击主界面「保存全部命令修改」）：")
+        confirm_gui.Add("Edit", "x15 y54 w450 h286 ReadOnly Multi VScroll", full_msg)
 
         user_confirmed := false
         close_dialog(confirmed, *) {
@@ -5386,20 +5400,20 @@ class UpdateGUI extends Gui {
 
         is_preview := (StateManager.Get("LatestIsPreview", "0") == "1")
         ver_tag := is_preview ? " [预览版]" : " [稳定版]"
-        this.SetFont("s13 bold c0078D7", "Segoe UI Emoji")
-        this.txt_latest := this.Add("Text", "x25 y20 w470 h25", "✨ 发现新版本 " latestVersion ver_tag)
-        this.SetFont("s9.5 norm c666666", "Segoe UI Emoji")
+        UIFont.Apply(this, "s13 bold c0078D7")
+        this.txt_latest := this.Add("Text", "x25 y20 w470 h26", "发现新版本 " latestVersion ver_tag)
+        UIFont.Apply(this, "s9.5 norm c666666")
         this.txt_current := this.Add("Text", "x25 y48 w470 h20", "当前版本: " currentVersion)
-        this.SetFont("s9 norm cDefault", "Segoe UI Emoji")
+        UIFont.Apply(this, "s9 norm cDefault")
 
-        this.gb_notes := this.Add("GroupBox", "x20 y78 w480 h245", " 📋 版本更新说明与日志 ")
+        this.gb_notes := this.Add("GroupBox", "x20 y78 w480 h245", " 版本更新说明与日志 ")
         this.edit_notes := this.Add("Edit", "x32 y102 w456 h208 ReadOnly Multi +VScroll -E0x200 -Tabstop", releaseNotes)
 
         this.btn_skip := this.Add("Button", "x20 y338 w100 h34", "跳过此版本")
         this.btn_cancel := this.Add("Button", "x245 y338 w100 h34", "暂不更新")
-        this.SetFont("bold", "Segoe UI Emoji")
-        this.btn_download := this.Add("Button", "x355 y338 w145 h34 Default", "🚀 前往下载更新")
-        this.SetFont("norm", "Default")
+        UIFont.Apply(this, "s9 bold")
+        this.btn_download := this.Add("Button", "x355 y338 w145 h34 Default", "前往下载更新")
+        UIFont.Apply(this, "s9 norm")
 
         this.btn_download.OnEvent("Click", ObjBindMethod(this, "OnDownload"))
         this.btn_skip.OnEvent("Click", ObjBindMethod(this, "OnSkip"))
@@ -5414,7 +5428,7 @@ class UpdateGUI extends Gui {
         this.downloadUrl := downloadUrl
         is_preview := (StateManager.Get("LatestIsPreview", "0") == "1")
         ver_tag := is_preview ? " [预览版]" : " [稳定版]"
-        this.txt_latest.Value := "✨ 发现新版本 " latestVersion ver_tag
+        this.txt_latest.Value := "发现新版本 " latestVersion ver_tag
         this.txt_current.Value := "当前版本: " currentVersion
         this.edit_notes.Value := releaseNotes
     }
@@ -5487,24 +5501,25 @@ ShowUpdateGUI(latestVersion, currentVersion, releaseNotes, downloadUrl, parentGu
 class ManualMarkGUI extends Gui {
     __New(parentGui := "") {
         super.__New("-MinimizeBox -MaximizeBox +AlwaysOnTop +Owner" (parentGui ? parentGui.Hwnd : ""), "手动标记 CATIA 窗口")
+        UIFont.Apply(this)
         this.parentGui := parentGui
         this.OnEvent("Close", ObjBindMethod(this, "OnClose"))
         this.OnEvent("Escape", ObjBindMethod(this, "OnClose"))
 
-        this.Add("Text", "x20 y15 w360", "先选择窗口类型，再点击对应的 CATIA 窗口：")
+        this.Add("Text", "x20 y15 w340 h20", "先选择窗口类型，再点击对应的 CATIA 窗口：")
 
-        this.radio_main := this.Add("Radio", "x20 y45 w100 Checked", "绘图窗口")
-        this.radio_popup := this.Add("Radio", "x140 y45 w150", "弹窗")
+        this.radio_main := this.Add("Radio", "x20 y45 w100 h22 Checked", "绘图窗口")
+        this.radio_popup := this.Add("Radio", "x140 y45 w150 h22", "弹窗")
 
         this.Add("GroupBox", "x20 y80 w340 h130", "获取到的窗口信息")
 
-        this.Add("Text", "x35 y105 w40", "程序:")
+        this.Add("Text", "x35 y105 w40 h20", "程序:")
         this.edit_exe := this.Add("Edit", "x80 y102 w260 ReadOnly", "")
 
-        this.Add("Text", "x35 y135 w40", "类名:")
+        this.Add("Text", "x35 y135 w40 h20", "类名:")
         this.edit_class := this.Add("Edit", "x80 y132 w260 ReadOnly", "")
 
-        this.Add("Text", "x35 y165 w40", "标题:")
+        this.Add("Text", "x35 y165 w40 h20", "标题:")
         this.edit_title := this.Add("Edit", "x80 y162 w260 ReadOnly", "")
 
         this.btn_confirm := this.Add("Button", "x200 y225 w80 h30 +Disabled", "确认添加")
@@ -5594,12 +5609,13 @@ ShowManualMarkGUI(parentGui := "") {
 class KnowledgeManagerGUI extends Gui {
     __New(parentGui := "") {
         super.__New("+Resize +MaximizeBox -MinimizeBox +MinSize400x200 +Owner" (parentGui ? parentGui.Hwnd : ""), "管理已标记的窗口")
+        UIFont.Apply(this)
         this.parentGui := parentGui
         this.OnEvent("Close", ObjBindMethod(this, "OnClose"))
         this.OnEvent("Escape", ObjBindMethod(this, "OnClose"))
         this.OnEvent("Size", ObjBindMethod(this, "OnSize"))
 
-        this.Add("Text", "x20 y20", "以下是 UCLC 已经认识的 CATIA 窗口。如果标记错误，您可以右键点击某项进行删除。")
+        this.Add("Text", "x20 y20 w560 h20", "以下是 UCLC 已经认识的 CATIA 窗口。如果标记错误，您可以右键点击某项进行删除。")
         this.lv := this.Add("ListView", "x20 y50 w560 h280 +Grid", ["内部ID", "窗口类型", "程序", "类名", "标题"])
 
         this.lv.ModifyCol(1, 100)

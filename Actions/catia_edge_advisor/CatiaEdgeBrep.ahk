@@ -14,13 +14,15 @@ class CatiaEdgeBrep {
             dn := ""
             try {
                 dn := obj.DisplayName
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (DisplayName may be absent)
                 dn := ""
             }
             if IsObject(dn) {
                 try {
                     dn := dn.Value
-                } catch {
+                } catch Error as err {
+                    ; expected: COM property probe (Value may be absent on wrapped object)
                     dn := ""
                 }
             }
@@ -33,13 +35,15 @@ class CatiaEdgeBrep {
             nm := ""
             try {
                 nm := obj.Name
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (Name may be absent)
                 nm := ""
             }
             if IsObject(nm) {
                 try {
                     nm := nm.Value
-                } catch {
+                } catch Error as err {
+                    ; expected: COM property probe (Value may be absent on wrapped object)
                     nm := ""
                 }
             }
@@ -59,7 +63,8 @@ class CatiaEdgeBrep {
         ptr := 0
         try {
             ptr := ComObjValue(obj)
-        } catch {
+        } catch Error as err {
+            ; expected: non-COM object / ComObjValue unsupported
             ptr := 0
         }
         return ptr
@@ -71,13 +76,15 @@ class CatiaEdgeBrep {
         nm := ""
         try {
             nm := obj.Name
-        } catch {
+        } catch Error as err {
+            ; expected: COM property probe (Name may be absent)
             nm := ""
         }
         if IsObject(nm) {
             try {
                 nm := nm.Value
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (Value may be absent on wrapped object)
                 nm := ""
             }
         }
@@ -92,13 +99,15 @@ class CatiaEdgeBrep {
         tn := ""
         try {
             tn := obj.TypeName
-        } catch {
+        } catch Error as err {
+            ; expected: COM property probe (TypeName may be absent)
             tn := ""
         }
         if IsObject(tn) {
             try {
                 tn := tn.Value
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (Value may be absent on wrapped object)
                 tn := ""
             }
         }
@@ -109,13 +118,15 @@ class CatiaEdgeBrep {
         tn := ""
         try {
             tn := obj.Type
-        } catch {
+        } catch Error as err {
+            ; expected: COM property probe (Type may be absent)
             tn := ""
         }
         if IsObject(tn) {
             try {
                 tn := tn.Value
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (Value may be absent on wrapped object)
                 tn := ""
             }
         }
@@ -139,7 +150,8 @@ class CatiaEdgeBrep {
             coll := ""
             try {
                 coll := part.%coll_name%
-            } catch {
+            } catch Error as err {
+                ; expected: collection property probe (Bodies/HybridBodies may be absent)
                 coll := ""
             }
             if !IsObject(coll)
@@ -147,7 +159,8 @@ class CatiaEdgeBrep {
             cnt := 0
             try {
                 cnt := Floor(coll.Count + 0.0)
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (Count may be absent)
                 cnt := 0
             }
             if (cnt <= 0 || cnt > 4096)
@@ -157,7 +170,8 @@ class CatiaEdgeBrep {
                 b := ""
                 try {
                     b := coll.Item(i)
-                } catch {
+                } catch Error as err {
+                    OutputDebug("[CatiaEdgeBrep] _CollectBodyObjects: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                     b := ""
                 }
                 if IsObject(b)
@@ -178,7 +192,8 @@ class CatiaEdgeBrep {
         coll := ""
         try {
             coll := part.Bodies
-        } catch {
+        } catch Error as err {
+            ; expected: collection property probe (Bodies may be absent)
             coll := ""
         }
         if !IsObject(coll)
@@ -186,7 +201,8 @@ class CatiaEdgeBrep {
         cnt := 0
         try {
             cnt := Floor(coll.Count + 0.0)
-        } catch {
+        } catch Error as err {
+            ; expected: COM property probe (Count may be absent)
             cnt := 0
         }
         if (cnt <= 0 || cnt > 4096)
@@ -196,7 +212,8 @@ class CatiaEdgeBrep {
             b := ""
             try {
                 b := coll.Item(i)
-            } catch {
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeBrep] _CollectSolidBodies: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 b := ""
             }
             if IsObject(b)
@@ -216,7 +233,8 @@ class CatiaEdgeBrep {
         optr := 0
         try {
             optr := ObjPtr(obj)
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeBrep] _MatchSolidBodyByObj: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             optr := 0
         }
         for b in bodies {
@@ -229,7 +247,8 @@ class CatiaEdgeBrep {
                 boptr := 0
                 try {
                     boptr := ObjPtr(b)
-                } catch {
+                } catch Error as err {
+                    OutputDebug("[CatiaEdgeBrep] _MatchSolidBodyByObj: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                     boptr := 0
                 }
                 if (boptr != 0 && boptr == optr)
@@ -254,7 +273,8 @@ class CatiaEdgeBrep {
             return false
         try {
             in_bool := obj.InBooleanOperation ? true : false
-        } catch {
+        } catch Error as err {
+            ; expected: COM property probe (InBooleanOperation may be absent)
             in_bool := false
         }
         return in_bool
@@ -276,7 +296,8 @@ class CatiaEdgeBrep {
         part_optr := 0
         try {
             part_optr := ObjPtr(part)
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeBrep] _ClimbToTopLevelBody: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             part_optr := 0
         }
         seen := Map()
@@ -289,7 +310,8 @@ class CatiaEdgeBrep {
             oid := 0
             try {
                 oid := ObjPtr(cur)
-            } catch {
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeBrep] _ClimbToTopLevelBody: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 oid := 0
             }
             id := (ptr != 0) ? ptr : oid
@@ -322,7 +344,8 @@ class CatiaEdgeBrep {
             nxt := ""
             try {
                 nxt := cur.Parent
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (Parent may be absent at chain end)
                 nxt := ""
             }
             if !IsObject(nxt)
@@ -348,7 +371,8 @@ class CatiaEdgeBrep {
         if (d == "") {
             try {
                 d := CatiaEdgeBrep._ReadDisplayName("", val, ref)
-            } catch {
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeBrep] _ResolveOwningSolidBody: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 d := ""
             }
         }
@@ -360,14 +384,16 @@ class CatiaEdgeBrep {
             feat := ""
             try {
                 feat := part.FindObjectByName(cand.result_feat)
-            } catch {
+            } catch Error as err {
+                ; expected: FindObjectByName probe (feature may not exist)
                 feat := ""
             }
             if IsObject(feat) {
                 top := ""
                 try {
                     top := CatiaEdgeBrep._ClimbToTopLevelBody(part, feat, bodies)
-                } catch {
+                } catch Error as err {
+                    OutputDebug("[CatiaEdgeBrep] _ResolveOwningSolidBody: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                     top := ""
                 }
                 if IsObject(top) && top.name != ""
@@ -382,14 +408,16 @@ class CatiaEdgeBrep {
             feat := ""
             try {
                 feat := part.FindObjectByName(fname)
-            } catch {
+            } catch Error as err {
+                ; expected: FindObjectByName probe (feature may not exist)
                 feat := ""
             }
             if IsObject(feat) {
                 top := ""
                 try {
                     top := CatiaEdgeBrep._ClimbToTopLevelBody(part, feat, bodies)
-                } catch {
+                } catch Error as err {
+                    OutputDebug("[CatiaEdgeBrep] _ResolveOwningSolidBody: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                     top := ""
                 }
                 if IsObject(top) && top.name != ""
@@ -407,7 +435,8 @@ class CatiaEdgeBrep {
             top := ""
             try {
                 top := CatiaEdgeBrep._ClimbToTopLevelBody(part, start, bodies)
-            } catch {
+            } catch Error as err {
+                OutputDebug("[CatiaEdgeBrep] _ResolveOwningSolidBody: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                 top := ""
             }
             if IsObject(top) && top.name != ""
@@ -436,7 +465,8 @@ class CatiaEdgeBrep {
             coll := ""
             try {
                 coll := part.%coll_name%
-            } catch {
+            } catch Error as err {
+                ; expected: collection property probe (Bodies/HybridBodies may be absent)
                 coll := ""
             }
             if !IsObject(coll)
@@ -445,12 +475,14 @@ class CatiaEdgeBrep {
                 b := coll.Item(k)
                 if IsObject(b)
                     return b
-            } catch {
+            } catch Error as err {
+                ; expected: collection name lookup (item may not exist)
             }
             cnt := 0
             try {
                 cnt := Floor(coll.Count + 0.0)
-            } catch {
+            } catch Error as err {
+                ; expected: COM property probe (Count may be absent)
                 cnt := 0
             }
             if (cnt > 0 && cnt <= 4096) {
@@ -459,7 +491,8 @@ class CatiaEdgeBrep {
                     b := ""
                     try {
                         b := coll.Item(i)
-                    } catch {
+                    } catch Error as err {
+                        OutputDebug("[CatiaEdgeBrep] _FindBodyObjByKey: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                         b := ""
                     }
                     if IsObject(b) {
@@ -495,7 +528,8 @@ class CatiaEdgeBrep {
                 if (id == 0) {
                     try {
                         id := ObjPtr(cur)
-                    } catch {
+                    } catch Error as err {
+                        OutputDebug("[CatiaEdgeBrep] _FindOwningBodyObj: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
                         id := 0
                     }
                 }
@@ -544,7 +578,8 @@ class CatiaEdgeBrep {
                 nxt := ""
                 try {
                     nxt := cur.Parent
-                } catch {
+                } catch Error as err {
+                    ; expected: COM property probe (Parent may be absent at chain end)
                     nxt := ""
                 }
                 if !IsObject(nxt)
@@ -608,7 +643,8 @@ class CatiaEdgeBrep {
         own := ""
         try {
             own := CatiaEdgeBrep._ResolveOwningSolidBody(part, val, ref, dn)
-        } catch {
+        } catch Error as err {
+            OutputDebug("[CatiaEdgeBrep] _ExtractBodyKey: " . err.Message . (err.Extra != "" ? " | " . err.Extra : ""))
             own := ""
         }
         if IsObject(own) && own.name != ""

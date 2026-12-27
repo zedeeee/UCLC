@@ -935,7 +935,7 @@ class CatiaEdgeAdvisor {
     static ReloadConfig() {
         this._cfg := this._LoadCfg()
         this._current_scope := "body"
-        try CatiaEdgeService.InvalidateCache()
+        try CatiaEdgeService.ClearCache()
         if IsObject(this._hud) {
             if this._hud.HasMethod("SetGraphicDir") {
                 try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, this._active_hwnd))

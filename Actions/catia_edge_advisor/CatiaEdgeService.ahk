@@ -35,44 +35,23 @@ class CatiaEdgeService {
         return false
     }
 
-    static InvalidateCache() {
-        this._cache := Map()
-        this._working_edge_query := Map()
-        this._working_face_query := Map()
-    }
-
     static ClearCache() {
-        this._cache.Clear()
+        if IsObject(this._cache)
+            this._cache.Clear()
+        else
+            this._cache := Map()
         if IsObject(this._working_edge_query)
             this._working_edge_query.Clear()
+        else
+            this._working_edge_query := Map()
         if IsObject(this._working_face_query)
             this._working_face_query.Clear()
-    }
-
-    static _GetProcessCreationTime(pid) {
-        if (!pid)
-            return 0
-        hProc := 0
-        try {
-            hProc := DllCall("OpenProcess", "UInt", 0x1000, "Int", 0, "UInt", pid, "Ptr")
-            if (!hProc)
-                return 0
-            ftCreate := Buffer(8, 0), ftExit := Buffer(8, 0), ftKernel := Buffer(8, 0), ftUser := Buffer(8, 0)
-            ok := DllCall("GetProcessTimes", "Ptr", hProc, "Ptr", ftCreate.Ptr, "Ptr", ftExit.Ptr, "Ptr", ftKernel.Ptr, "Ptr", ftUser.Ptr, "Int")
-            if (!ok || NumGet(ftExit, 0, "UInt64") != 0)
-                return 0
-            return NumGet(ftCreate, 0, "UInt64")
-        } catch {
-            return 0
-        } finally {
-            if (hProc) {
-                try DllCall("CloseHandle", "Ptr", hProc)
-            }
-        }
+        else
+            this._working_face_query := Map()
     }
 
     /**
-     * 进程创建时间：优先走已注入的公开查询接口，否则回退 Win32 GetProcessTimes。
+     * 进程创建时间：严格复用已注入的 CATIAConnector / BifrostBridge 公开查询接口，均不可用时返回 0。
      */
     static _QueryProcessCreationTime(pid) {
         if (!pid)
@@ -82,8 +61,6 @@ class CatiaEdgeService {
             ctime := CATIAConnector.get_process_creation_time(pid)
         else if (IsSet(BifrostBridge) && BifrostBridge.HasMethod("get_process_creation_time"))
             ctime := BifrostBridge.get_process_creation_time(pid)
-        else
-            ctime := this._GetProcessCreationTime(pid)
         return ctime
     }
 

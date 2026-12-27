@@ -69,13 +69,13 @@ UCLC 通过「设置 → 集成 → `5. CATIA 通信接口`」与 CATIA 建立�
 - **多开后只有一个窗口响应？** 这是 `COM 接口（标准单实例）` 的固有限制，请改用 Bifrost（多实例），详见 [Bifrost 多实例配置](/features/bifrost-setup)。
 - **切换模式需要重启吗？** 不需要，在「设置 → 集成 → `5. CATIA 通信接口`」切换后立即自动落盘并热生效。
 
-![CATIA 通信接口三种模式设置](/pic/manual/04-connection-modes.png)
+![CATIA 通信接口三种模式设置](/pic/manual/features/04-connection-modes.png)
 
-<!-- uclc-img-todo:start 04-connection-modes.png -->
-::: info 待补截图（IMG-04 · `pic/manual/04-connection-modes.png`）
+<!-- uclc-img-todo:start features/04-connection-modes.png -->
+::: info 待补截图（IMG-04 · `pic/manual/features/04-connection-modes.png`）
 设置 → 集成 → `5. CATIA 通信接口` 页面截图，展示三种模式的单选框以及 `COM 接口（标准单实例）` 下的「优先通过 COM 自动识别工作台（无需工具栏吸附）」勾选项。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
-<!-- uclc-img-todo:end 04-connection-modes.png -->
+<!-- uclc-img-todo:end features/04-connection-modes.png -->
 
 ## 延伸阅读
 

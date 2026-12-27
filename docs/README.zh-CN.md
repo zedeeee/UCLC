@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../pic/UCLC.jpg" alt="UCLC 横幅" width="100%" />
+  <img src="../pic/brand/UCLC.jpg" alt="UCLC 横幅" width="100%" />
 </p>
 
 <h1 align="center">UCLC · 像 AutoCAD 一样使用 CATIA</h1>
@@ -86,7 +86,7 @@
 
 无需手动修改复杂代码，**仅通过托盘右键菜单** `设置...` 即可唤出全新的图形界面（没有打开设置中心的全局快捷键）：
 
-![图形化设置中心](../pic/settings_gui.jpg)
+![图形化设置中心](../pic/manual/features/07-commands-tab-overview.png)
 
 1. **别名与快捷键可视化管理**：图形化添加、修改或删除命令别名与快捷键，自适应同一类功能在不同工作台的映射（每个命令最多 3 个别名、2 个全局热键）。
 2. **工作台预设命令库导入与对比**：
@@ -105,7 +105,7 @@
 
 针对 CATIA 绘图与建模场景，重新设计了鼠标中键快捷响应机制：
 
-![CATIA 中键快捷操作](../pic/mbutton_feature.jpg)
+![CATIA 中键快捷操作](../pic/manual/features/13-mbutton-dialog.png)
 
 - **弹窗快速确认与预览**：在 CATIA 弹出命令窗口（如倒角/圆角、垫块、旋转体等）时，通过 **Alt + 中键** 快速触发“确定”，**Shift + 中键** 快速触发“预览”，无需频繁移动鼠标点击对话框按钮。
 - **开关自如**：可在图形化设置中心随心开启或关闭中键快捷操作功能。
@@ -134,6 +134,8 @@
 
 ### ⌨️ 命令盲打 HUD
 
+![命令盲打 HUD](../pic/manual/features/09-hud-cursor-vs-bottom.png)
+
 - 生效前提：必须同时满足 **`Bifrost（多实例）` 模式** 且 HUD 开关开启（默认开启），否则自动回退 Power-Input + 空格 + ToolTip。
 - 直接按字母过滤候选，`Space` / `Enter` 执行，`Backspace` 退格，`Esc` / 右键 / 点击外部关闭，`Tab` / `↑` / `↓` 切换选中（底部停靠模式下方向自动翻转），滚轮翻页（每屏 8 行），左键点击直接执行。
 - 支持 `光标跟随`（默认，宽 480）与 `底部`（宽 640）两种位置，可调字号、抗锯齿与三项透明度，调参时实时预览。
@@ -142,6 +144,8 @@
 ---
 
 ### 📐 CATIA 选边智能推荐
+
+![CATIA 选边智能推荐](../pic/manual/features/11-edge-advisor-menu.png)
 
 - 内置动作 **`builtin.catia_edge_advisor`**（默认关闭，在 设置 → 集成 → `7. 扩展 / Actions` 选中后点 `启用` 或双击）。
 - 触发四要素：`Bifrost` 模式 + **Part Design 工作台** + **实体棱线** + 视口**左键单击**（非拖动/长按）。

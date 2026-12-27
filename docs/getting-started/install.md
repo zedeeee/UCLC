@@ -65,13 +65,13 @@ UCLC 的默认窗口通道依赖 CATIA 的 Power-Input 输入框，首次使用�
 | `工具 → 选项 → 常规 → 常规` | 用户界面样式 | P2 |
 | `工具 → 选项 → 常规 → 搜索` | 超级输入的默认前缀 | 无 |
 
-![CATIA P2 界面样式与超级输入前缀「无」](/pic/manual/01-catia-power-input-p2.png)
+![CATIA P2 界面样式与超级输入前缀「无」](/pic/manual/getting-started/01-catia-power-input-p2.png)
 
-<!-- uclc-img-todo:start 01-catia-power-input-p2.png -->
-::: info 待补截图（IMG-01 · `pic/manual/01-catia-power-input-p2.png`）
+<!-- uclc-img-todo:start getting-started/01-catia-power-input-p2.png -->
+::: info 待补截图（IMG-01 · `pic/manual/getting-started/01-catia-power-input-p2.png`）
 CATIA「选项 → 常规」界面截图，标注「用户界面样式 = P2」与「搜索 → 超级输入的默认前缀 = 无」两处设置位置。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
-<!-- uclc-img-todo:end 01-catia-power-input-p2.png -->
+<!-- uclc-img-todo:end getting-started/01-catia-power-input-p2.png -->
 
 完成以上设置后，重启 CATIA 使界面样式生效，再启动 UCLC。
 

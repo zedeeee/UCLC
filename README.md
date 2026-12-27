@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="pic/UCLC.jpg" alt="UCLC banner" width="100%" />
+  <img src="pic/brand/UCLC.jpg" alt="UCLC banner" width="100%" />
 </p>
 
 <h1 align="center">UCLC · Use CATIA Like AutoCAD</h1>
@@ -86,7 +86,7 @@ Since **v3.0.0**, UCLC has evolved with a brand-new **graphical Settings Center*
 
 No more hand-editing configuration files. Open **Settings** from the tray menu only (right-click the tray icon → `Settings...`); there is **no global hotkey** to open Settings:
 
-![Graphical Settings Center](pic/settings_gui.jpg)
+![Graphical Settings Center](pic/manual/features/07-commands-tab-overview.png)
 
 1. **Visual alias & hotkey management**: add, edit, and delete command aliases and shortcuts in a GUI, with automatic mapping across different workbenches (up to 3 aliases and 2 global hotkeys per command).
 2. **Workbench preset library import & diff**:
@@ -105,7 +105,7 @@ No more hand-editing configuration files. Open **Settings** from the tray menu o
 
 A redesigned middle-click response mechanism tailored for sketching and modeling:
 
-![CATIA middle-click shortcuts](pic/mbutton_feature.jpg)
+![CATIA middle-click shortcuts](pic/manual/features/13-mbutton-dialog.png)
 
 - **Instant confirm & preview**: when CATIA opens a command dialog (Chamfer/Fillet, Pad, Shaft, etc.), press **Alt + Middle Click** to confirm and **Shift + Middle Click** to preview — no more chasing dialog buttons with the mouse.
 - **Toggle on demand**: enable or disable middle-click shortcuts at any time in the Settings Center.
@@ -134,6 +134,8 @@ In **Settings → Integration → CATIA Communication Interface**, switch betwee
 
 ### ⌨️ Blind-typing Command HUD
 
+![Blind-typing Command HUD](pic/manual/features/09-hud-cursor-vs-bottom.png)
+
 - Available when **Bifrost** mode is active and the HUD switch is on (enabled by default); otherwise UCLC automatically falls back to Power-Input + `Space` + ToolTip.
 - Type letters directly to filter commands, `Space` / `Enter` to execute, `Backspace` to delete, `Esc` / right-click / click outside to close, `Tab` / `↑` / `↓` to move selection (direction flips in bottom-dock mode), mouse wheel to page (8 rows per screen), left-click to execute.
 - Two positions: follow cursor (default, width 480) or bottom dock (width 640), with font size, anti-aliasing, and opacity tuning with live preview.
@@ -142,6 +144,8 @@ In **Settings → Integration → CATIA Communication Interface**, switch betwee
 ---
 
 ### 📐 CATIA Edge Advisor
+
+![CATIA Edge Advisor](pic/manual/features/11-edge-advisor-menu.png)
 
 - Built-in Action **`builtin.catia_edge_advisor`** (off by default; enable it in Settings → Integration → `7. Extensions / Actions`).
 - Triggers with four conditions: `Bifrost` mode + **Part Design** workbench + **solid edge** + viewport **left-click** (not drag/long-press).

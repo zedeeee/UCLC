@@ -10,21 +10,21 @@
 2. 选中 `CATIA 选边智能推荐`，点击 `启用`（或直接双击），改动会立即自动落盘。
 3. 点击 `配置...` 打开属性窗口，按需调整相似边容差与扫描参数；确定后自动落盘。
 
-![选边智能推荐启用与配置入口](/pic/manual/10-edge-advisor-enable.png)
+![选边智能推荐启用与配置入口](/pic/manual/features/10-edge-advisor-enable.png)
 
-<!-- uclc-img-todo:start 10-edge-advisor-enable.png -->
-::: info 待补截图（IMG-10 · `pic/manual/10-edge-advisor-enable.png`）
+<!-- uclc-img-todo:start features/10-edge-advisor-enable.png -->
+::: info 待补截图（IMG-10 · `pic/manual/features/10-edge-advisor-enable.png`）
 `设置 -> 集成 -> 7. 扩展 / Actions` 中选中 `CATIA 选边智能推荐` 并显示 `启用`、`配置...` 按钮的界面截图。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
-<!-- uclc-img-todo:end 10-edge-advisor-enable.png -->
+<!-- uclc-img-todo:end features/10-edge-advisor-enable.png -->
 
-![选边智能推荐一级胶囊条与二级菜单](/pic/manual/11-edge-advisor-menu.png)
+![选边智能推荐一级胶囊条与二级菜单](/pic/manual/features/11-edge-advisor-menu.png)
 
-<!-- uclc-img-todo:start 11-edge-advisor-menu.png -->
-::: info 待补截图（IMG-11 · `pic/manual/11-edge-advisor-menu.png`）
+<!-- uclc-img-todo:start features/11-edge-advisor-menu.png -->
+::: info 待补截图（IMG-11 · `pic/manual/features/11-edge-advisor-menu.png`）
 CATIA 中选中实体棱线后出现的一级胶囊条与 `相似边 ▸` 二级菜单界面截图（可拼曲线菜单与属性窗）。补拍同名覆盖后运行 `python docs/scripts/clean-img-todos.py` 自动删除本框。
 :::
-<!-- uclc-img-todo:end 11-edge-advisor-menu.png -->
+<!-- uclc-img-todo:end features/11-edge-advisor-menu.png -->
 
 ## 触发条件
 

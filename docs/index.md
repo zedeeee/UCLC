@@ -6,7 +6,7 @@ hero:
   text: 像 AutoCAD 一样使用 CATIA V5
   tagline: 输入别名、按下空格、即刻完成 —— 终端用户安装、配置、高级功能与排障手册
   image:
-    src: /pic/UCLC.jpg
+    src: /pic/brand/UCLC.jpg
     alt: UCLC
   actions:
     - theme: brand

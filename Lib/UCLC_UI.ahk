@@ -365,19 +365,35 @@ class SettingsModel {
         return sig
     }
 
-    init() {
-        AppSettings.init()
-        this.original_json_str := JSON.stringify(AppSettings.commands_obj)
+    init(reload_from_disk := false) {
+        if (reload_from_disk)
+            AppSettings.Init()
+        this.reset_commands_baseline()
+    }
+
+    reset_commands_baseline() {
+        baseline_clone := AppSettings._DeepClone(AppSettings.commands_obj)
+        AppSettings.StripEmptyCommandKeys(baseline_clone)
+        this.original_json_str := JSON.stringify(baseline_clone)
         this.original_commands_obj := JSON.parse(this.original_json_str)
     }
 
+    rollback_commands() {
+        if (this.original_json_str == "")
+            return
+        AppSettings.commands_obj := JSON.parse(this.original_json_str)
+        AppSettings.RebuildCommandIndexes()
+    }
+
     check_dirty(current_obj) {
-        AppSettings.StripEmptyCommandKeys(current_obj)
-        current_json := JSON.stringify(current_obj)
+        dirty_clone := AppSettings._DeepClone(current_obj)
+        AppSettings.StripEmptyCommandKeys(dirty_clone)
+        current_json := JSON.stringify(dirty_clone)
         return current_json !== this.original_json_str
     }
 
     get_unsaved_changes_summary(curr_obj) {
+        curr_obj := AppSettings._DeepClone(curr_obj)
         AppSettings.StripEmptyCommandKeys(curr_obj)
         try {
             orig_obj := JSON.parse(this.original_json_str)
@@ -907,9 +923,11 @@ class SettingsView extends Gui {
             this.hotkey_pool.Push({ e: e, add: btn_add, del: btn_del })
         }
 
-        this.Btn_Revert := this.Add("Button", "x250 y380 w105 h28 Hidden Disabled", "撤销")
+        this.Btn_Revert := this.Add("Button", "x215 y380 w78 h28 Hidden Disabled", "撤销")
         this.Btn_Revert.ToolTip := "撤销当前命令修改"
-        this.btn_save := this.Add("Button", "x385 y380 w105 h28 Disabled", "保存")
+        this.Btn_RevertAll := this.Add("Button", "x299 y380 w82 h28 Hidden Disabled", "撤销全部")
+        this.Btn_RevertAll.ToolTip := "撤销全部未保存的命令修改"
+        this.btn_save := this.Add("Button", "x387 y380 w130 h28 Disabled", "保存全部命令修改")
         this.btn_save.ToolTip := "保存全局所有修改"
         this.SB := this.Add("StatusBar")
         version_str := AppSettings.Version
@@ -1204,8 +1222,9 @@ class SettingsView extends Gui {
         }
 
         ; 像素级绝对水平对齐左侧【导入命令ID】按钮 (y=380, h28)
-        this.Btn_Revert.Move(250, 380)
-        this.btn_save.Move(385, 380)
+        this.Btn_Revert.Move(215, 380)
+        this.Btn_RevertAll.Move(299, 380)
+        this.btn_save.Move(387, 380)
         this.Btn_Revert.Opt("-Hidden")
 
         return { alias_edits: alias_edits, hotkey_edits: hotkey_edits }
@@ -1237,6 +1256,7 @@ class SettingsController {
         this._hud_drafts := { cursor: { input: 127, list: 242, hover: 0 }, bottom: { input: 90, list: 200, hover: 10 } }
         this._hover_slider_cb := 0
         this._hover_slider_hwnd := 0
+        this._initialized_shown := false
         this.BindEvents()
 
         this.tv_map := Map()
@@ -1251,13 +1271,23 @@ class SettingsController {
     }
 
     show() {
+        if (this.HasProp("_initialized_shown") && this._initialized_shown && this.is_valid()) {
+            this.view.Show("w550 h440")
+            try WinActivate(this.view.Hwnd)
+            return
+        }
+
         this.model.init()
         this.LoadGeneralSettings()
         this.load_command_tree()
-        this.OnLButtonDownBound := ObjBindMethod(this, "on_lbutton_down")
-        OnMessage(0x0201, this.OnLButtonDownBound)
-        this.OnKeyDownBound := ObjBindMethod(this, "OnKeyDown")
-        OnMessage(0x0100, this.OnKeyDownBound)
+        if (!this.HasProp("OnLButtonDownBound") || !this.OnLButtonDownBound) {
+            this.OnLButtonDownBound := ObjBindMethod(this, "on_lbutton_down")
+            OnMessage(0x0201, this.OnLButtonDownBound)
+        }
+        if (!this.HasProp("OnKeyDownBound") || !this.OnKeyDownBound) {
+            this.OnKeyDownBound := ObjBindMethod(this, "OnKeyDown")
+            OnMessage(0x0100, this.OnKeyDownBound)
+        }
 
         tips_file := A_ScriptDir "\data\tips.json"
         if FileExist(tips_file) {
@@ -1269,6 +1299,7 @@ class SettingsController {
         }
 
         this.view.Show("w550 h440")
+        this._initialized_shown := true
     }
 
     OnKeyDown(wParam, lParam, msg, hwnd) {
@@ -1329,6 +1360,7 @@ class SettingsController {
         }
 
         this.view.Btn_Revert.OnEvent("Click", ObjBindMethod(this, "OnRevertChanges"))
+        this.view.Btn_RevertAll.OnEvent("Click", ObjBindMethod(this, "OnRevertAllChanges"))
         this.view.btn_save.OnEvent("Click", ObjBindMethod(this, "SaveCurrentItem"))
 
         this.view.Btn_BrowseEverything.OnEvent("Click", ObjBindMethod(this, "BrowseEverything"))
@@ -1491,16 +1523,21 @@ class SettingsController {
                 if (result == "Cancel") {
                     return true
                 } else if (result == "Yes") {
-                    this.SaveCurrentItem()
+                    if (!this.SaveCurrentItem())
+                        return true
+                } else if (result == "No") {
+                    this.model.rollback_commands()
                 }
             }
         }
+        AppSettings.FlushPendingConfig()
         this._release_all()
     }
 
     _release_all() {
         this._HideHudPreview()
         this._RemoveHoverSliderClamp()
+        this._initialized_shown := false
         ; --- 1. 注销全局消息钩子 ---
         if this.HasProp("OnLButtonDownBound") && this.OnLButtonDownBound {
             OnMessage(0x0201, this.OnLButtonDownBound, 0)
@@ -1797,7 +1834,7 @@ class SettingsController {
                 for t_cmd in target_cmds {
                     if (t_cmd.Has("hotkeys") && Type(t_cmd["hotkeys"]) == "Array") {
                         for t_hk in t_cmd["hotkeys"] {
-                            if (StrLower(hk_clean) == StrLower(Trim(t_hk))) {
+                            if (normalize_hotkey_for_cmp(hk_clean) == normalize_hotkey_for_cmp(Trim(t_hk))) {
                                 conflict := true
                                 break
                             }
@@ -1843,17 +1880,7 @@ class SettingsController {
         info := this.tv_map[Item]
         cmd := info.cmd
 
-        new_cmd := Map()
-        for k, v in cmd {
-            if (Type(v) == "Array") {
-                new_arr := []
-                for e in v
-                    new_arr.Push(e)
-                new_cmd[k] := new_arr
-            } else {
-                new_cmd[k] := v
-            }
-        }
+        new_cmd := AppSettings._DeepClone(cmd)
 
         if (!this.resolve_move_collision(new_cmd, target_wb))
             return
@@ -1861,14 +1888,14 @@ class SettingsController {
         if (!AppSettings.commands_obj.Has(target_wb))
             AppSettings.commands_obj[target_wb] := []
         AppSettings.commands_obj[target_wb].Push(new_cmd)
-        AppSettings.FlushCommands()
+        this.CheckGlobalDirty()
 
         title := (new_cmd.Has("desc") && new_cmd["desc"] != "") ? new_cmd["desc"] : (new_cmd.Has("command") ? new_cmd["command"] : "该命令")
         wb_name := AppSettings.GetWbName(target_wb)
 
         scroll_state := this.GetTreeViewScrollState()
         this.load_command_tree(this.view.edit_search.Value, info.cmd, scroll_state.top_cmd, scroll_state.hpos)
-        this.view.SB.SetText("已复制命令「" title "」到工作台「" wb_name "」")
+        this.view.SB.SetText("已复制命令「" title "」到工作台「" wb_name "」（未保存，点击「保存全部命令修改」生效）")
     }
 
     move_command_item(Item, target_wb, ItemName, ItemPos, MyMenu) {
@@ -1881,17 +1908,7 @@ class SettingsController {
         if (src_wb == target_wb)
             return
 
-        new_cmd := Map()
-        for k, v in cmd {
-            if (Type(v) == "Array") {
-                new_arr := []
-                for e in v
-                    new_arr.Push(e)
-                new_cmd[k] := new_arr
-            } else {
-                new_cmd[k] := v
-            }
-        }
+        new_cmd := AppSettings._DeepClone(cmd)
 
         if (!this.resolve_move_collision(new_cmd, target_wb))
             return
@@ -1910,14 +1927,14 @@ class SettingsController {
             }
         }
 
-        AppSettings.FlushCommands()
+        this.CheckGlobalDirty()
 
         title := (new_cmd.Has("desc") && new_cmd["desc"] != "") ? new_cmd["desc"] : (new_cmd.Has("command") ? new_cmd["command"] : "该命令")
         wb_name := AppSettings.GetWbName(target_wb)
 
         scroll_state := this.GetTreeViewScrollState()
         this.load_command_tree(this.view.edit_search.Value, new_cmd, scroll_state.top_cmd, scroll_state.hpos)
-        this.view.SB.SetText("已移动命令「" title "」到工作台「" wb_name "」")
+        this.view.SB.SetText("已移动命令「" title "」到工作台「" wb_name "」（未保存，点击「保存全部命令修改」生效）")
     }
 
     delete_command_item(Item, *) {
@@ -2132,6 +2149,8 @@ class SettingsController {
     CheckGlobalDirty() {
         is_dirty := this.model.check_dirty(AppSettings.commands_obj)
         this.view.btn_save.Opt(is_dirty ? "-Disabled" : "+Disabled")
+        this.view.Btn_RevertAll.Enabled := is_dirty
+        this.view.Btn_RevertAll.Visible := is_dirty
 
         for id, info in this.tv_map {
             if (info.type == "Item") {
@@ -2671,32 +2690,114 @@ class SettingsController {
         }
     }
 
+    OnRevertAllChanges(*) {
+        if (!this.model.check_dirty(AppSettings.commands_obj))
+            return
+        res := this.ShowModalMsgBox("确认放弃全部未保存的命令修改并恢复到上次保存状态？", "撤销全部修改", "YesNo Icon?")
+        if (res != "Yes")
+            return
+        this.model.rollback_commands()
+        this.load_command_tree(this.view.edit_search.Value)
+        this.CheckGlobalDirty()
+        this.view.SB.SetText("已撤销全部未保存的命令修改。")
+    }
+
+    _BuildCmdCompositeKey(wb, cmd) {
+        sep := Chr(0x1F)
+        command := ""
+        args_json := ""
+        cb := ""
+        if IsObject(cmd) {
+            is_map := (Type(cmd) == "Map")
+            if (is_map) {
+                if (cmd.Has("command"))
+                    command := String(cmd["command"])
+                if (cmd.Has("callback"))
+                    cb := String(cmd["callback"])
+                args_val := cmd.Has("args") ? cmd["args"] : []
+            } else {
+                if HasProp(cmd, "command")
+                    command := String(cmd.command)
+                if HasProp(cmd, "callback")
+                    cb := String(cmd.callback)
+                args_val := HasProp(cmd, "args") ? cmd.args : []
+            }
+            try {
+                args_json := JSON.stringify(args_val)
+            } catch Error as e {
+                args_json := ""
+            }
+        }
+        return String(wb) sep command sep args_json sep cb
+    }
+
+    _GetCmdHotkeysSig(cmd) {
+        if !IsObject(cmd)
+            return ""
+        is_map := (Type(cmd) == "Map")
+        has_hk := is_map ? cmd.Has("hotkeys") : HasProp(cmd, "hotkeys")
+        if (!has_hk)
+            return ""
+        hks := is_map ? cmd["hotkeys"] : cmd.hotkeys
+        if (!IsObject(hks))
+            return ""
+        norm_items := []
+        for hk in hks {
+            hk_clean := Trim(String(hk))
+            if (hk_clean == "")
+                continue
+            norm_items.Push(normalize_hotkey_for_cmp(hk_clean))
+        }
+        if (norm_items.Length == 0)
+            return ""
+        joined := ""
+        for n in norm_items
+            joined .= n "`n"
+        return Sort(RTrim(joined, "`n"))
+    }
+
+    _BuildHotkeySignatureMap(commands_obj) {
+        sig_map := Map()
+        if !IsObject(commands_obj)
+            return sig_map
+        for wb, cmds in commands_obj {
+            if (wb == "_comment" || !IsObject(cmds))
+                continue
+            for cmd in cmds {
+                key := this._BuildCmdCompositeKey(wb, cmd)
+                sig_map[key] := this._GetCmdHotkeysSig(cmd)
+            }
+        }
+        return sig_map
+    }
+
     SaveCurrentItem(*) {
         this.SaveInputsToCurrentCmd()
         itemId := this.view.tv_alias.GetSelection()
-        saved_cmd_id := ""
-        saved_cat := ""
+        saved_key := ""
         if (itemId && this.tv_map.Has(itemId) && this.tv_map[itemId].type == "Item") {
-            cmd := this.tv_map[itemId].cmd
-            saved_cmd_id := cmd["command"]
-            saved_cat := this.tv_map[itemId].category
+            saved_info := this.tv_map[itemId]
+            saved_key := this._BuildCmdCompositeKey(saved_info.category, saved_info.cmd)
         }
 
+        orig_hk_map := this._BuildHotkeySignatureMap(this.model.original_commands_obj)
+        curr_hk_map := this._BuildHotkeySignatureMap(AppSettings.commands_obj)
         hotkey_changed := false
-        for id, info in this.tv_map {
-            if (info.type == "Item") {
-                wb := info.category
-                orig_cmd := this.GetOriginalCmd(wb, info.cmd, info.index)
-                if (orig_cmd == "") {
+        for key, sig in curr_hk_map {
+            if (!orig_hk_map.Has(key)) {
+                if (sig != "")
+                    hotkey_changed := true
+            } else if (orig_hk_map[key] != sig) {
+                hotkey_changed := true
+            }
+            if (hotkey_changed)
+                break
+        }
+        if (!hotkey_changed) {
+            for key, sig in orig_hk_map {
+                if (!curr_hk_map.Has(key) && sig != "") {
                     hotkey_changed := true
                     break
-                } else {
-                    h1 := JSON.stringify(info.cmd.Has("hotkeys") ? info.cmd["hotkeys"] : [])
-                    h2 := JSON.stringify(orig_cmd.Has("hotkeys") ? orig_cmd["hotkeys"] : [])
-                    if (h1 != h2) {
-                        hotkey_changed := true
-                        break
-                    }
                 }
             }
         }
@@ -2704,12 +2805,12 @@ class SettingsController {
         if (!this.model.flush_commands_json(AppSettings.commands_obj)) {
             return false
         }
-        this.model.init()
+        this.model.reset_commands_baseline()
         this.load_command_tree(this.view.edit_search.Value)
 
-        if (saved_cmd_id != "") {
+        if (saved_key != "") {
             for id, info in this.tv_map {
-                if (info.type == "Item" && info.cmd["command"] == saved_cmd_id && info.category == saved_cat) {
+                if (info.type == "Item" && this._BuildCmdCompositeKey(info.category, info.cmd) == saved_key) {
                     this.view.tv_alias.Modify(id, "Select Vis")
                     this.on_command_tree_select(this.view.tv_alias, id)
                     break
@@ -2717,7 +2818,8 @@ class SettingsController {
             }
         }
         this.CheckGlobalDirty()
-        this.view.SB.SetText(hotkey_changed ? "修改已保存！请手动重新载入 UCLC 以应用最新热键配置。" : "已保存对当前选中命令的修改。")
+        this.view.SB.SetText(hotkey_changed ? "已保存全部命令修改！请重新载入 UCLC 以应用最新热键配置。" : "已保存全部命令修改。")
+        return true
     }
 
     BrowseEverything(*) {
@@ -4750,10 +4852,15 @@ class SettingsController {
         dlg.Show("w450 h500")
     }
 
+    _BuildImportRowKey(title, old_id, new_id, action) {
+        sep := Chr(0x1F)
+        return String(title) sep String(old_id) sep String(new_id) sep String(action)
+    }
+
     on_apply_import_all(*) {
+        owner_win := this.GetActiveModalOwner()
         target_wb := (this.view.ddl_import_wb.Value > 1) ? this.import_wb_ids[this.view.ddl_import_wb.Value] : this.view.ddl_import_wb.Text
         if (target_wb == "通过导入文件确定" || target_wb == "") {
-            owner_win := this.GetActiveModalOwner()
             this.ShowModalMsgBox("请先选择目标工作台或导入文件", "提示", "Iconi", owner_win.Hwnd)
             return
         }
@@ -4762,17 +4869,21 @@ class SettingsController {
             AppSettings.commands_obj[target_wb] := []
         local_array := AppSettings.commands_obj[target_wb]
 
-        local_by_id := Map()
-        for cmd in local_array
-            local_by_id[cmd["command"]] := cmd
-
         selected_keys := Map()
+        selected_count := 0
         row := 0
         while (row := this.view.lv_import.GetNext(row)) {
             title := this.view.lv_import.GetText(row, 1)
             old_id := this.view.lv_import.GetText(row, 2)
             new_id := this.view.lv_import.GetText(row, 3)
-            selected_keys[title "_" old_id "_" new_id] := true
+            action := this.view.lv_import.GetText(row, 4)
+            selected_keys[this._BuildImportRowKey(title, old_id, new_id, action)] := true
+            selected_count++
+        }
+
+        if (selected_count == 0) {
+            this.ShowModalMsgBox("请先在列表中选中要应用的命令行（可多选）。", "提示", "Iconi", owner_win.Hwnd)
+            return
         }
 
         c_new := 0, c_upd := 0, c_ovr := 0, c_del := 0
@@ -4782,9 +4893,9 @@ class SettingsController {
             item_title := this.get_item_attr(item, "title")
             item_local := this.get_item_attr(item, "local_id")
             item_imported := this.get_item_attr(item, "imported_id")
-            if !selected_keys.Has(item_title "_" item_local "_" item_imported)
-                continue
             a := this.get_item_attr(item, "action")
+            if !selected_keys.Has(this._BuildImportRowKey(item_title, item_local, item_imported, a))
+                continue
             if (a == "+") {
                 c_new++
                 strNew .= "- " item_title " (" item_imported ")`r`n"
@@ -4800,7 +4911,6 @@ class SettingsController {
             }
         }
 
-        owner_win := this.GetActiveModalOwner()
         if (c_new == 0 && c_upd == 0 && c_ovr == 0 && c_del == 0) {
             this.ShowModalMsgBox("没有实质性的修改需要应用。", "提示", "Iconi", owner_win.Hwnd)
             return
@@ -4817,8 +4927,8 @@ class SettingsController {
             full_msg .= "【删除】(数量: " c_del ")`r`n" strDel "`r`n"
 
         confirm_gui := Gui("+Owner" owner_win.hwnd " +ToolWindow -MinimizeBox -MaximizeBox", "确认执行以下操作")
-        confirm_gui.Add("Text", "x15 y15 w450 h20", "应用到 [" AppSettings.GetWbName(target_wb) "] 工作台:")
-        confirm_gui.Add("Edit", "x15 y40 w450 h300 ReadOnly Multi VScroll", full_msg)
+        confirm_gui.Add("Text", "x15 y12 w450 h34", "将仅应用当前选中的改动到 [" AppSettings.GetWbName(target_wb) "] 工作台（未写盘，确认后仍需点击主界面「保存全部命令修改」）：")
+        confirm_gui.Add("Edit", "x15 y50 w450 h290 ReadOnly Multi VScroll", full_msg)
 
         user_confirmed := false
         close_dialog(confirmed, *) {
@@ -4852,7 +4962,7 @@ class SettingsController {
             action := this.get_item_attr(item, "action")
             new_id := this.get_item_attr(item, "imported_id")
 
-            if !selected_keys.Has(title "_" old_id "_" new_id)
+            if !selected_keys.Has(this._BuildImportRowKey(title, old_id, new_id, action))
                 continue
 
             if (action == "C") {
@@ -4917,11 +5027,11 @@ class SettingsController {
             }
         }
 
-        ; 只更新内存，不直接落盘；由主界面「保存」按钮统一写入硬盘
+        ; 只更新内存，不直接落盘；由主界面「保存全部命令修改」按钮统一写入硬盘
         AppSettings.commands_obj[target_wb] := new_array
         this.load_command_tree(this.view.edit_search.Value)
         this.CheckGlobalDirty()
-        this.ShowModalMsgBox("修改已应用！请点击主界面【保存】按钮写入配置文件。", "成功", "Iconi T3", owner_win.Hwnd)
+        this.ShowModalMsgBox("修改已应用！请点击主界面「保存全部命令修改」写入配置文件。", "成功", "Iconi T3", owner_win.Hwnd)
         this.on_reset_import_view()
     }
 }

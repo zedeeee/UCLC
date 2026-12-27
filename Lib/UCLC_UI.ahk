@@ -1201,9 +1201,6 @@ class SettingsController {
         this.view.Slider_HudInputTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "input"))
         this.view.Slider_HudListTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "list"))
         this.view.Slider_HudHoverTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "hover"))
-        this.view.Slider_HudInputTransparency.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudSliderCommit", "input"))
-        this.view.Slider_HudListTransparency.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudSliderCommit", "list"))
-        this.view.Slider_HudHoverTransparency.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudSliderCommit", "hover"))
         this.view.Txt_HudInputTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "input"))
         this.view.Txt_HudListTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "list"))
         this.view.Txt_HudHoverTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "hover"))
@@ -3458,19 +3455,6 @@ class SettingsController {
         } finally {
             this._hud_transparency_syncing := false
         }
-        this._SaveControlsToHudDraft(this._hud_editing_mode)
-        if (this._IsHudPaneActive()) {
-            if (source == "hover")
-                this._hud_preview_hover := true
-            else
-                this._hud_preview_hover := false
-        }
-        this._FlushHudConfig()
-    }
-
-    OnHudSliderCommit(source, *) {
-        if (this._hud_transparency_syncing || this._hud_ui_loading || this._loading_settings || !this.is_valid())
-            return
         this._SaveControlsToHudDraft(this._hud_editing_mode)
         if (this._IsHudPaneActive()) {
             if (source == "hover")

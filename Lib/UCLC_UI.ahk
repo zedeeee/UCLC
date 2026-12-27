@@ -541,223 +541,21 @@ class SettingsModel {
     }
 
     save_bifrost_params(moduleName, factorySymbol) {
+        prev_module := AppSettings.CATIA_Bifrost_Module
+        prev_symbol := AppSettings.CATIA_Bifrost_Symbol
         try {
             mod_clean := Trim(String(moduleName))
             sym_clean := Trim(String(factorySymbol))
-            if !AppSettings.config_obj.Has("CATIAEngine") || Type(AppSettings.config_obj["CATIAEngine"]) != "Map" {
-                AppSettings.config_obj["CATIAEngine"] := Map()
-            }
-            AppSettings.config_obj["CATIAEngine"]["BifrostModule"] := mod_clean
-            AppSettings.config_obj["CATIAEngine"]["BifrostSymbol"] := sym_clean
+            AppSettings.SaveConfigPatch("CATIAEngine", Map("BifrostModule", mod_clean, "BifrostSymbol", sym_clean))
             AppSettings.CATIA_Bifrost_Module := mod_clean
             AppSettings.CATIA_Bifrost_Symbol := sym_clean
             CATIAConnector.configure(mod_clean, sym_clean)
-            AppSettings.FlushConfig()
             return true
         } catch Error as e {
+            AppSettings.CATIA_Bifrost_Module := prev_module
+            AppSettings.CATIA_Bifrost_Symbol := prev_symbol
             owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
             MsgBox("保存 Bifrost 参数失败: " e.Message, "错误", owner_opt)
-            return false
-        }
-    }
-
-    save_integration_settings(autoImeEnabled, everythingEnabled, everythingPath, everythingHotkey, volumeEnabled, calcEnabled, calcHotkey, catiaMButtonEnabled, catiaEngineMode := "legacy", catiaComWb := 1, hudSettings := "") {
-        try {
-            if !AppSettings.config_obj.Has("AutoIME") {
-                AppSettings.config_obj["AutoIME"] := Map()
-            }
-            AppSettings.config_obj["AutoIME"]["Enabled"] := String(autoImeEnabled)
-            AppSettings.AutoIME_Enabled := autoImeEnabled
-
-            if !AppSettings.config_obj.Has("Everything") {
-                AppSettings.config_obj["Everything"] := Map("Enabled", "0", "Path", "", "Hotkey", "")
-            }
-            AppSettings.config_obj["Everything"]["Enabled"] := String(everythingEnabled)
-            AppSettings.config_obj["Everything"]["Path"] := everythingPath
-            AppSettings.config_obj["Everything"]["Hotkey"] := everythingHotkey
-            AppSettings.Everything_Enabled := everythingEnabled
-            AppSettings.Everything_Path := everythingPath
-            AppSettings.Everything_Hotkey := everythingHotkey
-
-            if !AppSettings.config_obj.Has("Volume") {
-                AppSettings.config_obj["Volume"] := Map("Enabled", "0")
-            }
-            AppSettings.config_obj["Volume"]["Enabled"] := String(volumeEnabled)
-
-            if !AppSettings.config_obj.Has("Calculator") {
-                AppSettings.config_obj["Calculator"] := Map("Enabled", "0", "Hotkey", "")
-            }
-            AppSettings.config_obj["Calculator"]["Enabled"] := String(calcEnabled)
-            AppSettings.config_obj["Calculator"]["Hotkey"] := calcHotkey
-
-            if !AppSettings.config_obj.Has("CatiaMButton") {
-                AppSettings.config_obj["CatiaMButton"] := Map("Enabled", "0")
-            }
-            AppSettings.config_obj["CatiaMButton"]["Enabled"] := String(catiaMButtonEnabled)
-
-            norm_mode := AppSettings.NormalizeEngineMode(catiaEngineMode)
-            use_com_flag := (norm_mode == "com_standard" || norm_mode == "com_bifrost") ? 1 : 0
-            ; Bifrost 强制启用；AHK 模式不适用，保留原偏好值；标准 COM 采用勾选值
-            if (norm_mode == "com_bifrost")
-                wb_flag := 1
-            else if (norm_mode == "legacy")
-                wb_flag := AppSettings.CATIA_COM_Workbench ? 1 : 0
-            else
-                wb_flag := Integer(catiaComWb)
-            if !AppSettings.config_obj.Has("CATIAEngine") || Type(AppSettings.config_obj["CATIAEngine"]) != "Map" {
-                AppSettings.config_obj["CATIAEngine"] := Map()
-            }
-            AppSettings.config_obj["CATIAEngine"]["Mode"] := norm_mode
-            AppSettings.config_obj["CATIAEngine"]["UseCOM"] := String(use_com_flag)
-            AppSettings.config_obj["CATIAEngine"]["UseCOMWorkbench"] := String(wb_flag)
-            AppSettings.CATIA_Engine_Mode := norm_mode
-            AppSettings.CATIA_Use_COM := use_com_flag
-            AppSettings.CATIA_COM_Workbench := wb_flag
-
-            if (IsObject(hudSettings)) {
-                hs_enabled := 1
-                hs_font_size := 12
-                hs_input_t := 127
-                hs_list_t := 242
-                hs_hover_t := 0
-                hs_text_hint := 5
-                hs_dock_mode := "cursor"
-                hs_b_input_t := 90
-                hs_b_list_t := 200
-                hs_b_hover_t := 10
-                if (hudSettings is Map) {
-                    if hudSettings.Has("enabled")
-                        hs_enabled := hudSettings["enabled"]
-                    if hudSettings.Has("font_size")
-                        hs_font_size := hudSettings["font_size"]
-                    if hudSettings.Has("input_transparency")
-                        hs_input_t := hudSettings["input_transparency"]
-                    if hudSettings.Has("list_transparency")
-                        hs_list_t := hudSettings["list_transparency"]
-                    if hudSettings.Has("hover_transparency")
-                        hs_hover_t := hudSettings["hover_transparency"]
-                    if hudSettings.Has("text_hint")
-                        hs_text_hint := hudSettings["text_hint"]
-                    if hudSettings.Has("dock_mode")
-                        hs_dock_mode := hudSettings["dock_mode"]
-                    if hudSettings.Has("bottom_input_transparency")
-                        hs_b_input_t := hudSettings["bottom_input_transparency"]
-                    if hudSettings.Has("bottom_list_transparency")
-                        hs_b_list_t := hudSettings["bottom_list_transparency"]
-                    if hudSettings.Has("bottom_hover_transparency")
-                        hs_b_hover_t := hudSettings["bottom_hover_transparency"]
-                } else {
-                    if hudSettings.HasOwnProp("enabled")
-                        hs_enabled := hudSettings.enabled
-                    if hudSettings.HasOwnProp("font_size")
-                        hs_font_size := hudSettings.font_size
-                    if hudSettings.HasOwnProp("input_transparency")
-                        hs_input_t := hudSettings.input_transparency
-                    if hudSettings.HasOwnProp("list_transparency")
-                        hs_list_t := hudSettings.list_transparency
-                    if hudSettings.HasOwnProp("hover_transparency")
-                        hs_hover_t := hudSettings.hover_transparency
-                    if hudSettings.HasOwnProp("text_hint")
-                        hs_text_hint := hudSettings.text_hint
-                    if hudSettings.HasOwnProp("dock_mode")
-                        hs_dock_mode := hudSettings.dock_mode
-                    if hudSettings.HasOwnProp("bottom_input_transparency")
-                        hs_b_input_t := hudSettings.bottom_input_transparency
-                    if hudSettings.HasOwnProp("bottom_list_transparency")
-                        hs_b_list_t := hudSettings.bottom_list_transparency
-                    if hudSettings.HasOwnProp("bottom_hover_transparency")
-                        hs_b_hover_t := hudSettings.bottom_hover_transparency
-                }
-                hud_norm := AppSettings.NormalizeHudConfig(hs_enabled, hs_font_size, hs_input_t, hs_list_t, hs_hover_t, hs_text_hint, hs_dock_mode, hs_b_input_t, hs_b_list_t, hs_b_hover_t)
-                if (!AppSettings.config_obj.Has("HUD") || Type(AppSettings.config_obj["HUD"]) != "Map")
-                    AppSettings.config_obj["HUD"] := Map()
-                AppSettings.config_obj["HUD"]["Enabled"] := String(hud_norm.enabled)
-                AppSettings.config_obj["HUD"]["FontSize"] := String(hud_norm.font_size)
-                AppSettings.config_obj["HUD"]["InputTransparency"] := String(hud_norm.input_transparency)
-                AppSettings.config_obj["HUD"]["ListTransparency"] := String(hud_norm.list_transparency)
-                AppSettings.config_obj["HUD"]["HoverTransparency"] := String(hud_norm.hover_transparency)
-                AppSettings.config_obj["HUD"]["TextHint"] := String(hud_norm.text_hint)
-                AppSettings.config_obj["HUD"]["DockMode"] := hud_norm.dock_mode
-                AppSettings.config_obj["HUD"]["BottomInputTransparency"] := String(hud_norm.bottom_input_transparency)
-                AppSettings.config_obj["HUD"]["BottomListTransparency"] := String(hud_norm.bottom_list_transparency)
-                AppSettings.config_obj["HUD"]["BottomHoverTransparency"] := String(hud_norm.bottom_hover_transparency)
-                if AppSettings.config_obj["HUD"].Has("InputAlpha")
-                    AppSettings.config_obj["HUD"].Delete("InputAlpha")
-                if AppSettings.config_obj["HUD"].Has("ListAlpha")
-                    AppSettings.config_obj["HUD"].Delete("ListAlpha")
-                AppSettings.HUD_Enabled := hud_norm.enabled
-                AppSettings.HUD_FontSize := hud_norm.font_size
-                AppSettings.HUD_InputTransparency := hud_norm.input_transparency
-                AppSettings.HUD_ListTransparency := hud_norm.list_transparency
-                AppSettings.HUD_HoverTransparency := hud_norm.hover_transparency
-                AppSettings.HUD_TextHint := hud_norm.text_hint
-                AppSettings.HUD_DockMode := hud_norm.dock_mode
-                AppSettings.HUD_BottomInputTransparency := hud_norm.bottom_input_transparency
-                AppSettings.HUD_BottomListTransparency := hud_norm.bottom_list_transparency
-                AppSettings.HUD_BottomHoverTransparency := hud_norm.bottom_hover_transparency
-            }
-
-            AppSettings.FlushConfig()
-            return true
-        } catch Error as e {
-            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
-            MsgBox("保存集成设置失败: " e.Message, "错误", owner_opt)
-            return false
-        }
-    }
-
-    save_general_settings(startupEnabled, desktopShortcutEnabled, updaterEnabled, updaterChannel, configDir := "") {
-        try {
-            StartupManager.SetStartup(startupEnabled)
-            if (desktopShortcutEnabled) {
-                ShortcutManager.CreateDesktopShortcut()
-            } else if FileExist(A_Desktop "\UCLC.lnk") {
-                try FileDelete(A_Desktop "\UCLC.lnk")
-            }
-
-            ; 持久化启动选项，保证全新配置默认关闭且不会被旧快捷方式反向勾选
-            if !AppSettings.config_obj.Has("General") || Type(AppSettings.config_obj["General"]) != "Map" {
-                AppSettings.config_obj["General"] := Map()
-            }
-            AppSettings.config_obj["General"]["Startup"] := String(startupEnabled ? 1 : 0)
-            AppSettings.config_obj["General"]["DesktopShortcut"] := String(desktopShortcutEnabled ? 1 : 0)
-            AppSettings.Startup_Enabled := Integer(startupEnabled ? 1 : 0)
-            AppSettings.DesktopShortcut_Enabled := Integer(desktopShortcutEnabled ? 1 : 0)
-            targetDir := Trim(configDir) == "" ? AppSettings.DefaultConfigDir : Trim(configDir)
-            if (targetDir != AppSettings.ConfigDir) {
-                AppSettings.SaveConfigDir(targetDir)
-            }
-
-            if !AppSettings.config_obj.Has("Updater") {
-                AppSettings.config_obj["Updater"] := Map()
-            }
-            AppSettings.config_obj["Updater"]["Enabled"] := String(updaterEnabled)
-            AppSettings.config_obj["Updater"]["Channel"] := updaterChannel
-            AppSettings.Updater_Enabled := Integer(updaterEnabled)
-            AppSettings.Updater_Channel := updaterChannel
-
-            AppSettings.FlushConfig()
-            return true
-        } catch Error as e {
-            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
-            MsgBox("保存常规设置失败: " e.Message, "错误", owner_opt)
-            return false
-        }
-    }
-
-    save_advanced_settings(debugEnabled) {
-        try {
-            if !AppSettings.config_obj.Has("通用") {
-                AppSettings.config_obj["通用"] := Map("DEBUG", "0")
-            }
-            AppSettings.config_obj["通用"]["DEBUG"] := String(debugEnabled)
-            AppSettings.DEBUG_I := debugEnabled
-
-            AppSettings.FlushConfig()
-            return true
-        } catch Error as e {
-            owner_opt := "16" . (SettingsController.instance && SettingsController.instance.is_valid() ? " Owner" . SettingsController.instance.view.Hwnd : "")
-            MsgBox("保存高级设置失败: " e.Message, "错误", owner_opt)
             return false
         }
     }
@@ -981,7 +779,7 @@ class SettingsView extends Gui {
         c3_btn.ToolTip := "选择 Everything.exe 所在路径"
         c3_lbl2 := this.Txt_EverythingHotkey := this.Add("Text", "x225 y178 w150", "显示窗口快捷键 (热键):")
         c3_hkedit := this.Edit_EverythingHotkey := this.Add("Edit", "x380 y175 w140 h24", "")
-        c3_desc := this.Add("Text", "x225 y210 w290 h140 c666666", "说明：支持双击【右 Ctrl】或按设定的热键唤起 Everything。`n`n💡 提示：本软件仅读取热键配置。如需修改，请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入本脚本生效。")
+        c3_desc := this.Add("Text", "x225 y210 w290 h140 c666666", "说明：支持双击【右 Ctrl】或按设定的热键唤起 Everything。`n`n💡 提示：可直接在上方编辑框录入或修改热键（自动保存），双击标签可清空；请确保与 Everything「选项」->「键盘」->「显示窗口」中的热键保持一致。")
         this.int_panes[3].Push(c3_chk, c3_lbl, c3_edit, c3_btn, c3_lbl2, c3_hkedit, c3_desc)
 
         ; [4] 系统快捷键面板
@@ -1052,7 +850,7 @@ class SettingsView extends Gui {
         c6_txtHover := this.Txt_HudHoverTransparencyVal := this.Add("Edit", "x480 y308 w35 h18 Number Limit3 -E0x200 -Border BackgroundFFFFFF c666666", String(AppSettings.HUD_HoverTransparency))
         c6_txtHover.ToolTip := "点击直接输入 0~255 精确透明度值（不可高于输入框与列表的最小值）"
         c6_scope := this.Txt_HudTransparencyScope := this.Add("Text", "x225 y332 w290 h16 c666666", "当前编辑：光标跟随透明度")
-        c6_inactive := this.Txt_HudInactiveTip := this.Add("Text", "x225 y350 w290 h30 c888888", AppSettings.CATIA_Engine_Mode == "com_bifrost" ? "" : "当前通信接口非 Bifrost，HUD 开关暂不生效；切换到 Bifrost 后自动启用。")
+        c6_inactive := this.Txt_HudInactiveTip := this.Add("Text", "x225 y350 w290 h30 c888888", "提示：HUD 仅在同时开启「启用 HUD」开关且通信接口为 Bifrost 时生效。")
         this.int_panes[6].Push(
             c6_chk, c6_desc, c6_div, c6_lblDock, c6_ddlDock, c6_lblFont, c6_editFont, c6_updown, c6_lblPt,
             c6_lblHint, c6_ddlHint, c6_div2,
@@ -1076,7 +874,7 @@ class SettingsView extends Gui {
         this.int_panes[7].Push(c7_desc, c7_lv, c7_btnToggle, c7_btnCfg, c7_btnRefresh, c7_hint)
 
         this.SwitchIntegrationPane(1)
-        this.btn_saveIntegration := this.Add("Button", "x385 y385 w145 h30 Default", "保存集成设置")
+        this.Add("Text", "x225 y392 w300 h18 c888888 Center", "本页设置自动保存（计算器热键需重载 UCLC 生效）")
 
         ; =============== 第三页: 常规 (General) ===============
         this.tabs.UseTab(3)
@@ -1107,7 +905,7 @@ class SettingsView extends Gui {
         this.Lbl_UpdateNotice := this.Add("Text", "x40 y312 w340 cRed w700" . (has_notice ? "" : " Hidden"), has_notice ? "✨ 发现新版本 " avail_ver ver_tag "！" : "")
         this.Link_ViewUpdate := this.Add("Link", "x390 y312 w130" . (has_notice ? "" : " Hidden"), '<a id="view_update">查看更新内容</a>')
 
-        this.btn_saveGeneral := this.Add("Button", "x385 y385 w145 h30 Default", "保存常规设置")
+        this.Add("Text", "x225 y393 w300 h20 c888888 Center", "本页设置自动保存")
 
         ; =============== 第四页: 高级 (Advanced) ===============
         this.tabs.UseTab(4)
@@ -1123,7 +921,7 @@ class SettingsView extends Gui {
         this.Chk_Debug := this.Add("Checkbox", "x35 y145 +Disabled", "开启详细 Debug 调试日志")
         this.Chk_Debug.ToolTip := "警告：仅在排查软件 Bug 时开启，日常使用请务必关闭以防产生大量冗余日志文件"
 
-        this.btn_saveAdvanced := this.Add("Button", "x385 y385 w145 h30 Default", "保存高级设置")
+        this.Add("Text", "x225 y393 w300 h20 c888888 Center", "本页设置自动保存")
 
         ; =============== (原第三页工作台命令库已重构成弹窗) ===============
     }
@@ -1249,11 +1047,15 @@ class SettingsController {
     __New(model, view) {
         this.model := model
         this.view := view
+        this._loading_settings := false
         this._hud_ui_loading := false
         this._hud_transparency_syncing := false
         this._hud_preview_hover := false
         this._hud_editing_mode := "cursor"
         this._hud_drafts := { cursor: { input: 127, list: 242, hover: 0 }, bottom: { input: 90, list: 200, hover: 10 } }
+        this._hud_saved_state := ""
+        this._hud_save_timer_fn := ObjBindMethod(this, "_FlushHudConfig")
+        this._everything_path_timer_fn := ObjBindMethod(this, "_FlushEverythingPath")
         this._hover_slider_cb := 0
         this._hover_slider_hwnd := 0
         this._initialized_shown := false
@@ -1305,7 +1107,7 @@ class SettingsController {
     OnKeyDown(wParam, lParam, msg, hwnd) {
         if (wParam == 0x0D && this.is_valid()) {
             if (hwnd == this.view.Edit_HudFontSize.Hwnd) {
-                this.OnHudAppearanceChange()
+                this.OnHudFontSizeCommit()
                 return 0
             }
             if (hwnd == this.view.Txt_HudInputTransparencyVal.Hwnd) {
@@ -1365,40 +1167,50 @@ class SettingsController {
 
         this.view.Btn_BrowseEverything.OnEvent("Click", ObjBindMethod(this, "BrowseEverything"))
         this.view.Btn_BrowseConfigDir.OnEvent("Click", ObjBindMethod(this, "BrowseConfigDir"))
-        this.view.btn_saveIntegration.OnEvent("Click", ObjBindMethod(this, "SaveIntegrationSettings"))
-        this.view.btn_saveGeneral.OnEvent("Click", ObjBindMethod(this, "SaveGeneralSettings"))
-        this.view.btn_saveAdvanced.OnEvent("Click", ObjBindMethod(this, "SaveAdvancedSettings"))
         this.view.Btn_ImportConfig.OnEvent("Click", ObjBindMethod(this, "ImportConfigFile"))
         this.view.Btn_ExportConfig.OnEvent("Click", ObjBindMethod(this, "ExportConfigFile"))
-        this.view.Ddl_UpdaterChannel.OnEvent("Change", ObjBindMethod(this, "OnUpdaterChannelChange"))
 
         this.view.Edit_CalcHotkey.OnEvent("Focus", ObjBindMethod(this, "OnCalcHotkeyFocus"))
         this.view.Edit_CalcHotkey.OnEvent("LoseFocus", ObjBindMethod(this, "OnCalcHotkeyLoseFocus"))
         this.view.Edit_EverythingHotkey.OnEvent("Focus", ObjBindMethod(this, "OnEverythingHotkeyFocus"))
         this.view.Edit_EverythingHotkey.OnEvent("LoseFocus", ObjBindMethod(this, "OnEverythingHotkeyLoseFocus"))
+        this.view.Edit_EverythingPath.OnEvent("Change", ObjBindMethod(this, "OnEverythingPathChange"))
+        this.view.Edit_EverythingPath.OnEvent("LoseFocus", ObjBindMethod(this, "OnEverythingPathLoseFocus"))
 
         this.view.tabs.OnEvent("Change", ObjBindMethod(this, "OnTabChange"))
         this.view.lb_integration.OnEvent("Change", ObjBindMethod(this, "OnIntegrationSelect"))
-        this.view.Chk_AutoIME.OnEvent("Click", ObjBindMethod(this, "OnToggleAutoIME"))
+        this.view.Chk_CatiaMButton.OnEvent("Click", ObjBindMethod(this, "OnCatiaMButtonClick"))
+        this.view.Chk_AutoIME.OnEvent("Click", ObjBindMethod(this, "OnAutoIMEClick"))
+        this.view.Chk_Everything.OnEvent("Click", ObjBindMethod(this, "OnEverythingEnabledClick"))
+        this.view.Chk_Volume.OnEvent("Click", ObjBindMethod(this, "OnVolumeClick"))
+        this.view.Chk_Calc.OnEvent("Click", ObjBindMethod(this, "OnCalcClick"))
         this.view.Btn_ManageIME.OnEvent("Click", ObjBindMethod(this, "OnOpenImeRulesModal"))
         this.view.Rad_CatiaLegacy.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
         this.view.Rad_CatiaStdCOM.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
         this.view.Rad_CatiaBifrost.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
+        this.view.Chk_CatiaComWb.OnEvent("Click", ObjBindMethod(this, "OnToggleCatiaEngine"))
         this.view.Btn_ConfigBifrost.OnEvent("Click", ObjBindMethod(this, "OnOpenBifrostConfigModal"))
         this.view.Btn_TestCatiaCom.OnEvent("Click", ObjBindMethod(this, "OnTestCatiaCom"))
         this.view.Chk_HudEnabled.OnEvent("Click", ObjBindMethod(this, "OnHudEnabledClick"))
         this.view.Ddl_HudDockMode.OnEvent("Change", ObjBindMethod(this, "OnHudDockModeChange"))
-        this.view.Edit_HudFontSize.OnEvent("Change", ObjBindMethod(this, "OnHudAppearanceChange"))
-        this.view.Ddl_HudTextHint.OnEvent("Change", ObjBindMethod(this, "OnHudAppearanceChange"))
+        this.view.Edit_HudFontSize.OnEvent("Change", ObjBindMethod(this, "OnHudFontSizeChange"))
+        this.view.Edit_HudFontSize.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudFontSizeCommit"))
+        this.view.Ddl_HudTextHint.OnEvent("Change", ObjBindMethod(this, "OnHudTextHintChange"))
         this.view.Slider_HudInputTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "input"))
         this.view.Slider_HudListTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "list"))
         this.view.Slider_HudHoverTransparency.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyChange", "hover"))
+        this.view.Slider_HudInputTransparency.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudSliderCommit", "input"))
+        this.view.Slider_HudListTransparency.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudSliderCommit", "list"))
+        this.view.Slider_HudHoverTransparency.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudSliderCommit", "hover"))
         this.view.Txt_HudInputTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "input"))
         this.view.Txt_HudListTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "list"))
         this.view.Txt_HudHoverTransparencyVal.OnEvent("Change", ObjBindMethod(this, "OnHudTransparencyEditChange", "hover"))
         this.view.Txt_HudInputTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "input"))
         this.view.Txt_HudListTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "list"))
         this.view.Txt_HudHoverTransparencyVal.OnEvent("LoseFocus", ObjBindMethod(this, "OnHudTransparencyEditCommit", "hover"))
+        this.view.Chk_Startup.OnEvent("Click", ObjBindMethod(this, "OnStartupClick"))
+        this.view.Chk_DesktopShortcut.OnEvent("Click", ObjBindMethod(this, "OnDesktopShortcutClick"))
+        this.view.Chk_Updater.OnEvent("Click", ObjBindMethod(this, "OnUpdaterEnabledClick"))
         this.view.Lv_Actions.OnEvent("ItemSelect", ObjBindMethod(this, "OnActionListSelect"))
         this.view.Lv_Actions.OnEvent("DoubleClick", ObjBindMethod(this, "OnToggleActionClick"))
         this.view.Btn_ToggleAction.OnEvent("Click", ObjBindMethod(this, "OnToggleActionClick"))
@@ -1412,105 +1224,110 @@ class SettingsController {
         this.view.Txt_Search.OnEvent("DoubleClick", (*) => (this.view.edit_search.Value := "", this.OnSearchFilter(this.view.edit_search), this.view.edit_search.Focus(), this.view.SB.SetText("已快速清空搜索框")))
         this.view.Txt_Alias.OnEvent("DoubleClick", (*) => this.ClearAllAliases())
         this.view.Txt_Hotkey.OnEvent("DoubleClick", (*) => this.ClearAllHotkeys())
-        this.view.Txt_EverythingPath.OnEvent("DoubleClick", (*) => (this.view.Edit_EverythingPath.Value := "", this.view.Edit_EverythingPath.Focus(), this.view.SB.SetText("已清空 Everything 可执行文件路径")))
-        this.view.Txt_EverythingHotkey.OnEvent("DoubleClick", (*) => (this.view.Edit_EverythingHotkey.Value := "", this.view.Edit_EverythingHotkey.Focus(), this.view.SB.SetText("已清空 Everything 呼出热键")))
-        this.view.Chk_Calc.OnEvent("DoubleClick", (*) => (this.view.Edit_CalcHotkey.Value := "", this.view.Edit_CalcHotkey.Focus(), this.view.SB.SetText("已清空计算器热键")))
+        this.view.Txt_EverythingPath.OnEvent("DoubleClick", ObjBindMethod(this, "OnEverythingPathClear"))
+        this.view.Txt_EverythingHotkey.OnEvent("DoubleClick", ObjBindMethod(this, "OnEverythingHotkeyClear"))
+        this.view.Chk_Calc.OnEvent("DoubleClick", ObjBindMethod(this, "OnCalcHotkeyClear"))
     }
 
     LoadGeneralSettings() {
-        this.view.Chk_Everything.Value := AppSettings.Everything_Enabled
-        this.view.Edit_EverythingPath.Value := AppSettings.Everything_Path
-        this.view.Edit_EverythingHotkey.Value := AppSettings.Everything_Hotkey
+        this._loading_settings := true
+        try {
+            this.view.Chk_Everything.Value := AppSettings.Everything_Enabled ? 1 : 0
+            this.view.Edit_EverythingPath.Value := AppSettings.Everything_Path
+            this.view.Edit_EverythingHotkey.Value := AppSettings.Everything_Hotkey
 
-        this.view.Chk_Debug.Value := 0
-        this.view.Chk_Debug.Opt("+Disabled")
-        this.view.Chk_AutoIME.Value := AppSettings.AutoIME_Enabled
+            this.view.Chk_Debug.Value := AppSettings.DEBUG_I ? 1 : 0
+            this.view.Chk_Debug.Opt("+Disabled")
+            this.view.Chk_AutoIME.Value := AppSettings.AutoIME_Enabled ? 1 : 0
 
-        this.view.Chk_Updater.Value := AppSettings.Updater_Enabled
-        this.view.Ddl_UpdaterChannel.Choose(AppSettings.Updater_Channel == "Preview" ? 2 : 1)
+            this.view.Chk_Updater.Value := AppSettings.Updater_Enabled ? 1 : 0
+            this.view.Ddl_UpdaterChannel.Choose(AppSettings.Updater_Channel == "Preview" ? 2 : 1)
 
-        ; 打开设置页时以系统实时状态校对，避免外部删除快捷方式/关闭自启后仍显示旧勾选
-        if (!StartupManager.IsEnabled())
-            AppSettings.Startup_Enabled := 0
-        if (!FileExist(A_Desktop "\UCLC.lnk"))
-            AppSettings.DesktopShortcut_Enabled := 0
-        this.view.Chk_Startup.Value := AppSettings.Startup_Enabled
-        this.view.Chk_DesktopShortcut.Value := AppSettings.DesktopShortcut_Enabled
-        this.view.Edit_ConfigDir.Value := AppSettings.ConfigDir
+            ; 打开设置页时以系统实时状态校对，避免外部删除快捷方式/关闭自启后仍显示旧勾选
+            if (!StartupManager.IsEnabled())
+                AppSettings.Startup_Enabled := 0
+            if (!FileExist(A_Desktop "\UCLC.lnk"))
+                AppSettings.DesktopShortcut_Enabled := 0
+            this.view.Chk_Startup.Value := AppSettings.Startup_Enabled ? 1 : 0
+            this.view.Chk_DesktopShortcut.Value := AppSettings.DesktopShortcut_Enabled ? 1 : 0
+            this.view.Edit_ConfigDir.Value := AppSettings.ConfigDir
 
-        if AppSettings.config_obj.Has("Volume")
-            this.view.Chk_Volume.Value := Integer(AppSettings.config_obj["Volume"]["Enabled"])
-        if AppSettings.config_obj.Has("Calculator") {
-            this.view.Chk_Calc.Value := Integer(AppSettings.config_obj["Calculator"]["Enabled"])
-            this.view.Edit_CalcHotkey.Value := AppSettings.config_obj["Calculator"]["Hotkey"]
-            if (this.view.Edit_CalcHotkey.Value == "") {
+            this.view.Chk_Volume.Value := AppSettings.Volume_Enabled ? 1 : 0
+            this.view.Chk_Calc.Value := AppSettings.Calc_Enabled ? 1 : 0
+            this.view.Edit_CalcHotkey.Value := AppSettings.Calc_Hotkey
+            if (AppSettings.Calc_Hotkey == "") {
                 this.view.Chk_Calc.Opt("+Disabled")
                 this.view.Chk_Calc.Value := 0
             } else {
                 this.view.Chk_Calc.Opt("-Disabled")
             }
-        }
-        if AppSettings.config_obj.Has("CatiaMButton") {
-            this.view.Chk_CatiaMButton.Value := Integer(AppSettings.config_obj["CatiaMButton"]["Enabled"])
-        }
-
-        mode := AppSettings.CATIA_Engine_Mode
-        this.view.Rad_CatiaLegacy.Value := (mode == "legacy") ? 1 : 0
-        this.view.Rad_CatiaStdCOM.Value := (mode == "com_standard") ? 1 : 0
-        this.view.Rad_CatiaBifrost.Value := (mode == "com_bifrost") ? 1 : 0
-        this.view.Chk_CatiaComWb.Value := AppSettings.CATIA_COM_Workbench ? 1 : 0
-        this._hud_ui_loading := true
-        try {
-            this.view.Chk_HudEnabled.Value := AppSettings.HUD_Enabled ? 1 : 0
-            this.view.Edit_HudFontSize.Value := String(AppSettings.HUD_FontSize)
-            this._hud_drafts.cursor := { input: AppSettings.HUD_InputTransparency, list: AppSettings.HUD_ListTransparency, hover: AppSettings.HUD_HoverTransparency }
-            this._hud_drafts.bottom := { input: AppSettings.HUD_BottomInputTransparency, list: AppSettings.HUD_BottomListTransparency, hover: AppSettings.HUD_BottomHoverTransparency }
-            this._hud_editing_mode := AppSettings.NormalizeHudDockMode(AppSettings.HUD_DockMode)
-            this.view.Ddl_HudDockMode.Choose(this._hud_editing_mode == "bottom" ? 2 : 1)
-            this._ApplyHudDraftToControls(this._hud_editing_mode)
-            this.view.Ddl_HudTextHint.Choose(AppSettings.HUD_TextHint == 2 ? 2 : 1)
-            this._hud_preview_hover := false
-        } finally {
-            this._hud_ui_loading := false
-        }
-        this.OnToggleCatiaEngine()
-        this.RefreshActionsList()
-
-        this.OnToggleAutoIME()
-
-        sort_str := ""
-        for k, v in AppSettings.commands_obj {
-            if (k != "_comment") {
-                sort_str .= AppSettings.GetWbName(k) "|||" k "`n"
+            if (AppSettings.config_obj.Has("CatiaMButton") && Type(AppSettings.config_obj["CatiaMButton"]) == "Map" && AppSettings.config_obj["CatiaMButton"].Has("Enabled")) {
+                this.view.Chk_CatiaMButton.Value := AppSettings.ToBoolInt(AppSettings.config_obj["CatiaMButton"]["Enabled"], 0)
+            } else {
+                this.view.Chk_CatiaMButton.Value := 0
             }
-        }
-        sort_str := Sort(Trim(sort_str, "`n"))
 
-        wb_list := ["全部工作台"]
-        this.workbench_ids := [""]
-        this.import_wb_ids := [""]
-        wb_list3 := ["通过导入文件确定"]
-        loop parse sort_str, "`n", "`r" {
-            if (A_LoopField == "") {
-                continue
-            }
-            parts := StrSplit(A_LoopField, "|||")
-            wb_list.Push(parts[1])
-            this.workbench_ids.Push(parts[2])
-            wb_list3.Push(parts[1])
-            this.import_wb_ids.Push(parts[2])
-        }
-
-        this.view.ddl_workbench.Delete()
-        this.view.ddl_workbench.Add(wb_list)
-        this.view.ddl_workbench.Choose(1)
-
-        if (this.view.HasProp("ddl_import_wb") && this.view.ddl_import_wb) {
+            mode := AppSettings.CATIA_Engine_Mode
+            this.view.Rad_CatiaLegacy.Value := (mode == "legacy") ? 1 : 0
+            this.view.Rad_CatiaStdCOM.Value := (mode == "com_standard") ? 1 : 0
+            this.view.Rad_CatiaBifrost.Value := (mode == "com_bifrost") ? 1 : 0
+            this.view.Chk_CatiaComWb.Value := AppSettings.CATIA_COM_Workbench ? 1 : 0
+            this._hud_ui_loading := true
             try {
-                this.view.ddl_import_wb.Delete()
-                this.view.ddl_import_wb.Add(wb_list3)
-                this.view.ddl_import_wb.Choose(1)
+                this.view.Chk_HudEnabled.Value := AppSettings.HUD_Enabled ? 1 : 0
+                this.view.Edit_HudFontSize.Value := String(AppSettings.HUD_FontSize)
+                this._hud_drafts.cursor := { input: AppSettings.HUD_InputTransparency, list: AppSettings.HUD_ListTransparency, hover: AppSettings.HUD_HoverTransparency }
+                this._hud_drafts.bottom := { input: AppSettings.HUD_BottomInputTransparency, list: AppSettings.HUD_BottomListTransparency, hover: AppSettings.HUD_BottomHoverTransparency }
+                this._hud_editing_mode := AppSettings.NormalizeHudDockMode(AppSettings.HUD_DockMode)
+                this.view.Ddl_HudDockMode.Choose(this._hud_editing_mode == "bottom" ? 2 : 1)
+                this._ApplyHudDraftToControls(this._hud_editing_mode)
+                this.view.Ddl_HudTextHint.Choose(AppSettings.HUD_TextHint == 2 ? 2 : 1)
+                this._hud_preview_hover := false
+                this._hud_saved_state := this._CaptureHudState()
+            } finally {
+                this._hud_ui_loading := false
             }
+            this.OnToggleCatiaEngine()
+            this.RefreshActionsList()
+
+            this.OnToggleAutoIME()
+
+            sort_str := ""
+            for k, v in AppSettings.commands_obj {
+                if (k != "_comment") {
+                    sort_str .= AppSettings.GetWbName(k) "|||" k "`n"
+                }
+            }
+            sort_str := Sort(Trim(sort_str, "`n"))
+
+            wb_list := ["全部工作台"]
+            this.workbench_ids := [""]
+            this.import_wb_ids := [""]
+            wb_list3 := ["通过导入文件确定"]
+            loop parse sort_str, "`n", "`r" {
+                if (A_LoopField == "") {
+                    continue
+                }
+                parts := StrSplit(A_LoopField, "|||")
+                wb_list.Push(parts[1])
+                this.workbench_ids.Push(parts[2])
+                wb_list3.Push(parts[1])
+                this.import_wb_ids.Push(parts[2])
+            }
+
+            this.view.ddl_workbench.Delete()
+            this.view.ddl_workbench.Add(wb_list)
+            this.view.ddl_workbench.Choose(1)
+
+            if (this.view.HasProp("ddl_import_wb") && this.view.ddl_import_wb) {
+                try {
+                    this.view.ddl_import_wb.Delete()
+                    this.view.ddl_import_wb.Add(wb_list3)
+                    this.view.ddl_import_wb.Choose(1)
+                }
+            }
+        } finally {
+            this._loading_settings := false
         }
     }
 
@@ -1530,6 +1347,8 @@ class SettingsController {
                 }
             }
         }
+        this._FlushCalcHotkey()
+        this._FlushEverythingHotkey()
         AppSettings.FlushPendingConfig()
         this._release_all()
     }
@@ -1538,6 +1357,12 @@ class SettingsController {
         this._HideHudPreview()
         this._RemoveHoverSliderClamp()
         this._initialized_shown := false
+        if this.HasProp("_hud_save_timer_fn") && this._hud_save_timer_fn
+            try SetTimer(this._hud_save_timer_fn, 0)
+        if this.HasProp("_everything_path_timer_fn") && this._everything_path_timer_fn
+            try SetTimer(this._everything_path_timer_fn, 0)
+        AppSettings.UnregisterPendingFlush("ui_hud_cfg")
+        AppSettings.UnregisterPendingFlush("ui_everything_path")
         ; --- 1. 注销全局消息钩子 ---
         if this.HasProp("OnLButtonDownBound") && this.OnLButtonDownBound {
             OnMessage(0x0201, this.OnLButtonDownBound, 0)
@@ -2543,6 +2368,7 @@ class SettingsController {
             this.ih.Stop()
             this.ih := ""
         }
+        this._FlushCalcHotkey()
     }
 
     OnCalcInputHookEnd(GuiCtrlObj, ih) {
@@ -2579,11 +2405,95 @@ class SettingsController {
         } else {
             this.view.Chk_Calc.Opt("-Disabled")
         }
+        this._FlushCalcHotkey()
 
         try {
             if (this.view.focused_ctrl == GuiCtrlObj)
                 this.OnCalcHotkeyFocus(GuiCtrlObj)
         }
+    }
+
+    OnCalcClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        hk := Trim(this.view.Edit_CalcHotkey.Value)
+        if (hk == "") {
+            this.view.Chk_Calc.Value := 0
+            this.view.Chk_Calc.Opt("+Disabled")
+        }
+        val := (hk != "" && this.view.Chk_Calc.Value) ? 1 : 0
+        old_en := AppSettings.Calc_Enabled ? 1 : 0
+        old_hk := String(AppSettings.Calc_Hotkey)
+        try {
+            AppSettings.SaveConfigPatch("Calculator", Map("Enabled", val, "Hotkey", hk))
+        } catch Error as err {
+            this.view.Chk_Calc.Value := old_en
+            this.view.Edit_CalcHotkey.Value := old_hk
+            this.view.Chk_Calc.Opt(old_hk == "" ? "+Disabled" : "-Disabled")
+            AppSettings.Calc_Enabled := old_en
+            AppSettings.Calc_Hotkey := old_hk
+            this.ShowModalMsgBox("保存计算器设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.Calc_Enabled := val
+        AppSettings.Calc_Hotkey := hk
+        this.view.SB.SetText("计算器快捷键修改已保存，重载 UCLC 后生效。")
+    }
+
+    OnCalcHotkeyClear(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        old_en := AppSettings.Calc_Enabled ? 1 : 0
+        old_hk := String(AppSettings.Calc_Hotkey)
+        this.view.Edit_CalcHotkey.Value := ""
+        this.view.Chk_Calc.Value := 0
+        this.view.Chk_Calc.Opt("+Disabled")
+        try {
+            AppSettings.SaveConfigPatch("Calculator", Map("Enabled", 0, "Hotkey", ""))
+        } catch Error as err {
+            this.view.Edit_CalcHotkey.Value := old_hk
+            this.view.Chk_Calc.Value := old_en
+            this.view.Chk_Calc.Opt(old_hk == "" ? "+Disabled" : "-Disabled")
+            AppSettings.Calc_Enabled := old_en
+            AppSettings.Calc_Hotkey := old_hk
+            this.ShowModalMsgBox("清空计算器热键失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.Calc_Enabled := 0
+        AppSettings.Calc_Hotkey := ""
+        this.view.Edit_CalcHotkey.Focus()
+        this.view.SB.SetText("已清空计算器热键")
+    }
+
+    _FlushCalcHotkey() {
+        if (this._loading_settings || !this.is_valid())
+            return true
+        hk := Trim(this.view.Edit_CalcHotkey.Value)
+        if (hk == "") {
+            this.view.Chk_Calc.Value := 0
+            this.view.Chk_Calc.Opt("+Disabled")
+        } else {
+            this.view.Chk_Calc.Opt("-Disabled")
+        }
+        en := (hk != "" && this.view.Chk_Calc.Value) ? 1 : 0
+        old_en := AppSettings.Calc_Enabled ? 1 : 0
+        old_hk := String(AppSettings.Calc_Hotkey)
+        if (en == old_en && hk == old_hk)
+            return true
+        try {
+            AppSettings.SaveConfigPatch("Calculator", Map("Enabled", en, "Hotkey", hk))
+        } catch Error as err {
+            this.view.Edit_CalcHotkey.Value := old_hk
+            this.view.Chk_Calc.Value := old_en
+            this.view.Chk_Calc.Opt(old_hk == "" ? "+Disabled" : "-Disabled")
+            AppSettings.Calc_Enabled := old_en
+            AppSettings.Calc_Hotkey := old_hk
+            this.ShowModalMsgBox("保存计算器热键失败：" . err.Message, "保存失败", "Icon! 16")
+            return false
+        }
+        AppSettings.Calc_Enabled := en
+        AppSettings.Calc_Hotkey := hk
+        return true
     }
 
     OnEverythingHotkeyFocus(GuiCtrlObj, *) {
@@ -2604,6 +2514,7 @@ class SettingsController {
             this.ih.Stop()
             this.ih := ""
         }
+        this._FlushEverythingHotkey()
     }
 
     OnEverythingInputHookEnd(GuiCtrlObj, ih) {
@@ -2633,10 +2544,38 @@ class SettingsController {
                 GuiCtrlObj.Value := this.FormatHotkeyForDisplay(mods . key)
             }
         }
+        this._FlushEverythingHotkey()
         try {
             if (this.view.focused_ctrl == GuiCtrlObj)
                 this.OnEverythingHotkeyFocus(GuiCtrlObj)
         }
+    }
+
+    OnEverythingHotkeyClear(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        this.view.Edit_EverythingHotkey.Value := ""
+        this.view.Edit_EverythingHotkey.Focus()
+        if (this._FlushEverythingHotkey())
+            this.view.SB.SetText("已清空 Everything 呼出热键")
+    }
+
+    _FlushEverythingHotkey() {
+        if (this._loading_settings || !this.is_valid())
+            return true
+        hk := Trim(this.view.Edit_EverythingHotkey.Value)
+        old_hk := String(AppSettings.Everything_Hotkey)
+        if (hk == old_hk)
+            return true
+        try {
+            AppSettings.SaveConfigPatch("Everything", Map("Hotkey", hk))
+        } catch Error as err {
+            this.view.Edit_EverythingHotkey.Value := old_hk
+            this.ShowModalMsgBox("保存 Everything 热键失败：" . err.Message, "保存失败", "Icon! 16")
+            return false
+        }
+        AppSettings.Everything_Hotkey := hk
+        return true
     }
 
     FormatHotkeyForDisplay(hk) => format_hotkey_for_display(hk)
@@ -2824,8 +2763,53 @@ class SettingsController {
 
     BrowseEverything(*) {
         path := FileSelect(, , "请选择 Everything.exe", "程序 (*.exe)")
-        if path
+        if path {
             this.view.Edit_EverythingPath.Value := path
+            this._FlushEverythingPath()
+        }
+    }
+
+    OnEverythingPathChange(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        if (!this.HasProp("_everything_path_timer_fn") || !this._everything_path_timer_fn)
+            this._everything_path_timer_fn := ObjBindMethod(this, "_FlushEverythingPath")
+        AppSettings.RegisterPendingFlush("ui_everything_path", this._everything_path_timer_fn)
+        SetTimer(this._everything_path_timer_fn, -350)
+    }
+
+    OnEverythingPathLoseFocus(*) {
+        this._FlushEverythingPath()
+    }
+
+    OnEverythingPathClear(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        this.view.Edit_EverythingPath.Value := ""
+        this.view.Edit_EverythingPath.Focus()
+        if (this._FlushEverythingPath())
+            this.view.SB.SetText("已清空 Everything 可执行文件路径")
+    }
+
+    _FlushEverythingPath() {
+        AppSettings.UnregisterPendingFlush("ui_everything_path")
+        if (this.HasProp("_everything_path_timer_fn") && this._everything_path_timer_fn)
+            try SetTimer(this._everything_path_timer_fn, 0)
+        if (this._loading_settings || !this.is_valid())
+            return true
+        path := Trim(this.view.Edit_EverythingPath.Value)
+        old_path := String(AppSettings.Everything_Path)
+        if (path == old_path)
+            return true
+        try {
+            AppSettings.SaveConfigPatch("Everything", Map("Path", path))
+        } catch Error as err {
+            this.view.Edit_EverythingPath.Value := old_path
+            this.ShowModalMsgBox("保存 Everything 路径失败：" . err.Message, "保存失败", "Icon! 16")
+            return false
+        }
+        AppSettings.Everything_Path := path
+        return true
     }
 
     CreateShortcut(*) {
@@ -3085,6 +3069,8 @@ class SettingsController {
         max_hover := Min(it, lt)
         if (ht > max_hover)
             ht := max_hover
+        was_loading := this._loading_settings
+        this._loading_settings := true
         this._hud_transparency_syncing := true
         try {
             this.view.Slider_HudInputTransparency.Value := it
@@ -3096,23 +3082,195 @@ class SettingsController {
             this.view.Txt_HudTransparencyScope.Text := (mode == "bottom") ? "当前编辑：贴边底边透明度" : "当前编辑：光标跟随透明度"
         } finally {
             this._hud_transparency_syncing := false
+            this._loading_settings := was_loading
         }
     }
 
+    _CaptureHudState() {
+        return {
+            enabled: this.view.Chk_HudEnabled.Value ? 1 : 0,
+            font: String(this.view.Edit_HudFontSize.Value),
+            dock_mode: this._hud_editing_mode,
+            hint_idx: this.view.Ddl_HudTextHint.Value,
+            drafts: {
+                cursor: { input: this._hud_drafts.cursor.input, list: this._hud_drafts.cursor.list, hover: this._hud_drafts.cursor.hover },
+                bottom: { input: this._hud_drafts.bottom.input, list: this._hud_drafts.bottom.list, hover: this._hud_drafts.bottom.hover }
+            },
+            statics: {
+                enabled: AppSettings.HUD_Enabled,
+                font_size: AppSettings.HUD_FontSize,
+                input_transparency: AppSettings.HUD_InputTransparency,
+                list_transparency: AppSettings.HUD_ListTransparency,
+                hover_transparency: AppSettings.HUD_HoverTransparency,
+                text_hint: AppSettings.HUD_TextHint,
+                dock_mode: AppSettings.HUD_DockMode,
+                bottom_input_transparency: AppSettings.HUD_BottomInputTransparency,
+                bottom_list_transparency: AppSettings.HUD_BottomListTransparency,
+                bottom_hover_transparency: AppSettings.HUD_BottomHoverTransparency
+            }
+        }
+    }
+
+    _RestoreHudState(snap) {
+        if (!IsObject(snap) || !this.is_valid())
+            return
+        st := snap.statics
+        AppSettings.HUD_Enabled := st.enabled
+        AppSettings.HUD_FontSize := st.font_size
+        AppSettings.HUD_InputTransparency := st.input_transparency
+        AppSettings.HUD_ListTransparency := st.list_transparency
+        AppSettings.HUD_HoverTransparency := st.hover_transparency
+        AppSettings.HUD_TextHint := st.text_hint
+        AppSettings.HUD_DockMode := st.dock_mode
+        AppSettings.HUD_BottomInputTransparency := st.bottom_input_transparency
+        AppSettings.HUD_BottomListTransparency := st.bottom_list_transparency
+        AppSettings.HUD_BottomHoverTransparency := st.bottom_hover_transparency
+        this._hud_drafts.cursor := { input: snap.drafts.cursor.input, list: snap.drafts.cursor.list, hover: snap.drafts.cursor.hover }
+        this._hud_drafts.bottom := { input: snap.drafts.bottom.input, list: snap.drafts.bottom.list, hover: snap.drafts.bottom.hover }
+        this._hud_editing_mode := snap.dock_mode
+        was_loading := this._loading_settings
+        this._loading_settings := true
+        try {
+            this.view.Chk_HudEnabled.Value := snap.enabled
+            this.view.Edit_HudFontSize.Value := snap.font
+            this.view.Ddl_HudDockMode.Choose(snap.dock_mode == "bottom" ? 2 : 1)
+            this.view.Ddl_HudTextHint.Choose(snap.hint_idx)
+            this._ApplyHudDraftToControls(snap.dock_mode)
+        } finally {
+            this._loading_settings := was_loading
+        }
+    }
+
+    _BuildHudSettingsMap() {
+        this._SaveControlsToHudDraft(this._hud_editing_mode)
+        dock_mode := this._GetSelectedHudDockMode()
+        cur := this._hud_drafts.cursor
+        bot := this._hud_drafts.bottom
+        hint := this.view.Ddl_HudTextHint.Value == 2 ? 2 : 5
+        norm := AppSettings.NormalizeHudConfig(
+            this.view.Chk_HudEnabled.Value ? 1 : 0,
+            this.view.Edit_HudFontSize.Value,
+            cur.input, cur.list, cur.hover,
+            hint,
+            dock_mode,
+            bot.input, bot.list, bot.hover
+        )
+        return {
+            norm: norm,
+            map: Map(
+                "Enabled", norm.enabled ? 1 : 0,
+                "FontSize", Integer(norm.font_size),
+                "InputTransparency", Integer(norm.input_transparency),
+                "ListTransparency", Integer(norm.list_transparency),
+                "HoverTransparency", Integer(norm.hover_transparency),
+                "TextHint", Integer(norm.text_hint),
+                "DockMode", String(norm.dock_mode),
+                "BottomInputTransparency", Integer(norm.bottom_input_transparency),
+                "BottomListTransparency", Integer(norm.bottom_list_transparency),
+                "BottomHoverTransparency", Integer(norm.bottom_hover_transparency)
+            )
+        }
+    }
+
+    _ApplyHudNormToSettings(norm) {
+        AppSettings.HUD_Enabled := norm.enabled ? 1 : 0
+        AppSettings.HUD_FontSize := norm.font_size
+        AppSettings.HUD_InputTransparency := norm.input_transparency
+        AppSettings.HUD_ListTransparency := norm.list_transparency
+        AppSettings.HUD_HoverTransparency := norm.hover_transparency
+        AppSettings.HUD_TextHint := norm.text_hint
+        AppSettings.HUD_DockMode := norm.dock_mode
+        AppSettings.HUD_BottomInputTransparency := norm.bottom_input_transparency
+        AppSettings.HUD_BottomListTransparency := norm.bottom_list_transparency
+        AppSettings.HUD_BottomHoverTransparency := norm.bottom_hover_transparency
+    }
+
+    _RefreshHudPreviewAfterStateChange() {
+        if (!this.is_valid())
+            return
+        if (this._IsHudPaneActive() && this.view.Chk_HudEnabled.Value)
+            this._UpdateHudPreview()
+        else
+            this._HideHudPreview()
+    }
+
+    _PersistHudSettings(err_title := "HUD 设置") {
+        built := this._BuildHudSettingsMap()
+        norm := built.norm
+        hud_map := built.map
+        has_legacy_input := false
+        has_legacy_list := false
+        legacy_input := ""
+        legacy_list := ""
+        if (Type(AppSettings.config_obj) == "Map" && AppSettings.config_obj.Has("HUD") && Type(AppSettings.config_obj["HUD"]) == "Map") {
+            hud_obj := AppSettings.config_obj["HUD"]
+            if hud_obj.Has("InputAlpha") {
+                has_legacy_input := true
+                legacy_input := hud_obj["InputAlpha"]
+                hud_obj.Delete("InputAlpha")
+            }
+            if hud_obj.Has("ListAlpha") {
+                has_legacy_list := true
+                legacy_list := hud_obj["ListAlpha"]
+                hud_obj.Delete("ListAlpha")
+            }
+        }
+        try {
+            AppSettings.SaveConfigPatch("HUD", hud_map)
+        } catch Error as err {
+            if (Type(AppSettings.config_obj) == "Map" && AppSettings.config_obj.Has("HUD") && Type(AppSettings.config_obj["HUD"]) == "Map") {
+                if has_legacy_input
+                    AppSettings.config_obj["HUD"]["InputAlpha"] := legacy_input
+                if has_legacy_list
+                    AppSettings.config_obj["HUD"]["ListAlpha"] := legacy_list
+            }
+            if (this.HasProp("_hud_saved_state") && this._hud_saved_state) {
+                this._RestoreHudState(this._hud_saved_state)
+                this._RefreshHudPreviewAfterStateChange()
+            }
+            this.ShowModalMsgBox("保存 HUD 设置失败：" . err.Message, err_title, "Icon! 16")
+            return false
+        }
+        this._ApplyHudNormToSettings(norm)
+        if (this.is_valid())
+            this._hud_saved_state := this._CaptureHudState()
+        if IsSet(HudRuntime)
+            try HudRuntime.SyncWithSettings()
+        this._RefreshHudPreviewAfterStateChange()
+        return true
+    }
+
+    _ScheduleHudSave() {
+        if (this._loading_settings || this._hud_ui_loading || !this.is_valid())
+            return
+        if (!this.HasProp("_hud_save_timer_fn") || !this._hud_save_timer_fn)
+            this._hud_save_timer_fn := ObjBindMethod(this, "_FlushHudConfig")
+        AppSettings.RegisterPendingFlush("ui_hud_cfg", this._hud_save_timer_fn)
+        SetTimer(this._hud_save_timer_fn, -350)
+    }
+
+    _FlushHudConfig() {
+        AppSettings.UnregisterPendingFlush("ui_hud_cfg")
+        if (this.HasProp("_hud_save_timer_fn") && this._hud_save_timer_fn)
+            try SetTimer(this._hud_save_timer_fn, 0)
+        if (this._loading_settings || !this.is_valid())
+            return true
+        return this._PersistHudSettings("HUD 设置")
+    }
+
     OnHudDockModeChange(*) {
-        if (this._hud_ui_loading || !this.is_valid())
+        if (this._hud_ui_loading || this._loading_settings || !this.is_valid())
             return
         this._SaveControlsToHudDraft(this._hud_editing_mode)
         new_mode := this._GetSelectedHudDockMode()
         this._hud_editing_mode := new_mode
         this._ApplyHudDraftToControls(new_mode)
         this._hud_preview_hover := false
-        if (this._IsHudPaneActive() && this.view.Chk_HudEnabled.Value)
-            this._UpdateHudPreview()
+        this._PersistHudSettings("HUD 设置")
     }
 
     OnHudTransparencyChange(source, *) {
-        if (this._hud_transparency_syncing)
+        if (this._hud_transparency_syncing || this._loading_settings)
             return
         it := Integer(this.view.Slider_HudInputTransparency.Value)
         lt := Integer(this.view.Slider_HudListTransparency.Value)
@@ -3138,10 +3296,11 @@ class SettingsController {
                 this._hud_preview_hover := false
             this._UpdateHudPreview()
         }
+        this._ScheduleHudSave()
     }
 
     OnHudTransparencyEditChange(source, *) {
-        if (this._hud_transparency_syncing || this._hud_ui_loading)
+        if (this._hud_transparency_syncing || this._hud_ui_loading || this._loading_settings)
             return
         pair := this._GetTransparencyControls(source)
         raw := Trim(String(pair.edt.Value))
@@ -3179,10 +3338,11 @@ class SettingsController {
                 this._hud_preview_hover := false
             this._UpdateHudPreview()
         }
+        this._ScheduleHudSave()
     }
 
     OnHudTransparencyEditCommit(source, *) {
-        if (this._hud_transparency_syncing || this._hud_ui_loading || !this.is_valid())
+        if (this._hud_transparency_syncing || this._hud_ui_loading || this._loading_settings || !this.is_valid())
             return
         pair := this._GetTransparencyControls(source)
         raw := Trim(String(pair.edt.Value))
@@ -3219,26 +3379,51 @@ class SettingsController {
                 this._hud_preview_hover := true
             else
                 this._hud_preview_hover := false
-            this._UpdateHudPreview()
         }
+        this._FlushHudConfig()
+    }
+
+    OnHudSliderCommit(source, *) {
+        if (this._hud_transparency_syncing || this._hud_ui_loading || this._loading_settings || !this.is_valid())
+            return
+        this._SaveControlsToHudDraft(this._hud_editing_mode)
+        if (this._IsHudPaneActive()) {
+            if (source == "hover")
+                this._hud_preview_hover := true
+            else
+                this._hud_preview_hover := false
+        }
+        this._FlushHudConfig()
     }
 
     OnHudEnabledClick(*) {
-        if (this._hud_ui_loading || !this._IsHudPaneActive())
+        if (this._hud_ui_loading || this._loading_settings || !this.is_valid())
             return
-        if (this.view.Chk_HudEnabled.Value)
-            this._UpdateHudPreview()
-        else
-            this._HideHudPreview()
+        this._PersistHudSettings("HUD 设置")
     }
 
-    OnHudAppearanceChange(*) {
-        if (this._hud_ui_loading || !this._IsHudPaneActive())
+    OnHudTextHintChange(*) {
+        if (this._hud_ui_loading || this._loading_settings || !this.is_valid())
             return
-        this._UpdateHudPreview()
+        this._PersistHudSettings("HUD 设置")
+    }
+
+    OnHudFontSizeChange(*) {
+        if (this._hud_ui_loading || this._loading_settings || !this.is_valid())
+            return
+        if (this._IsHudPaneActive())
+            this._UpdateHudPreview()
+        this._ScheduleHudSave()
+    }
+
+    OnHudFontSizeCommit(*) {
+        if (this._hud_ui_loading || this._loading_settings || !this.is_valid())
+            return
+        this._FlushHudConfig()
     }
 
     OnTabChange(*) {
+        AppSettings.FlushPendingConfig()
         if (!this._IsHudPaneActive())
             this._HideHudPreview()
     }
@@ -3247,6 +3432,7 @@ class SettingsController {
         idx := this.view.lb_integration.Value
         if (idx >= 1 && idx <= this.view.int_panes.Length)
             this.view.SwitchIntegrationPane(idx)
+        AppSettings.FlushPendingConfig()
         if (idx != 6)
             this._HideHudPreview()
         if (idx == 7)
@@ -3328,7 +3514,14 @@ class SettingsController {
             return
         next_state := !ActionRegistry.IsEnabled(id)
         ActionRegistry.SetEnabled(id, next_state)
-        AppSettings.SaveActionStates()
+        try {
+            AppSettings.SaveActionStates()
+        } catch Error as err {
+            ActionRegistry.SetEnabled(id, !next_state)
+            this.RefreshActionsList()
+            this.ShowModalMsgBox("保存扩展状态失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
         ActionRegistry.SyncResidents()
         this.view.SB.SetText(Format("已{1}扩展：{2}", next_state ? "启用" : "禁用", id))
         this.RefreshActionsList()
@@ -3361,9 +3554,8 @@ class SettingsController {
         return "legacy"
     }
 
-    OnToggleCatiaEngine(*) {
+    _SyncCatiaEngineUi() {
         mode := this.GetSelectedCatiaMode()
-        is_com := (mode == "com_standard" || mode == "com_bifrost")
         is_bifrost := (mode == "com_bifrost")
 
         ; Bifrost 强制启用、AHK 模式不适用，均置灰并固定勾选态；仅标准 COM 可编辑
@@ -3384,13 +3576,80 @@ class SettingsController {
 
         detail := CATIAConnector.get_status_detail(mode)
         this.view.Txt_CatiaComStatus.Text := detail.text
-        if (is_bifrost)
-            this.view.Txt_HudInactiveTip.Text := ""
-        else
-            this.view.Txt_HudInactiveTip.Text := "当前通信接口非 Bifrost，HUD 开关暂不生效；切换到 Bifrost 后自动启用。"
+        this.view.Txt_HudInactiveTip.Text := "提示：HUD 仅在同时开启「启用 HUD」开关且通信接口为 Bifrost 时生效。"
 
         can_test := (mode == "com_standard") || (is_bifrost && A_PtrSize == 8 && CATIAConnector.get_bifrost_version() != "")
         this.view.Btn_TestCatiaCom.Opt(can_test ? "-Disabled" : "+Disabled")
+    }
+
+    _CaptureCatiaEngineUiState() {
+        old_mode := AppSettings.CATIA_Engine_Mode
+        return {
+            mode: old_mode,
+            use_com: AppSettings.CATIA_Use_COM,
+            com_wb: AppSettings.CATIA_COM_Workbench,
+            wb_enabled: (old_mode == "com_standard"),
+            cfg_btn_enabled: (old_mode == "com_bifrost"),
+            test_btn_enabled: (old_mode == "com_standard") || (old_mode == "com_bifrost" && A_PtrSize == 8 && CATIAConnector.get_bifrost_version() != ""),
+            status_text: this.view.Txt_CatiaComStatus.Text,
+            hud_tip_text: this.view.Txt_HudInactiveTip.Text,
+            has_pref: this.HasProp("comWbPref"),
+            pref: this.HasProp("comWbPref") ? this.comWbPref : ""
+        }
+    }
+
+    _RestoreCatiaEngineUiState(snap) {
+        AppSettings.CATIA_Engine_Mode := snap.mode
+        AppSettings.CATIA_Use_COM := snap.use_com
+        AppSettings.CATIA_COM_Workbench := snap.com_wb
+        this.view.Rad_CatiaLegacy.Value := (snap.mode == "legacy") ? 1 : 0
+        this.view.Rad_CatiaStdCOM.Value := (snap.mode == "com_standard") ? 1 : 0
+        this.view.Rad_CatiaBifrost.Value := (snap.mode == "com_bifrost") ? 1 : 0
+        if (snap.mode == "com_standard")
+            this.view.Chk_CatiaComWb.Value := snap.com_wb ? 1 : 0
+        else
+            this.view.Chk_CatiaComWb.Value := (snap.mode == "com_bifrost") ? 1 : 0
+        this.view.Chk_CatiaComWb.Opt(snap.wb_enabled ? "-Disabled" : "+Disabled")
+        this.view.Btn_ConfigBifrost.Opt(snap.cfg_btn_enabled ? "-Disabled" : "+Disabled")
+        this.view.Btn_TestCatiaCom.Opt(snap.test_btn_enabled ? "-Disabled" : "+Disabled")
+        this.view.Txt_CatiaComStatus.Text := snap.status_text
+        this.view.Txt_HudInactiveTip.Text := snap.hud_tip_text
+        if snap.has_pref
+            this.comWbPref := snap.pref
+        else if this.HasProp("comWbPref")
+            this.DeleteProp("comWbPref")
+    }
+
+    OnToggleCatiaEngine(*) {
+        should_save := !this._loading_settings && this.is_valid()
+        snap := should_save ? this._CaptureCatiaEngineUiState() : ""
+        this._SyncCatiaEngineUi()
+        if (!should_save)
+            return
+
+        mode := this.GetSelectedCatiaMode()
+        norm_mode := AppSettings.NormalizeEngineMode(mode)
+        use_com_flag := (norm_mode == "com_standard" || norm_mode == "com_bifrost") ? 1 : 0
+        ; Bifrost 强制启用；AHK 模式不适用，保留原偏好值；标准 COM 采用勾选值
+        if (norm_mode == "com_bifrost")
+            wb_flag := 1
+        else if (norm_mode == "legacy")
+            wb_flag := AppSettings.CATIA_COM_Workbench ? 1 : 0
+        else
+            wb_flag := this.view.Chk_CatiaComWb.Value ? 1 : 0
+
+        try {
+            AppSettings.SaveConfigPatch("CATIAEngine", Map("Mode", norm_mode, "UseCOM", use_com_flag, "UseCOMWorkbench", wb_flag))
+        } catch Error as err {
+            this._RestoreCatiaEngineUiState(snap)
+            this.ShowModalMsgBox("保存 CATIA 通信接口设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.CATIA_Engine_Mode := norm_mode
+        AppSettings.CATIA_Use_COM := use_com_flag
+        AppSettings.CATIA_COM_Workbench := wb_flag
+        if IsSet(HudRuntime)
+            try HudRuntime.SyncWithSettings()
     }
 
     OnOpenBifrostConfigModal(*) {
@@ -3438,8 +3697,8 @@ class SettingsController {
             is_clearing := (mod_val == "" && sym_val == "")
             if this.model.save_bifrost_params(mod_val, sym_val) {
                 close_modal()
-                this.OnToggleCatiaEngine()
-        this.RefreshActionsList()
+                this._SyncCatiaEngineUi()
+                this.RefreshActionsList()
                 if (is_clearing)
                     this.view.SB.SetText("Bifrost 目标参数已清空，配置文件已覆盖为空。")
                 else
@@ -3856,6 +4115,72 @@ class SettingsController {
         this.view.Btn_ManageIME.Opt(enabled ? "-Disabled" : "+Disabled")
     }
 
+    OnAutoIMEClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        val := this.view.Chk_AutoIME.Value ? 1 : 0
+        old := AppSettings.AutoIME_Enabled ? 1 : 0
+        try {
+            AppSettings.SaveConfigPatch("AutoIME", Map("Enabled", val))
+        } catch Error as err {
+            this.view.Chk_AutoIME.Value := old
+            AppSettings.AutoIME_Enabled := old
+            this.OnToggleAutoIME()
+            this.ShowModalMsgBox("保存输入法自动切换设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.AutoIME_Enabled := val
+        this.OnToggleAutoIME()
+    }
+
+    OnCatiaMButtonClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        val := this.view.Chk_CatiaMButton.Value ? 1 : 0
+        old := (AppSettings.config_obj.Has("CatiaMButton") && Type(AppSettings.config_obj["CatiaMButton"]) == "Map" && AppSettings.config_obj["CatiaMButton"].Has("Enabled"))
+            ? AppSettings.ToBoolInt(AppSettings.config_obj["CatiaMButton"]["Enabled"], 0)
+            : 0
+        try {
+            AppSettings.SaveConfigPatch("CatiaMButton", Map("Enabled", val))
+        } catch Error as err {
+            this.view.Chk_CatiaMButton.Value := old
+            this.ShowModalMsgBox("保存 CATIA 中键增强设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+    }
+
+    OnEverythingEnabledClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        val := this.view.Chk_Everything.Value ? 1 : 0
+        old := AppSettings.Everything_Enabled ? 1 : 0
+        try {
+            AppSettings.SaveConfigPatch("Everything", Map("Enabled", val))
+        } catch Error as err {
+            this.view.Chk_Everything.Value := old
+            AppSettings.Everything_Enabled := old
+            this.ShowModalMsgBox("保存 Everything 设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.Everything_Enabled := val
+    }
+
+    OnVolumeClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        val := this.view.Chk_Volume.Value ? 1 : 0
+        old := AppSettings.Volume_Enabled ? 1 : 0
+        try {
+            AppSettings.SaveConfigPatch("Volume", Map("Enabled", val))
+        } catch Error as err {
+            this.view.Chk_Volume.Value := old
+            AppSettings.Volume_Enabled := old
+            this.ShowModalMsgBox("保存音量快捷键设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.Volume_Enabled := val
+    }
+
     OnShowImeGuide(owner_hwnd := 0, *) {
         msg := "【前提条件】`n`n"
             . "需在 Windows 语言设置中添加并启用英文输入法（如：英语(美国) - 美式键盘）。`n`n"
@@ -3894,8 +4219,12 @@ class SettingsController {
         }
 
         do_save_rules(*) {
+            enabled_int := AppSettings.AutoIME_Enabled ? 1 : 0
+            if (Type(AppSettings.config_obj) == "Map" && AppSettings.config_obj.Has("AutoIME") && Type(AppSettings.config_obj["AutoIME"]) == "Map" && AppSettings.config_obj["AutoIME"].Has("Enabled")) {
+                enabled_int := AppSettings.ToBoolInt(AppSettings.config_obj["AutoIME"]["Enabled"], AppSettings.AutoIME_Enabled)
+            }
             auto_ime_map := Map()
-            auto_ime_map["Enabled"] := String(this.view.Chk_AutoIME.Value)
+            auto_ime_map["Enabled"] := enabled_int
             loop lv_rules.GetCount() {
                 label := lv_rules.GetText(A_Index, 1)
                 exe := lv_rules.GetText(A_Index, 2)
@@ -3903,10 +4232,24 @@ class SettingsController {
                     auto_ime_map[label] := exe
                 }
             }
+            had_auto := Type(AppSettings.config_obj) == "Map" && AppSettings.config_obj.Has("AutoIME")
+            prev_auto := had_auto ? AppSettings._DeepClone(AppSettings.config_obj["AutoIME"]) : ""
+            if (Type(AppSettings.config_obj) != "Map")
+                AppSettings.config_obj := Map()
             AppSettings.config_obj["AutoIME"] := auto_ime_map
-            AppSettings.FlushConfig()
+            try {
+                AppSettings.FlushConfig()
+            } catch Error as err {
+                if (had_auto)
+                    AppSettings.config_obj["AutoIME"] := prev_auto
+                else
+                    AppSettings.config_obj.Delete("AutoIME")
+                this.ShowModalMsgBox("保存输入法规则失败：" . err.Message, "UCLC - 输入法自动切换", "Icon! 16", dlg.Hwnd)
+                return
+            }
+            try WindowManager.add_group_by_exe("group_autoime", "AutoIME")
             this.OnToggleAutoIME()
-            this.view.SB.SetText("输入法自动切换规则已保存并应用！")
+            this.view.SB.SetText("输入法规则已保存（新增进程已生效，删除项将在重载 UCLC 后生效）。")
             close_rules_dlg()
         }
 
@@ -4026,7 +4369,7 @@ class SettingsController {
                 return
             }
             if (exe == "") {
-                this.ShowModalMsgBox("请点击【获取目标窗口】以获取进程名称！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
+                this.ShowModalMsgBox("请点击【指定目标程序】以获取进程名称！", "UCLC - 输入法自动切换", "Iconi", dlg.Hwnd)
                 return
             }
 
@@ -4054,52 +4397,108 @@ class SettingsController {
             btn_confirm.Focus()
     }
 
-    SaveIntegrationSettings(*) {
-        selected_mode := this.GetSelectedCatiaMode()
-        this._SaveControlsToHudDraft(this._hud_editing_mode)
-        hudSettings := {
-            enabled: this.view.Chk_HudEnabled.Value,
-            font_size: this.view.Edit_HudFontSize.Value,
-            dock_mode: this._GetSelectedHudDockMode(),
-            input_transparency: this._hud_drafts.cursor.input,
-            list_transparency: this._hud_drafts.cursor.list,
-            hover_transparency: this._hud_drafts.cursor.hover,
-            bottom_input_transparency: this._hud_drafts.bottom.input,
-            bottom_list_transparency: this._hud_drafts.bottom.list,
-            bottom_hover_transparency: this._hud_drafts.bottom.hover,
-            text_hint: (this.view.Ddl_HudTextHint.Value == 2 ? 2 : 5)
+    OnStartupClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        val := this.view.Chk_Startup.Value ? 1 : 0
+        old := AppSettings.Startup_Enabled ? 1 : 0
+        ok := StartupManager.SetStartup(val ? true : false)
+        if (!ok) {
+            this.view.Chk_Startup.Value := old
+            this.ShowModalMsgBox("设置开机自动启动失败，请检查系统权限或启动文件夹是否可写。", "设置失败", "Icon! 16")
+            return
         }
-        success := this.model.save_integration_settings(
-            this.view.Chk_AutoIME.Value,
-            this.view.Chk_Everything.Value,
-            this.view.Edit_EverythingPath.Value,
-            this.view.Edit_EverythingHotkey.Value,
-            this.view.Chk_Volume.Value,
-            this.view.Chk_Calc.Value,
-            this.view.Edit_CalcHotkey.Value,
-            this.view.Chk_CatiaMButton.Value,
-            selected_mode,
-            this.view.Chk_CatiaComWb.Value,
-            hudSettings
-        )
-        if success {
-            mode_label := (selected_mode == "com_bifrost")
-                ? "Bifrost（多实例）"
-                : (selected_mode == "com_standard" ? "COM 接口（标准单实例）" : "AHK / Power-Input 窗口通道")
-            this.view.SB.SetText("集成设置已保存（当前通信接口：" . mode_label . " 已即时生效；其他热键类改动请重载生效）。")
-            this._HideHudPreview()
-            if IsSet(HudRuntime)
-                try HudRuntime.SyncWithSettings()
-            if (this.view.Chk_Everything.Value && this.view.Edit_EverythingHotkey.Value == "") {
-                this.ShowModalMsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
+        try {
+            AppSettings.SaveConfigPatch("General", Map("Startup", val))
+        } catch Error as err {
+            try StartupManager.SetStartup(old ? true : false)
+            this.view.Chk_Startup.Value := old
+            AppSettings.Startup_Enabled := old
+            this.ShowModalMsgBox("保存开机自动启动设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.Startup_Enabled := val
+    }
+
+    OnDesktopShortcutClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        val := this.view.Chk_DesktopShortcut.Value ? 1 : 0
+        old := AppSettings.DesktopShortcut_Enabled ? 1 : 0
+        lnk_path := A_Desktop "\UCLC.lnk"
+        ok := true
+        if (val) {
+            ok := ShortcutManager.CreateDesktopShortcut() && FileExist(lnk_path) != ""
+        } else {
+            if (FileExist(lnk_path)) {
+                try FileDelete(lnk_path)
+                catch Error as err {
+                    ok := false
+                }
             }
+            if (ok && FileExist(lnk_path))
+                ok := false
+        }
+        if (!ok) {
+            this.view.Chk_DesktopShortcut.Value := old
+            this.ShowModalMsgBox("设置桌面快捷方式失败，请检查桌面目录是否可写。", "设置失败", "Icon! 16")
+            return
+        }
+        try {
+            AppSettings.SaveConfigPatch("General", Map("DesktopShortcut", val))
+        } catch Error as err {
+            if (old) {
+                try ShortcutManager.CreateDesktopShortcut()
+            } else {
+                if (FileExist(lnk_path)) {
+                    try FileDelete(lnk_path)
+                }
+            }
+            this.view.Chk_DesktopShortcut.Value := old
+            AppSettings.DesktopShortcut_Enabled := old
+            this.ShowModalMsgBox("保存桌面快捷方式设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.DesktopShortcut_Enabled := val
+    }
+
+    OnUpdaterEnabledClick(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
+        val := this.view.Chk_Updater.Value ? 1 : 0
+        old := AppSettings.Updater_Enabled ? 1 : 0
+        try {
+            AppSettings.SaveConfigPatch("Updater", Map("Enabled", val))
+        } catch Error as err {
+            this.view.Chk_Updater.Value := old
+            AppSettings.Updater_Enabled := old
+            this.ShowModalMsgBox("保存自动更新设置失败：" . err.Message, "保存失败", "Icon! 16")
+            return
+        }
+        AppSettings.Updater_Enabled := val
+        if (!val) {
+            try StateManager.Set("AvailableUpdateVersion", "")
+            try StateManager.Set("LastPromptVersion", "")
+            try StateManager.Set("LastPromptDate", "")
+            try StateManager.Set("LastCheckTime", "")
+            SettingsController.RefreshUpdateNotice()
+            if IsSet(add_coustom_tray_menu)
+                try add_coustom_tray_menu()
         }
     }
 
     OnUpdaterChannelChange(*) {
+        if (this._loading_settings || !this.is_valid())
+            return
         new_channel := InStr(this.view.Ddl_UpdaterChannel.Text, "预览") ? "Preview" : "Release"
         if (new_channel != AppSettings.Updater_Channel) {
-            AppSettings.SaveUpdaterConfig("Channel", new_channel)
+            try {
+                AppSettings.SaveUpdaterConfig("Channel", new_channel)
+            } catch Error as err {
+                this.view.Ddl_UpdaterChannel.Choose(AppSettings.Updater_Channel == "Preview" ? 2 : 1)
+                this.ShowModalMsgBox("保存更新分支失败：" . err.Message, "保存失败", "Icon! 16")
+                return
+            }
             try StateManager.Set("AvailableUpdateVersion", "")
             try StateManager.Set("LastPromptVersion", "")
             try StateManager.Set("LastPromptDate", "")
@@ -4143,44 +4542,6 @@ class SettingsController {
                 }
             }
         }
-    }
-
-    SaveGeneralSettings(*) {
-        old_channel := AppSettings.Updater_Channel
-        channel := InStr(this.view.Ddl_UpdaterChannel.Text, "预览") ? "Preview" : "Release"
-        if (!this.view.Chk_Updater.Value || channel != old_channel) {
-            try StateManager.Set("AvailableUpdateVersion", "")
-            try StateManager.Set("LastPromptVersion", "")
-            try StateManager.Set("LastPromptDate", "")
-            try StateManager.Set("LastCheckTime", "")
-            SettingsController.RefreshUpdateNotice()
-            if IsSet(add_coustom_tray_menu)
-                try add_coustom_tray_menu()
-            if (this.view.Chk_Updater.Value && channel != old_channel) {
-                SetTimer(() => UCLCUpdater.CheckForUpdate(false), -100)
-            }
-        }
-        success := this.model.save_general_settings(
-            this.view.Chk_Startup.Value,
-            this.view.Chk_DesktopShortcut.Value,
-            this.view.Chk_Updater.Value,
-            channel,
-            this.view.Edit_ConfigDir.Value
-        )
-        if success
-            this.view.SB.SetText("常规设置保存成功！请重新载入脚本或重启软件使其生效。")
-    }
-
-    SaveAdvancedSettings(*) {
-        success := this.model.save_advanced_settings(
-            this.view.Chk_Debug.Value
-        )
-
-        ; 响应要求：最终通过高级标签页的保存才能写入硬盘
-        FeatureMatcher.save_knowledge()
-
-        if success
-            this.view.SB.SetText("高级设置及特征锚点保存成功！请重新载入脚本使其生效。")
     }
 
     ImportConfigFile(*) {
@@ -5111,7 +5472,12 @@ class UpdateGUI extends Gui {
     }
 
     OnSkip(*) {
-        AppSettings.SaveUpdaterConfig("SkippedVersion", this.latestVersion)
+        try {
+            AppSettings.SaveUpdaterConfig("SkippedVersion", this.latestVersion)
+        } catch Error as err {
+            MsgBox("保存跳过版本失败：" . err.Message, "保存失败", "Owner" this.Hwnd)
+            return
+        }
         this.CloseModal()
     }
 
@@ -5207,9 +5573,17 @@ class ManualMarkGUI extends Gui {
 
         label := this.radio_main.Value ? "Main_Interface" : "Popup_Dialog"
 
-        new_id := FeatureMatcher.learn_sample(this.captured_window, label)
+        prev_vectors := AppSettings._DeepClone(FeatureMatcher.learned_vectors)
+        FeatureMatcher.learn_sample(this.captured_window, label)
+        try {
+            FeatureMatcher.SaveToConfig()
+        } catch Error as err {
+            FeatureMatcher.learned_vectors := prev_vectors
+            MsgBox("保存窗口规则失败：" . err.Message, "保存失败", 16 " Owner" this.Hwnd)
+            return
+        }
 
-        Logger.tooltip("窗口录入成功！", 1500)
+        Logger.tooltip("窗口规则已保存！", 1500)
         this.OnClose()
     }
 
@@ -5293,7 +5667,7 @@ class KnowledgeManagerGUI extends Gui {
             return
 
         id_to_delete := this.lv.GetText(selected_row, 1)
-        result := MsgBox("确定要删除 ID 为 " id_to_delete " 的特征锚点吗？`n删除后立即生效，且不可恢复。", "确认删除", 36)
+        result := MsgBox("确定要删除 ID 为 " id_to_delete " 的特征锚点吗？`n删除后立即生效，且不可恢复。", "确认删除", 36 " Owner" this.Hwnd)
         if (result != "Yes")
             return
 
@@ -5304,9 +5678,17 @@ class KnowledgeManagerGUI extends Gui {
             }
         }
 
+        prev_vectors := FeatureMatcher.learned_vectors
         FeatureMatcher.learned_vectors := new_vectors
+        try {
+            FeatureMatcher.SaveToConfig()
+        } catch Error as err {
+            FeatureMatcher.learned_vectors := prev_vectors
+            MsgBox("保存窗口记录删除失败：" . err.Message, "保存失败", 16 " Owner" this.Hwnd)
+            return
+        }
         this.LoadData()
-        Logger.tooltip("窗口记录已删除", 1000)
+        Logger.tooltip("窗口记录已删除并保存！", 1000)
     }
 
     OnClose(*) {

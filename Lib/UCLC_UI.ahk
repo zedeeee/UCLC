@@ -1057,6 +1057,7 @@ class SettingsController {
         this._hover_slider_cb := 0
         this._hover_slider_hwnd := 0
         this._initialized_shown := false
+        this._pending_move_origins := Map()
         this.BindEvents()
 
         this.tv_map := Map()
@@ -1353,6 +1354,8 @@ class SettingsController {
         this._HideHudPreview()
         this._RemoveHoverSliderClamp()
         this._initialized_shown := false
+        if (this.HasProp("_pending_move_origins") && IsObject(this._pending_move_origins))
+            this._pending_move_origins := ""
         if this.HasProp("_hud_save_timer_fn") && this._hud_save_timer_fn
             try SetTimer(this._hud_save_timer_fn, 0)
         if this.HasProp("_everything_path_timer_fn") && this._everything_path_timer_fn
@@ -1742,6 +1745,9 @@ class SettingsController {
             cmdArray := AppSettings.commands_obj[src_wb]
             for idx, c in cmdArray {
                 if (c == cmd) {
+                    if (!this.HasProp("_pending_move_origins") || !IsObject(this._pending_move_origins))
+                        this._pending_move_origins := Map()
+                    this._pending_move_origins[new_cmd] := { src_wb: src_wb, src_idx: idx, orig_cmd: AppSettings._DeepClone(cmd) }
                     cmdArray.RemoveAt(idx)
                     break
                 }
@@ -1990,7 +1996,7 @@ class SettingsController {
                 if (item_dirty) {
                     this.view.tv_alias.Modify(id, "Bold")
                     if (id == this.view.tv_alias.GetSelection()) {
-                        this.view.Btn_Revert.Opt(orig_cmd != "" ? "-Disabled" : "+Disabled")
+                        this.view.Btn_Revert.Opt("-Disabled")
                         this.update_right_pane_styles(info, orig_cmd)
                     }
                 } else {
@@ -2622,7 +2628,40 @@ class SettingsController {
             this.CheckGlobalDirty()
             this.view.SB.SetText("已撤销对当前选中命令的修改。")
         } else {
-            this.view.SB.SetText("新增或移入的命令无法单条撤销，请点击「撤销全部」或删除该命令。")
+            target_cmd := info.cmd
+            if (AppSettings.commands_obj.Has(wb)) {
+                arr := AppSettings.commands_obj[wb]
+                for idx, c in arr {
+                    if (c == target_cmd) {
+                        arr.RemoveAt(idx)
+                        break
+                    }
+                }
+                orig_all := this.model.HasProp("original_commands_obj") ? this.model.original_commands_obj : Map()
+                if (arr.Length == 0 && (Type(orig_all) != "Map" || !orig_all.Has(wb)))
+                    AppSettings.commands_obj.Delete(wb)
+            }
+            restored_sel := ""
+            msg := "已撤销复制/新增的命令。"
+            if (this.HasProp("_pending_move_origins") && IsObject(this._pending_move_origins) && this._pending_move_origins.Has(target_cmd)) {
+                origin := this._pending_move_origins[target_cmd]
+                this._pending_move_origins.Delete(target_cmd)
+                if (!AppSettings.commands_obj.Has(origin.src_wb))
+                    AppSettings.commands_obj[origin.src_wb] := []
+                src_arr := AppSettings.commands_obj[origin.src_wb]
+                restored_sel := AppSettings._DeepClone(origin.orig_cmd)
+                if (origin.src_idx >= 1 && origin.src_idx <= src_arr.Length)
+                    src_arr.InsertAt(origin.src_idx, restored_sel)
+                else
+                    src_arr.Push(restored_sel)
+                msg := "已将命令撤回至原工作台「" AppSettings.GetWbName(origin.src_wb) "」。"
+            }
+            scroll_state := this.GetTreeViewScrollState()
+            this.load_command_tree(this.view.edit_search.Value, restored_sel, scroll_state.top_cmd, scroll_state.hpos)
+            if (!this.view.tv_alias.GetSelection())
+                this.ClearRightPane()
+            this.CheckGlobalDirty()
+            this.view.SB.SetText(msg)
         }
     }
 
@@ -2632,6 +2671,8 @@ class SettingsController {
         res := this.ShowModalMsgBox("确认放弃全部未保存的命令修改并恢复到上次保存状态？", "撤销全部修改", "YesNo Icon?")
         if (res != "Yes")
             return
+        if (this.HasProp("_pending_move_origins") && IsObject(this._pending_move_origins))
+            this._pending_move_origins.Clear()
         this.model.rollback_commands()
         this.load_command_tree(this.view.edit_search.Value)
         if (!this.view.tv_alias.GetSelection())
@@ -2743,6 +2784,8 @@ class SettingsController {
         if (!this.model.flush_commands_json(AppSettings.commands_obj)) {
             return false
         }
+        if (this.HasProp("_pending_move_origins") && IsObject(this._pending_move_origins))
+            this._pending_move_origins.Clear()
         this.model.reset_commands_baseline()
         this.load_command_tree(this.view.edit_search.Value)
 

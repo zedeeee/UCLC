@@ -37,7 +37,7 @@ class UCLCApp {
         AppSettings.Init()
         add_coustom_tray_menu()
 
-        this.check_user_config()
+        this.check_commands_config()
 
         GroupAdd "group_calc", "计算器"
         GroupAdd "group_calc", "Calculator"
@@ -100,7 +100,7 @@ class UCLCApp {
         A_IconTip := this.tips_array[idx]
     }
 
-    check_user_config() {
+    check_commands_config() {
         if (!FileExist(AppSettings.commands_json_path)) {
             MsgBox(
                 "未找到主配置文件 (commands.json)，且默认配置模板 (data\commands.example.json) 也缺失！`n"

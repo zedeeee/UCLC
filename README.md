@@ -131,7 +131,7 @@ For UCLC's command input to work, configure CATIA as follows:
 ### 3. Configuration
 
 - **Graphical settings (recommended)**: launch UCLC, then right-click the tray icon and choose `Settings...`.
-- **Legacy migration**: copy your old `config.ini` and `.ini` files from `./user-config/` into the corresponding v3.0 directories before first launch — they are migrated automatically. Legacy config files remain supported in 3.0 but are **planned for deprecation in 2027**; the Settings Center is the recommended way forward.
+- **Legacy migration**: legacy v2 `config.ini` / `.ini` auto-migration has been removed; only JSON configuration and the Settings Center are supported. If you still need to migrate old `.ini` files, use a v3.2.x release as a bridge first.
 
 ### 4. Download & Dependency Setup
 
@@ -162,7 +162,6 @@ For UCLC's command input to work, configure CATIA as follows:
 UCLC.ahk                # Main entry point (AutoHotkey v2)
 Lib/                    # Core modules (core logic, UI, CATIA connector, updater, ...)
 data/                   # Built-in command libraries & workbench mappings
-user-config/            # User aliases & hotkeys (git submodule)
 scripts/                # Build / maintenance helper scripts
 docs/                   # Additional documentation (incl. Chinese README)
 pic/                    # Screenshots used in documentation

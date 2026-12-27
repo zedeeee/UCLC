@@ -45,35 +45,6 @@ class IMEController {
     }
 }
 
-class Downloader {
-    static download_file(url, save_path) {
-        temp := A_Temp . "\uclc-download.temp"
-        try {
-            Download(url, temp)
-            FileMove(temp, save_path, true)
-            return true
-        }
-        catch Error as e {
-            return false
-        }
-    }
-
-    static download_configurations(file_name, save_path) {
-        github_url := Format("https://github.com/zedeeee/UCLC-config/raw/master/{1}", file_name)
-        gitee_url := Format("https://gitee.com/zedeeee/UCLC-config/raw/master/{1}", file_name)
-
-        Logger.tooltip(Format("尝试从Github下载{1}", file_name), 3000)
-        Sleep(3000)
-        if this.download_file(github_url, save_path) {
-            return true
-        } else {
-            Logger.tooltip(Format("从Github下载失败，尝试从Gitee获取{1}", file_name), 3000)
-            Sleep(3000)
-            return this.download_file(gitee_url, save_path)
-        }
-    }
-}
-
 class WindowManager {
     static add_group_by_exe(group_name, section) {
         if (AppSettings.config_obj.Has(section)) {

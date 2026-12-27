@@ -9,10 +9,6 @@ showProjectHomepage_cb(*) {
     Run "https://github.com/zedeeee/UCLC"
 }
 
-help_Homepage_cb(*) {
-    Run "https://github.com/zedeeee/UCLC-config"
-}
-
 open_script_folder_cb(*)
 {
     Run A_ScriptDir

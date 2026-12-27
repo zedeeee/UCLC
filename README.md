@@ -154,7 +154,7 @@ In **Settings → Integration → CATIA Communication Interface**, switch betwee
 - **Assembly graphical tree auto-sort (`AGR`)**: reorders the assembly tree by name in ascending order.
 - **Assembly quick manipulation**: `F` / `FX` / `FY` / `FZ` / `FXY` / `FYZ` / `FZX` / `R` / `RX` / `RY` / `RZ`.
 - **Export workshop exposition**: export workshop commands from CATIA.
-- Managed in Settings → Integration → `7. Extensions / Actions`. See the [manual](https://zedeeee.github.io/UCLC/features/edge-advisor).
+- Managed via command aliases / Actions. See the [Productivity Extras manual](https://zedeeee.github.io/UCLC/features/productivity-extras).
 
 ---
 

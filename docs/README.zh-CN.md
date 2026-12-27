@@ -154,7 +154,7 @@
 - **装配图形树自动排序**（`AGR`）：按名称升序重排装配树。
 - **装配快速定向操作**：`F` / `FX` / `FY` / `FZ` / `FXY` / `FYZ` / `FZX` / `R` / `RX` / `RY` / `RZ`。
 - **导出工作间呈示**：从 CATIA 导出工作间呈示内容。
-- 均在 设置 → 集成 → `7. 扩展 / Actions` 中管理。详见 [功能手册](https://zedeeee.github.io/UCLC/features/edge-advisor)。
+- 通过命令别名与内置动作触发。详见 [其他效率亮点](https://zedeeee.github.io/UCLC/features/productivity-extras)。
 
 ---
 

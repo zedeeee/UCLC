@@ -26,17 +26,37 @@ reload_cb(*) {
     Reload
 }
 
+apply_script_paused_state(paused)
+{
+    if (paused) {
+        Suspend(1)
+        try KeyboardController.heal_sticky_state("Pause")
+        try IMEController.cancel_confirm()
+        try WinEventHook.Stop()
+        if IsSet(WinWheelMonitor)
+            try WinWheelMonitor.ResetAll()
+        if IsSet(HudRuntime)
+            try HudRuntime.Stop()
+        if IsSet(CatiaEdgeAdvisor)
+            try CatiaEdgeAdvisor.Stop()
+        if FileExist(A_ScriptDir "\icon\UCLC_gray.ico")
+            TraySetIcon(A_ScriptDir "\icon\UCLC_gray.ico", , true)
+        A_IconTip := "UCLC（已暂停）"
+    } else {
+        Suspend(0)
+        try WinEventHook.Start(true)
+        if IsSet(HudRuntime)
+            try HudRuntime.SyncWithSettings()
+        if FileExist(A_ScriptDir "\icon\UCLC.ico")
+            TraySetIcon(A_ScriptDir "\icon\UCLC.ico", , true)
+        A_IconTip := (IsSet(AppSettings) && AppSettings.HasOwnProp("Version")) ? ("UCLC - " . AppSettings.Version) : "UCLC"
+    }
+}
+
 disable_script_cb(ItemName, ItemPos, MyMenu)
 {
     menu_toggleCheck_cb(ItemName, ItemPos, MyMenu)
-    Suspend(-1)
-    if A_IsSuspended {
-        if FileExist(A_ScriptDir "\icon\UCLC_gray.ico")
-            TraySetIcon(A_ScriptDir "\icon\UCLC_gray.ico", , true)
-    } else {
-        if FileExist(A_ScriptDir "\icon\UCLC.ico")
-            TraySetIcon(A_ScriptDir "\icon\UCLC.ico", , true)
-    }
+    apply_script_paused_state(!A_IsSuspended)
 }
 
 exit_cb(*) {
@@ -211,12 +231,12 @@ add_coustom_tray_menu()
     else if FileExist(A_ScriptDir "\icon\UCLC.ico")
         TraySetIcon(A_ScriptDir "\icon\UCLC.ico", , true)
 
-    A_IconTip := "UCLC: 像AutoCAD一样使用CATIA"
+    A_IconTip := A_IsSuspended ? "UCLC（已暂停）" : "UCLC: 像AutoCAD一样使用CATIA"
 
     dyn_menu_items := [
         ["设置...", ShowSettingsGUI, ""],
         ["", NoAction_cb, ""],
-        ["挂起快捷键", disable_script_cb, ""],
+        ["暂停脚本", disable_script_cb, ""],
         ["重新载入", reload_cb, ""],
         ["", NoAction_cb, ""],
         ["工具", NoAction_cb, tools_sub_menu],

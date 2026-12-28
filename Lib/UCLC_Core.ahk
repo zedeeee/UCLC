@@ -2547,6 +2547,8 @@ class KeyboardController {
      * 轻量看门狗：仅执行差分自愈，严禁强拆重挂底层钩子
      */
     static watchdog_check() {
+        if A_IsSuspended
+            return
         this.heal_sticky_state("Watchdog")
     }
 
@@ -3536,6 +3538,7 @@ class WinEventHook {
     static hook_ptr := 0
     static cb_ptr := 0
     static foreground_listeners := []
+    static _skip_auto_ime_once := false
 
     static AddForegroundListener(fn) {
         if !IsObject(fn)
@@ -3547,7 +3550,7 @@ class WinEventHook {
         this.foreground_listeners.Push(fn)
     }
 
-    static Start() {
+    static Start(skip_auto_ime := false) {
         if (this.hook_ptr)
             return
 
@@ -3566,7 +3569,13 @@ class WinEventHook {
         ; 因此挂载后主动检查一次当前的前台窗口，并模拟一次事件推送
         active_hwnd := WinExist("A")
         if (active_hwnd) {
-            this.OnWinEvent(0, 3, active_hwnd, 0, 0, 0, 0)
+            prev_skip := this._skip_auto_ime_once
+            this._skip_auto_ime_once := skip_auto_ime
+            try {
+                this.OnWinEvent(0, 3, active_hwnd, 0, 0, 0, 0)
+            } finally {
+                this._skip_auto_ime_once := prev_skip
+            }
         }
     }
 
@@ -3582,7 +3591,7 @@ class WinEventHook {
     }
 
     static OnWinEvent(hHook, event, hwnd, idObject, idChild, dwEventThread, dwmsEventTime) {
-        if (event != 3)
+        if (event != 3 || A_IsSuspended)
             return
 
         ; 焦点窗口切换瞬时自愈，杜绝跨窗口修饰键脱节
@@ -3604,9 +3613,9 @@ class WinEventHook {
                 try fn.Call(hwnd)
             }
 
-            if (AppSettings.AutoIME_Enabled && WinActive("ahk_group group_autoime")) {
+            if (!this._skip_auto_ime_once && AppSettings.AutoIME_Enabled && WinActive("ahk_group group_autoime")) {
                 IMEController.switch_ime(IMEController.ime_map["en"])
-                SetTimer(ObjBindMethod(IMEController, "confirm_ime"), -5000)
+                IMEController.schedule_confirm(5000)
             }
         }
         catch Error as err {

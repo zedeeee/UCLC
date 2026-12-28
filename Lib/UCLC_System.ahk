@@ -15,6 +15,7 @@ class Logger {
 
 class IMEController {
     static ime_map := Map("zh", 0x8040804, "en", 0x4090409)
+    static _confirm_timer_fn := ""
 
     static get_current_ime_id() {
         if WinWaitActive("A", , 3) {
@@ -35,7 +36,20 @@ class IMEController {
         PostMessage(0x0050, 0, ime_id, , "A")
     }
 
+    static schedule_confirm(delay_ms := 5000) {
+        if !IsObject(this._confirm_timer_fn)
+            this._confirm_timer_fn := ObjBindMethod(this, "confirm_ime")
+        SetTimer(this._confirm_timer_fn, -delay_ms)
+    }
+
+    static cancel_confirm() {
+        if IsObject(this._confirm_timer_fn)
+            try SetTimer(this._confirm_timer_fn, 0)
+    }
+
     static confirm_ime(*) {
+        if A_IsSuspended
+            return
         ime_id := this.get_current_ime_id()
         if !ime_id
             return

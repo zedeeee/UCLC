@@ -3485,7 +3485,9 @@ class Utilities {
                 if (A_Index == listbox_items.Length) {
                     Logger.tooltip("已排序完成, 不用继续排序", 3000)
                     Sleep 1000
-                    PostMessage(0x10, 0, , , dialogbox_hwnd)
+                    if WinExist(dialogbox_hwnd) {
+                        try PostMessage(0x10, 0, , , dialogbox_hwnd)
+                    }
                     Exit
                 }
                 continue

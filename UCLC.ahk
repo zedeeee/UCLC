@@ -96,6 +96,8 @@ class UCLCApp {
     }
 
     rotate_tray_tip() {
+        if A_IsSuspended
+            return
         if (this.tips_array.Length == 0)
             return
         idx := Random(1, this.tips_array.Length)

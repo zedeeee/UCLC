@@ -13,6 +13,7 @@ class CatiaEdgeAdvisor {
     static CLICK_MAX_DOWN_MS := 900
     static EMPTY_CONFIRM_STREAK := 2
     static DIAG_MAX_BYTES := 524288
+    static MAX_CLICK_RETRIES := 2
 
     static _running := false
     static _in_flight := false
@@ -45,6 +46,14 @@ class CatiaEdgeAdvisor {
     static _snap_null_streak := 0
     static _last_click := ""
     static _click_down := ""
+    static _click_retry_left := 0
+    static _click_retry_timer_fn := ""
+    static _click_retry_hwnd := 0
+    static _click_retry_inst_key := ""
+    static _click_prev_sig := ""
+    static _watch_timer_fn := ""
+    static _last_fg_title := ""
+    static _last_poll_outcome := ""
     static _keep_sub_view := false
     static _restore_hud_pending := false
     static _active_similar_mode := ""
@@ -63,9 +72,11 @@ class CatiaEdgeAdvisor {
     static _hooks_installed := false
     static _cond_click_fn := ""
     static _cond_esc_fn := ""
+    static _cond_esc_dismiss_fn := ""
     static _hk_lbtn_down_fn := ""
     static _hk_lbtn_up_fn := ""
     static _hk_esc_fn := ""
+    static _hk_esc_dismiss_fn := ""
     static _diag_last_key := ""
     static _diag_log_path := A_Temp . "\uclc_edge_advisor.log"
 
@@ -259,6 +270,11 @@ class CatiaEdgeAdvisor {
         this._empty_streak := 0
         this._last_click := ""
         this._click_down := ""
+        this._click_retry_left := 0
+        this._click_retry_hwnd := 0
+        this._click_retry_inst_key := ""
+        this._click_prev_sig := ""
+        this._last_poll_outcome := ""
         this._keep_sub_view := false
         this._active_similar_mode := ""
         this._last_similar_shift := false
@@ -269,10 +285,16 @@ class CatiaEdgeAdvisor {
         this._loop_hwnd := 0
         this._loop_all_edges := []
         this._diag_last_key := ""
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         if !IsObject(this._timer_fn)
             this._timer_fn := ObjBindMethod(this, "_PollTick")
         if !IsObject(this._debounce_timer_fn)
             this._debounce_timer_fn := ObjBindMethod(this, "_OnDebounceTimer")
+        if !IsObject(this._click_retry_timer_fn)
+            this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+        if !IsObject(this._watch_timer_fn)
+            this._watch_timer_fn := ObjBindMethod(this, "_OnHudWatchTimer")
         if !IsObject(this._param_save_timer_fn)
             this._param_save_timer_fn := ObjBindMethod(this, "_FlushCfgSave")
         if !IsObject(this._param_reapply_timer_fn)
@@ -285,9 +307,6 @@ class CatiaEdgeAdvisor {
         else
             this._status_text := "已启动"
 
-        poll := Max(20, this._CfgInt("poll_ms", 200))
-        try SetTimer(this._timer_fn, 0)
-        try SetTimer(this._timer_fn, -poll)
         this._InstallHooks()
         return { ok: true, message: "已启动 CATIA 选边智能推荐" }
     }
@@ -295,6 +314,8 @@ class CatiaEdgeAdvisor {
     static Stop() {
         this._running := false
         this._RemoveHooks()
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         try {
             if IsObject(this._timer_fn)
                 SetTimer(this._timer_fn, 0)
@@ -337,6 +358,12 @@ class CatiaEdgeAdvisor {
         this._empty_streak := 0
         this._last_click := ""
         this._click_down := ""
+        this._click_retry_left := 0
+        this._click_retry_hwnd := 0
+        this._click_retry_inst_key := ""
+        this._click_prev_sig := ""
+        this._last_fg_title := ""
+        this._last_poll_outcome := ""
         this._keep_sub_view := false
         this._ClearLoopState()
         this._last_similar_shift := false
@@ -469,6 +496,7 @@ class CatiaEdgeAdvisor {
         this._debounce_inst_key := ""
         this._param_reapply_inst_key := ""
         this._loop_inst_key := ""
+        this._last_fg_title := ""
         this._ClearWorkingSessionState()
     }
 
@@ -556,6 +584,8 @@ class CatiaEdgeAdvisor {
         }
         ; 双重保险：切走时取消全局防抖定时器，防止 A 的弹框落到 B
         this._CancelDebounce()
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         pid := 0
         ctime := 0
         if RegExMatch(new_key, "^(\d+)\|(\d+)$", &km) {
@@ -635,6 +665,8 @@ class CatiaEdgeAdvisor {
                     try this._hud.Hide()
                 }
                 this._CancelDebounce()
+                this._CancelClickRetry()
+                this._StopHudWatchTimer()
                 this._param_reapply_inst_key := ""
                 this._active_inst_key := ""
                 this._active_pid := 0
@@ -683,15 +715,19 @@ class CatiaEdgeAdvisor {
             return
         this._cond_click_fn := ObjBindMethod(this, "_IsClickWatchActive")
         this._cond_esc_fn := ObjBindMethod(this, "_IsEscInterceptActive")
+        this._cond_esc_dismiss_fn := ObjBindMethod(this, "_IsEscDismissActive")
         this._hk_lbtn_down_fn := ObjBindMethod(this, "_OnLButtonDownHook")
         this._hk_lbtn_up_fn := ObjBindMethod(this, "_OnLButtonUpHook")
         this._hk_esc_fn := ObjBindMethod(this, "_OnEscPinned")
+        this._hk_esc_dismiss_fn := ObjBindMethod(this, "_OnEscDismiss")
         try {
             HotIf(this._cond_click_fn)
             Hotkey("~*LButton", this._hk_lbtn_down_fn, "On")
             Hotkey("~*LButton Up", this._hk_lbtn_up_fn, "On")
             HotIf(this._cond_esc_fn)
             Hotkey("*Esc", this._hk_esc_fn, "On")
+            HotIf(this._cond_esc_dismiss_fn)
+            Hotkey("~*Esc", this._hk_esc_dismiss_fn, "On")
             this._hooks_installed := true
         } catch as e {
             try HotIf(this._cond_click_fn)
@@ -699,6 +735,8 @@ class CatiaEdgeAdvisor {
             try Hotkey("~*LButton Up", this._hk_lbtn_up_fn, "Off")
             try HotIf(this._cond_esc_fn)
             try Hotkey("*Esc", this._hk_esc_fn, "Off")
+            try HotIf(this._cond_esc_dismiss_fn)
+            try Hotkey("~*Esc", this._hk_esc_dismiss_fn, "Off")
             this._hooks_installed := false
             this._Diag("HOOK_INSTALL_FAIL", e.Message)
         } finally {
@@ -715,6 +753,8 @@ class CatiaEdgeAdvisor {
             try Hotkey("~*LButton Up", this._hk_lbtn_up_fn, "Off")
             try HotIf(this._cond_esc_fn)
             try Hotkey("*Esc", this._hk_esc_fn, "Off")
+            try HotIf(this._cond_esc_dismiss_fn)
+            try Hotkey("~*Esc", this._hk_esc_dismiss_fn, "Off")
         } finally {
             HotIf()
         }
@@ -756,6 +796,18 @@ class CatiaEdgeAdvisor {
     static _IsEscInterceptActive(*) {
         try {
             if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible() || !this._hud.IsSubmenuPinned())
+                return false
+            if (this._hud.HasMethod("IsEditPopupActive") && this._hud.IsEditPopupActive())
+                return false
+            return true
+        } catch as e {
+            return false
+        }
+    }
+
+    static _IsEscDismissActive(*) {
+        try {
+            if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible() || this._hud.IsSubmenuPinned())
                 return false
             if (this._hud.HasMethod("IsEditPopupActive") && this._hud.IsEditPopupActive())
                 return false
@@ -826,8 +878,26 @@ class CatiaEdgeAdvisor {
         dur := A_TickCount - d.tick
         if (dist <= CatiaEdgeAdvisor.CLICK_MAX_DRAG_PX && dur <= CatiaEdgeAdvisor.CLICK_MAX_DOWN_MS) {
             click_hwnd := (d.hwnd && this._IsCatiaProcessWindow(d.hwnd)) ? d.hwnd : this._ResolveCursorRootWindow(pt)
+            title := this._GetWindowTitleSafe(click_hwnd)
+            if (title != this._last_fg_title) {
+                this._last_fg_title := title
+                this._CancelDebounce()
+                this._CancelClickRetry()
+            }
+            if (this._IsBlockedDocTitle(title)) {
+                this._last_click := ""
+                this._CancelClickRetry()
+                if IsObject(this._hud) && this._hud.IsVisible() {
+                    try this._hud.Hide()
+                }
+                this._StopHudWatchTimer()
+                this._keep_sub_view := false
+                this._Diag("BLOCKED_DOC_TITLE", "hwnd=" . click_hwnd . " title=" . title, true)
+                return
+            }
             this._last_click := { x: pt.x, y: pt.y, tick: A_TickCount, hwnd: click_hwnd }
             this._Diag("CLICK_OK", Format("pt={1},{2} dist={3:.1f} dur={4}", pt.x, pt.y, dist, dur))
+            this._ScheduleClickCheck(click_hwnd)
         } else {
             this._Diag("CLICK_DROP", Format("dist={1:.1f} dur={2}", dist, dur))
         }
@@ -838,6 +908,185 @@ class CatiaEdgeAdvisor {
             try this._hud.UnpinAndHideSubmenu()
             this._keep_sub_view := false
             this._Diag("UNPIN_ESC", "sig=" . this._last_sel_sig)
+        }
+    }
+
+    static _OnEscDismiss(*) {
+        this._ResetSelectionState("ESC_DISMISS")
+    }
+
+    static _CancelClickRetry() {
+        this._click_retry_left := 0
+        this._click_retry_hwnd := 0
+        this._click_retry_inst_key := ""
+        this._click_prev_sig := ""
+        try {
+            if IsObject(this._click_retry_timer_fn)
+                SetTimer(this._click_retry_timer_fn, 0)
+        } catch {
+        }
+    }
+
+    static _ScheduleClickCheck(click_hwnd) {
+        this._CancelClickRetry()
+        if !IsObject(this._click_retry_timer_fn)
+            this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+        this._click_retry_left := CatiaEdgeAdvisor.MAX_CLICK_RETRIES
+        this._click_retry_hwnd := click_hwnd ? Integer(click_hwnd) : 0
+        this._click_retry_inst_key := this._GetInstanceKey(this._click_retry_hwnd)
+        this._click_prev_sig := this._last_sel_sig
+        try SetTimer(this._click_retry_timer_fn, -20)
+    }
+
+    static _OnClickRetryTimer() {
+        if (!this._running) {
+            this._CancelClickRetry()
+            return
+        }
+        mode_ok := this._IsBifrostModeActive()
+        target_hwnd := this._click_retry_hwnd ? this._click_retry_hwnd : this._GetForegroundHwnd()
+        title := this._GetWindowTitleSafe(target_hwnd)
+        blocked := this._IsBlockedDocTitle(title)
+        if (!mode_ok || this._IsInteractingHud() || blocked) {
+            this._CancelClickRetry()
+            if (!mode_ok || blocked) {
+                if IsObject(this._hud) && this._hud.IsVisible() {
+                    try this._hud.Hide()
+                }
+                this._StopHudWatchTimer()
+                this._keep_sub_view := false
+            }
+            return
+        }
+        if (this._busy_com || this._in_flight) {
+            if (this._click_retry_left > 0) {
+                this._click_retry_left -= 1
+                if !IsObject(this._click_retry_timer_fn)
+                    this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+                try SetTimer(this._click_retry_timer_fn, -Max(100, this._CfgInt("poll_ms", 200)))
+            } else {
+                this._CancelClickRetry()
+            }
+            return
+        }
+        if (this._click_retry_inst_key != "" && this._IsCatiaProcessWindow(this._click_retry_hwnd)) {
+            fg_hwnd := this._GetForegroundHwnd()
+            fg_key := fg_hwnd ? this._GetInstanceKey(fg_hwnd) : ""
+            if (fg_key == "" || fg_key != this._click_retry_inst_key) {
+                this._CancelClickRetry()
+                return
+            }
+        }
+        this._last_poll_outcome := ""
+        this._in_flight := true
+        try {
+            this._PollOnce()
+        } finally {
+            this._in_flight := false
+        }
+        outcome := String(this._last_poll_outcome)
+        hard := (outcome == "NOT_PART_DESIGN" || outcome == "DIALOG_ACTIVE" || outcome == "NO_APP" || outcome == "NO_DOCUMENT" || outcome == "FG_BLOCKED" || outcome == "DISMISSED" || outcome == "CHANGED" || outcome == "NOT_ALL_EDGES" || outcome == "NON_SOLID_EDGE" || outcome == "EMPTY_CONFIRMED")
+        retry_ok := false
+        if (outcome == "SNAP_NULL" || outcome == "EMPTY") {
+            retry_ok := true
+        } else if (outcome == "UNCHANGED" && this._last_sel_sig == this._click_prev_sig) {
+            retry_ok := true
+        }
+        if (hard || !retry_ok) {
+            this._CancelClickRetry()
+            return
+        }
+        if (outcome == "EMPTY" && this._click_retry_left <= 0) {
+            this._ResetSelectionState("EMPTY_CONFIRMED")
+            this._CancelClickRetry()
+            return
+        }
+        if (this._click_retry_left > 0) {
+            this._click_retry_left -= 1
+            if !IsObject(this._click_retry_timer_fn)
+                this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+            try SetTimer(this._click_retry_timer_fn, -Max(100, this._CfgInt("poll_ms", 200)))
+        } else {
+            this._CancelClickRetry()
+        }
+    }
+
+    static _StartHudWatchTimer() {
+        if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible()) {
+            this._StopHudWatchTimer()
+            return
+        }
+        if !IsObject(this._watch_timer_fn)
+            this._watch_timer_fn := ObjBindMethod(this, "_OnHudWatchTimer")
+        interval := Max(100, Min(250, this._CfgInt("poll_ms", 200)))
+        try SetTimer(this._watch_timer_fn, interval)
+    }
+
+    static _StopHudWatchTimer() {
+        try {
+            if IsObject(this._watch_timer_fn)
+                SetTimer(this._watch_timer_fn, 0)
+        } catch {
+        }
+    }
+
+    static _OnHudWatchTimer() {
+        if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible()) {
+            this._StopHudWatchTimer()
+            return
+        }
+        if (this._hud.HasMethod("IsEditPopupActive")) {
+            try {
+                if (this._hud.IsEditPopupActive())
+                    return
+            } catch as e {
+            }
+        }
+        if (this._hud.HasMethod("IsSubmenuPinned")) {
+            try {
+                if (this._hud.IsSubmenuPinned())
+                    return
+            } catch as e {
+            }
+        }
+        pt := this._CursorPos()
+        if (this._hud.IsPointInside(pt.x, pt.y))
+            return
+        if (this._hud.HasMethod("IsSubmenuHovered")) {
+            try {
+                if (this._hud.IsSubmenuHovered())
+                    return
+            } catch as e {
+            }
+        }
+        if !IsObject(this._last_anchor)
+            return
+        ax := this._last_anchor.x
+        ay := this._last_anchor.y
+        dist := Sqrt((pt.x - ax) * (pt.x - ax) + (pt.y - ay) * (pt.y - ay))
+        if (dist > 260) {
+            this._dismissed_sig := this._last_sel_sig
+            this._CancelDebounce()
+            this._CancelClickRetry()
+            try this._hud.Hide()
+            this._keep_sub_view := false
+            this._StopHudWatchTimer()
+            this._Diag("DISMISS_FAR", Format("sig={1} dist={2:.1f}", this._last_sel_sig, dist))
+        }
+    }
+
+    static _IsBlockedDocTitle(title) {
+        return RegExMatch(StrLower(String(title)), "\.(?:catdrawing|catprocess|catanalysis|catalog|catmaterial)(?:\s*\]|\s*\*|\s|$)") ? true : false
+    }
+
+    static _GetWindowTitleSafe(hwnd) {
+        h := hwnd ? Integer(hwnd) : 0
+        if (!h)
+            return ""
+        try {
+            return String(WinGetTitle("ahk_id " . h))
+        } catch as e {
+            return ""
         }
     }
 
@@ -925,6 +1174,8 @@ class CatiaEdgeAdvisor {
 
     static _ResetSelectionState(reason) {
         this._CancelDebounce()
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         try {
             if IsObject(this._param_reapply_timer_fn)
                 SetTimer(this._param_reapply_timer_fn, 0)
@@ -952,6 +1203,8 @@ class CatiaEdgeAdvisor {
     static ReloadConfig() {
         this._cfg := this._LoadCfg()
         this._current_scope := "body"
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         try CatiaEdgeService.ClearCache()
         if IsObject(this._hud) {
             if this._hud.HasMethod("SetGraphicDir") {
@@ -961,10 +1214,6 @@ class CatiaEdgeAdvisor {
         }
         this._last_sel_sig := ""
         this._last_view_mode := ""
-        if (this._running) {
-            try SetTimer(this._timer_fn, 0)
-            try SetTimer(this._timer_fn, -Max(20, this._CfgInt("poll_ms", 200)))
-        }
         return this._cfg
     }
 
@@ -1018,11 +1267,37 @@ class CatiaEdgeAdvisor {
                 this._Diag("FG_SKIP_BUSY_OR_HUD", "hwnd=" . fg, true)
                 return
             }
+            title := this._GetWindowTitleSafe(fg)
+            if (title != this._last_fg_title) {
+                this._last_fg_title := title
+                this._CancelDebounce()
+                this._CancelClickRetry()
+                if (this._IsBlockedDocTitle(title)) {
+                    this._paused_by_fg := true
+                    if IsObject(this._hud) && this._hud.IsVisible() {
+                        try this._hud.Hide()
+                    }
+                    this._StopHudWatchTimer()
+                    this._keep_sub_view := false
+                    this._Diag("BLOCKED_DOC_TITLE", "hwnd=" . fg . " title=" . title, true)
+                    return
+                }
+            } else if (this._IsBlockedDocTitle(title)) {
+                this._paused_by_fg := true
+                this._CancelDebounce()
+                this._CancelClickRetry()
+                if IsObject(this._hud) && this._hud.IsVisible() {
+                    try this._hud.Hide()
+                }
+                this._StopHudWatchTimer()
+                this._keep_sub_view := false
+                return
+            }
             ev := this._EvaluateForeground(fg)
             allowed := ev.allowed ? true : false
             if (allowed) {
                 this._paused_by_fg := false
-                ; 切回旧实例时仅静默恢复会话，不立刻强制弹 HUD，交由下一拍 _PollTick 复核
+                ; 事件驱动：仅在有效左键单击后由 ReadSelectionSnapshot 实时读取工作台，不再定时轮询
                 fg_key := this._GetInstanceKey(fg)
                 if (fg_key != "" && fg_key != this._active_inst_key) {
                     this._SwitchSession(fg_key, fg)
@@ -1031,6 +1306,8 @@ class CatiaEdgeAdvisor {
             }
             this._paused_by_fg := true
             this._CancelDebounce()
+            this._CancelClickRetry()
+            this._StopHudWatchTimer()
             if IsObject(this._hud) {
                 try this._hud.Hide()
             }
@@ -1059,13 +1336,11 @@ class CatiaEdgeAdvisor {
             this._status_text := "轮询异常: " . e.Message
         } finally {
             this._in_flight := false
-            if (this._running) {
-                try SetTimer(this._timer_fn, -Max(100, this._CfgInt("poll_ms", 200)))
-            }
         }
     }
 
     static _PollOnce() {
+        this._last_poll_outcome := ""
         if (!this._running)
             return
         if (this._busy_com)
@@ -1080,7 +1355,9 @@ class CatiaEdgeAdvisor {
                 try this._hud.Hide()
                 this._Diag("HIDE_CHANNEL", "mode=" . mode, true)
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
+            this._last_poll_outcome := "FG_BLOCKED"
             return
         }
 
@@ -1090,11 +1367,15 @@ class CatiaEdgeAdvisor {
             try fg_hwnd := WinExist("A")
 
         ; 用户正在拖动/点击浮窗自身时绝不隐藏、不打断
-        if (this._IsInteractingHud())
+        if (this._IsInteractingHud()) {
+            this._last_poll_outcome := "DISMISSED"
             return
+        }
         ; 浮窗不可见时二级菜单保持标志失效，避免新选区命中 SIMILAR_SYNC 分支不重弹
-        if (!IsObject(this._hud) || !this._hud.IsVisible())
+        if (!IsObject(this._hud) || !this._hud.IsVisible()) {
             this._keep_sub_view := false
+            this._StopHudWatchTimer()
+        }
 
         ev := this._EvaluateForeground(fg_hwnd)
         if (!ev.allowed) {
@@ -1104,7 +1385,9 @@ class CatiaEdgeAdvisor {
                 try this._hud.Hide()
                 this._Diag("HIDE_FG", "label=" . this._Val(ev, "label", ""), true)
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
+            this._last_poll_outcome := "FG_BLOCKED"
             ; 保留 _last_sel_sig / _dismissed_sig / _last_anchor
             return
         }
@@ -1118,7 +1401,9 @@ class CatiaEdgeAdvisor {
                 this._Diag("HIDE_INVALID_INST", "hwnd=" . fg_hwnd, true)
             }
             this._CancelDebounce()
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
+            this._last_poll_outcome := "NO_APP"
             return
         }
         if (fg_key != this._active_inst_key) {
@@ -1136,12 +1421,14 @@ class CatiaEdgeAdvisor {
         ; 若读取期间会话被切换，丢弃本次快照，绝不把旧实例结果写入新会话
         if (this._active_inst_key != fg_key) {
             this._Diag("POLL_SNAPSHOT_STALE", "fg_key=" . fg_key . " active=" . this._active_inst_key, true)
+            this._last_poll_outcome := "CHANGED"
             return
         }
         if !IsObject(snap) {
             this._snap_null_streak += 1
             if (this._snap_null_streak < 2) {
                 this._Diag("NON_OK_WAIT", "snap=null streak=" . this._snap_null_streak, true)
+                this._last_poll_outcome := "SNAP_NULL"
                 return
             }
             ; 连续失败时保留全部锁定与抑制状态
@@ -1150,8 +1437,10 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) && this._hud.IsVisible() && !this._IsInteractingHud() {
                 try this._hud.Hide()
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
             this._Diag("NON_OK", "snap=null streak=" . this._snap_null_streak, true)
+            this._last_poll_outcome := "SNAP_NULL"
             return
         }
         this._snap_null_streak := 0
@@ -1160,6 +1449,7 @@ class CatiaEdgeAdvisor {
         if (!snap_ok) {
             reason := String(this._Val(snap, "reason", ""))
             if (reason == "NOT_ALL_EDGES" || reason == "NON_SOLID_EDGE") {
+                this._last_poll_outcome := reason
                 this._ResetSelectionState(reason)
                 return
             }
@@ -1168,14 +1458,17 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) && this._hud.IsVisible() {
                 try this._hud.Hide()
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
             this._Diag("NON_OK", "reason=" . reason, true)
+            this._last_poll_outcome := (reason != "") ? reason : "NO_APP"
             ; 保留全部锁定与抑制状态
             return
         }
 
         count := this._SnapshotCount(snap)
         if (count <= 0) {
+            this._last_poll_outcome := "EMPTY"
             this._empty_streak += 1
             if (this._empty_streak < CatiaEdgeAdvisor.EMPTY_CONFIRM_STREAK) {
                 this._CancelDebounce()
@@ -1183,6 +1476,7 @@ class CatiaEdgeAdvisor {
                 return
             }
             this._ResetSelectionState("EMPTY_CONFIRMED")
+            this._last_poll_outcome := "EMPTY_CONFIRMED"
             return
         }
         this._empty_streak := 0
@@ -1216,6 +1510,7 @@ class CatiaEdgeAdvisor {
         if (sig == this._dismissed_sig) {
             this._restore_hud_pending := false
             this._last_sel_sig := sig
+            this._last_poll_outcome := "DISMISSED"
             return
         }
 
@@ -1231,9 +1526,12 @@ class CatiaEdgeAdvisor {
                     if (dist > 260) {
                         this._dismissed_sig := sig
                         this._CancelDebounce()
+                        this._CancelClickRetry()
                         try this._hud.Hide()
                         this._keep_sub_view := false
+                        this._StopHudWatchTimer()
                         this._Diag("DISMISS_FAR", Format("sig={1} dist={2:.1f}", sig, dist))
+                        this._last_poll_outcome := "DISMISSED"
                         return
                     }
                 }
@@ -1248,6 +1546,7 @@ class CatiaEdgeAdvisor {
         }
 
         if (sig != this._last_sel_sig) {
+            this._last_poll_outcome := "CHANGED"
             this._restore_hud_pending := false
             if (this._keep_sub_view && (!IsObject(this._hud) || !this._hud.IsVisible()))
                 this._keep_sub_view := false
@@ -1312,6 +1611,7 @@ class CatiaEdgeAdvisor {
                 this._Diag("QUEUE_SHOW", Format("sig={1} anchor={2},{3} age={4}", sig, anchor.x, anchor.y, this._HasKey(anchor, "age") ? anchor.age : -1))
             }
         } else {
+            this._last_poll_outcome := "UNCHANGED"
             if (this._restore_hud_pending) {
                 if (IsObject(this._hud) && this._hud.IsVisible()) {
                     this._restore_hud_pending := false
@@ -1328,6 +1628,8 @@ class CatiaEdgeAdvisor {
                 }
             }
         }
+        if IsObject(this._hud) && this._hud.IsVisible()
+            this._StartHudWatchTimer()
     }
 
     static _ScheduleDebounce() {
@@ -1397,6 +1699,7 @@ class CatiaEdgeAdvisor {
         )
         try {
             this._hud.Show(Integer(anchor.x), Integer(anchor.y), view)
+            this._StartHudWatchTimer()
             this._Diag("SHOW", Format("sig={1} mode={2} anchor={3},{4}", this._last_sel_sig, mode, anchor.x, anchor.y))
         } catch as e {
             this._status_text := "浮窗显示失败: " . e.Message
@@ -1513,7 +1816,7 @@ class CatiaEdgeAdvisor {
 
     static _ReadSnapshot(hwnd) {
         try {
-            snap := CatiaEdgeService.ReadSelectionSnapshot(hwnd, this._CfgBool("allow_dialog_mode", false))
+            snap := CatiaEdgeService.ReadSelectionSnapshot(hwnd, this._CfgBool("allow_dialog_mode", false), this._last_sel_sig, this._current_snapshot)
             if IsObject(snap)
                 return snap
         } catch as e {
@@ -1865,6 +2168,7 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) {
                 try this._hud.Hide()
             }
+            this._StopHudWatchTimer()
             this._Diag("DISMISS_CMD", "sig=" . this._dismissed_sig . " cmd=" . String(cmd_kind))
             hwnd := this._active_hwnd
             if (!hwnd) {

@@ -75,7 +75,7 @@ class CatiaEdgeService {
     ; 读取当前选择快照
     ; =========================================================================
 
-    static ReadSelectionSnapshot(hwnd, allow_dialog_mode := false) {
+    static ReadSelectionSnapshot(hwnd, allow_dialog_mode := false, prev_sig := "", prev_snap := "") {
         snap := {
             ok: false,
             reason: "",
@@ -118,10 +118,12 @@ class CatiaEdgeService {
         snap.is_part_design := this.IsPartDesignWorkbench(wb_id)
 
         is_dialog := false
-        try {
-            is_dialog := this.IsFilletOrChamferDialogActive(hwnd)
-        } catch Error as err { ; expected: dialog probe is best-effort
-            is_dialog := false
+        if (allow_dialog_mode) {
+            try {
+                is_dialog := this.IsFilletOrChamferDialogActive(hwnd)
+            } catch Error as err { ; expected: dialog probe is best-effort
+                is_dialog := false
+            }
         }
         snap.is_dialog_mode := is_dialog
 
@@ -161,6 +163,9 @@ class CatiaEdgeService {
 
         ; 仅当选中对象全部为 Edge（检查前 50 项防大选区卡顿）时放行，避免选面/特征误弹推荐
         check_limit := (count > 50) ? 50 : count
+        collect_dn := (count <= 50)
+        dn_ok := collect_dn
+        dn_list := []
         Loop check_limit {
             it_chk := ""
             try {
@@ -185,6 +190,117 @@ class CatiaEdgeService {
                 snap.reason := "NON_SOLID_EDGE"
                 snap.count := 0
                 return snap
+            }
+            if (collect_dn) {
+                dn_chk := ""
+                chk_val := ""
+                chk_ref := ""
+                try {
+                    chk_val := it_chk.Value
+                } catch Error as err { ; expected: optional selection item Value property
+                    chk_val := ""
+                }
+                try {
+                    chk_ref := it_chk.Reference
+                } catch Error as err { ; expected: optional selection item Reference property
+                    chk_ref := ""
+                }
+                if (!IsObject(chk_ref))
+                    chk_ref := IsObject(chk_val) ? chk_val : it_chk
+                try {
+                    dn_chk := CatiaEdgeBrep._ReadDisplayName(it_chk, chk_val, chk_ref)
+                } catch Error as err { ; expected: display name probe is best-effort
+                    dn_chk := ""
+                }
+                if (dn_chk == "") {
+                    dn_ok := false
+                } else {
+                    dn_list.Push(String(dn_chk))
+                }
+            }
+        }
+        raw_dn_sig := ""
+        if (collect_dn && dn_ok && dn_list.Length == count) {
+            sorted_dns := []
+            for d_idx, d_val in dn_list
+                sorted_dns.Push(String(d_val))
+            i := 2
+            while (i <= sorted_dns.Length) {
+                cur_dn := sorted_dns[i]
+                j := i - 1
+                while (j >= 1 && StrCompare(sorted_dns[j], cur_dn, true) > 0) {
+                    sorted_dns[j + 1] := sorted_dns[j]
+                    j -= 1
+                }
+                sorted_dns[j + 1] := cur_dn
+                i += 1
+            }
+            joined_dns := ""
+            for d_idx, d_val in sorted_dns {
+                if (d_idx > 1)
+                    joined_dns .= "|"
+                joined_dns .= d_val
+            }
+            raw_dn_sig := "n" . count . ":" . joined_dns
+        }
+
+        if (IsObject(prev_snap) && !(prev_snap is Array) && raw_dn_sig != "") {
+            prev_ok := false
+            has_raw := false
+            prev_raw := ""
+            try {
+                prev_ok := (prev_snap.ok == true)
+            } catch Error as err {
+                prev_ok := false
+            }
+            try {
+                has_raw := prev_snap.HasOwnProp("raw_dn_sig")
+            } catch Error as err {
+                has_raw := false
+            }
+            if (has_raw) {
+                try {
+                    prev_raw := String(prev_snap.raw_dn_sig)
+                } catch Error as err {
+                    prev_raw := ""
+                }
+            }
+            if (prev_ok && has_raw && prev_raw == raw_dn_sig) {
+                same_doc := false
+                same_wb := false
+                same_cnt := false
+                prev_edges_ok := false
+                try {
+                    same_doc := (String(prev_snap.doc_name) == snap.doc_name)
+                } catch Error as err {
+                    same_doc := false
+                }
+                try {
+                    same_wb := (String(prev_snap.wb_id) == snap.wb_id)
+                } catch Error as err {
+                    same_wb := false
+                }
+                try {
+                    same_cnt := (Integer(prev_snap.count) == count)
+                } catch Error as err {
+                    same_cnt := false
+                }
+                try {
+                    prev_edges_ok := (IsObject(prev_snap.all_edges) && prev_snap.all_edges.Length == count)
+                } catch Error as err {
+                    prev_edges_ok := false
+                }
+                if (same_doc && same_wb && same_cnt && prev_edges_ok) {
+                    snap.all_edges := prev_snap.all_edges
+                    snap.seed := prev_snap.seed
+                    snap.is_single_edge := prev_snap.is_single_edge ? true : false
+                    snap.sel_refs := IsObject(prev_snap.sel_refs) ? prev_snap.sel_refs : []
+                    snap.raw_dn_sig := raw_dn_sig
+                    snap.reused := true
+                    snap.ok := true
+                    snap.reason := ""
+                    return snap
+                }
             }
         }
 
@@ -231,7 +347,11 @@ class CatiaEdgeService {
             if (!IsObject(ref))
                 ref := IsObject(val) ? val : item
 
-            dn := CatiaEdgeBrep._ReadDisplayName(item, val, ref)
+            dn := ""
+            if (collect_dn && dn_ok && dn_list.Length == count && idx >= 1 && idx <= dn_list.Length)
+                dn := String(dn_list[idx])
+            if (dn == "")
+                dn := CatiaEdgeBrep._ReadDisplayName(item, val, ref)
             if (count == 1) {
                 body_info := ""
                 try {
@@ -255,6 +375,8 @@ class CatiaEdgeService {
         snap.all_edges := all_edges
         snap.is_single_edge := (count == 1 && all_edges.Length == 1)
         snap.seed := snap.is_single_edge ? all_edges[1] : ""
+        snap.raw_dn_sig := raw_dn_sig
+        snap.reused := false
         snap.ok := true
         snap.reason := ""
         return snap

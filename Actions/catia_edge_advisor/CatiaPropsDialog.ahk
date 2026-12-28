@@ -171,7 +171,7 @@ class CatiaPropsDialog extends Gui {
         this._ctl_scope := this.Add("Edit", "x170 y97 w150 h24 ReadOnly -Theme", "当前 Body（固定）")
         this._white_bg_controls[this._ctl_scope.Hwnd] := true
         this._AddLabel("相切边过滤：始终开启（固定）", 326, 102, 200, 20, 0x4B5570)
-        this._AddLabel("轮询间隔 ms", 28, 130, 130, 20)
+        this._AddLabel("选区确认间隔 ms", 28, 130, 130, 20)
         this._ctl_poll := this.Add("Edit", "x170 y126 w90 h22 -Theme")
         this._AddLabel("悬停防抖 ms", 300, 130, 100, 20)
         this._ctl_debounce := this.Add("Edit", "x406 y126 w90 h22 -Theme")
@@ -476,7 +476,7 @@ class CatiaPropsDialog extends Gui {
 
     _BuildCfgFromControls() {
         lim := this._GetLimits()
-        poll_ms := this._ReadNumber(this._ctl_poll.Value, "轮询间隔", lim["poll_ms"]["min"], lim["poll_ms"]["max"], true)
+        poll_ms := this._ReadNumber(this._ctl_poll.Value, "选区确认间隔", lim["poll_ms"]["min"], lim["poll_ms"]["max"], true)
         debounce_ms := this._ReadNumber(this._ctl_debounce.Value, "悬停防抖", lim["debounce_ms"]["min"], lim["debounce_ms"]["max"], true)
         angle := this._ReadNumber(this._ctl_angle_edit.Value, "拔模角度容差", lim["angle_tol_deg"]["min"], lim["angle_tol_deg"]["max"], false)
         len_tol := this._ReadLenTol(this._ctl_len_tol.Value, "长度容差", lim["len_tol_mm"]["min"], lim["len_tol_mm"]["max"])

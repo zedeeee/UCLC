@@ -228,6 +228,27 @@ _RunAllTests() {
     AssertTrue(!updater_bridge.IsAvailable(), "Mock updater throw: Shutdown() clears availability")
 
     ; =========================================================================
+    ; 3b. Mock client_factory failure paths (offline)
+    ; =========================================================================
+    bad_factory := (opts) => ""
+    bad_factory_bridge := UclcCoreBridge({ client_factory: bad_factory })
+    AssertEq(bad_factory_bridge.Start(), false, "Bad factory: Start() returns false")
+    AssertTrue(!bad_factory_bridge.IsAvailable(), "Bad factory: IsAvailable() is false")
+    AssertTrue(InStr(bad_factory_bridge.GetLastError(), "client_factory") > 0, "Bad factory: GetLastError() mentions client_factory")
+    bad_factory_bridge.Shutdown()
+
+    holder_start_false := Map("opts", "", "client", "")
+    start_false_client := MockCoreClient()
+    start_false_client.start_returns_false := true
+    factory_start_false := (opts) => _ReturnMockClient(holder_start_false, opts, start_false_client)
+    start_false_bridge := UclcCoreBridge({ client_factory: factory_start_false })
+    AssertEq(start_false_bridge.Start(), false, "Start false: Start() returns false")
+    AssertTrue(!start_false_bridge.IsAvailable(), "Start false: IsAvailable() is false")
+    AssertTrue(InStr(start_false_bridge.GetLastError(), "mock start failed") > 0, "Start false: GetLastError() surfaces mock start failure")
+    AssertTrue(start_false_client.stop_calls >= 1, "Start false: client.Stop() invoked after failed Start")
+    start_false_bridge.Shutdown()
+
+    ; =========================================================================
     ; 4. Live integration test (when bin\uclc-core.exe exists)
     ; =========================================================================
     default_exe := UclcRpcClient.ResolveDefaultExePath()
@@ -307,9 +328,12 @@ class MockCoreClient {
     pid := 4242
     started := false
     stopped := false
+    stop_calls := 0
     ping_count := 0
     start_result := true
+    start_returns_false := false
     start_error := ""
+    _last_error := ""
     ping_error := ""
     updater_error := ""
     set_updater_error := ""
@@ -340,6 +364,10 @@ class MockCoreClient {
     Start() {
         if (this.start_error != "")
             throw Error(this.start_error)
+        if (this.start_returns_false) {
+            this._last_error := "mock start failed"
+            return false
+        }
         if (!this.start_result)
             return false
         this.started := true
@@ -348,6 +376,7 @@ class MockCoreClient {
 
     Stop() {
         this.stopped := true
+        this.stop_calls += 1
         return true
     }
 

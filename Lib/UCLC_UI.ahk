@@ -2933,6 +2933,7 @@ class SettingsController {
             try ActionRegistry.SyncResidents()
         if IsSet(HudRuntime)
             try HudRuntime.SyncWithSettings()
+        this._SyncDesktopExtrasRuntime()
         if (sb_msg != "")
             this.view.SB.SetText(sb_msg)
     }

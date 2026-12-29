@@ -55,7 +55,6 @@ class UCLCApp {
 
         this.shell_bootstrap := UclcShellBootstrap({
             desktop_deps: {
-                parse_hotkey: parse_hotkey_from_display,
                 show_tooltip: (msg, ms := 1000) => Logger.tooltip(msg, ms),
                 handle_win_wheel: (dir, ev_info := 0) => WinWheelMonitor.Handle(dir, ev_info),
                 launch_everything: ObjBindMethod(UCLCApp, "_LaunchEverything"),
@@ -72,7 +71,7 @@ class UCLCApp {
             }
         }
         WinEventHook.AddForegroundListener(ObjBindMethod(this.shell_bootstrap, "NotifyForegroundChanged"))
-        OnExit((*) => this.shell_bootstrap.Shutdown())
+        OnExit((*) => (this.shell_bootstrap.Shutdown(), 0))
 
         this.register_hotkeys()
         KeyboardController.register_anti_sticky_hotkeys()
@@ -97,7 +96,7 @@ class UCLCApp {
         } else {
             Logger.info("UCLC Core 桥接未启动（优雅降级）：" . this.core_bridge.GetLastError())
         }
-        OnExit((*) => this.core_bridge.Shutdown())
+        OnExit((*) => (this.core_bridge.Shutdown(), 0))
 
         ; 启动版本更新检查 (延时3秒执行首次检查，之后每 1 小时循环检查一次)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), -3000)
@@ -169,15 +168,19 @@ class UCLCApp {
 
     static _LaunchEverything(cfg) {
         Sleep 30
-        hk := (IsObject(cfg) && HasProp(cfg, "hotkey")) ? Trim(String(cfg.hotkey)) : Trim(String(AppSettings.Everything_Hotkey))
-        ev_path := (IsObject(cfg) && HasProp(cfg, "path")) ? Trim(String(cfg.path)) : Trim(String(AppSettings.Everything_Path))
+        hk := (cfg is Map && cfg.Has("hotkey")) ? Trim(String(cfg["hotkey"]))
+            : ((IsObject(cfg) && HasProp(cfg, "hotkey")) ? Trim(String(cfg.hotkey)) : Trim(String(AppSettings.Everything_Hotkey)))
+        ev_path := (cfg is Map && cfg.Has("path")) ? Trim(String(cfg["path"]))
+            : ((IsObject(cfg) && HasProp(cfg, "path")) ? Trim(String(cfg.path)) : Trim(String(AppSettings.Everything_Path)))
+        parsed_hk := (cfg is Map && cfg.Has("parsed_hotkey")) ? Trim(String(cfg["parsed_hotkey"]))
+            : ((IsObject(cfg) && HasProp(cfg, "parsed_hotkey")) ? Trim(String(cfg.parsed_hotkey)) : "")
         if (hk == "") {
             MsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
             return false
         }
 
         if ProcessExist("Everything.exe") {
-            hk_send := parse_hotkey_from_display(hk)
+            hk_send := (parsed_hk != "") ? DesktopExtrasModule.FormatHotkeyForSend(parsed_hk) : parse_hotkey_from_display(hk)
             if (hk_send != "")
                 SendEvent hk_send
             return true

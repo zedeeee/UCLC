@@ -1,0 +1,2359 @@
+#include "command_catalog.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <windows.h>
+
+#include "sqlite3.h"
+#include "yyjson.h"
+
+namespace uclc::catia {
+
+namespace {
+
+constexpr std::size_t kMaxTextFileBytes = 64u * 1024u * 1024u;
+constexpr int kMaxEnvExpansionDepth = 16;
+
+constexpr const char* kLayerCatNls = "catnls";
+constexpr const char* kLayerCatRsc = "catrsc";
+constexpr const char* kLayerDic = "dic";
+constexpr const char* kLayerDll = "dll";
+
+constexpr int kPriorityCatNls = 4;
+constexpr int kPriorityCatRsc = 3;
+constexpr int kPriorityDic = 2;
+constexpr int kPriorityDll = 1;
+
+constexpr double kConfidenceCatNls = 0.95;
+constexpr double kConfidenceCatRsc = 0.85;
+constexpr double kConfidenceDic = 0.6;
+constexpr double kConfidenceDll = 0.4;
+
+constexpr const char* kCommandSelectCols =
+    "c.header_id, c.title_en, c.title_zh, c.short_help_en, c.short_help_zh, "
+    "c.icon_name, c.workbench_id, c.accelerator, c.source_layer, c.source_file, c.confidence";
+
+constexpr const char* kSchemaSql =
+    "CREATE TABLE IF NOT EXISTS catalog_meta ("
+    "  key TEXT PRIMARY KEY,"
+    "  value TEXT NOT NULL"
+    ");"
+    "CREATE TABLE IF NOT EXISTS commands ("
+    "  header_id TEXT PRIMARY KEY,"
+    "  title_en TEXT NOT NULL DEFAULT '',"
+    "  title_zh TEXT NOT NULL DEFAULT '',"
+    "  short_help_en TEXT NOT NULL DEFAULT '',"
+    "  short_help_zh TEXT NOT NULL DEFAULT '',"
+    "  icon_name TEXT NOT NULL DEFAULT '',"
+    "  workbench_id TEXT NOT NULL DEFAULT '',"
+    "  accelerator TEXT NOT NULL DEFAULT '',"
+    "  source_layer TEXT NOT NULL DEFAULT '',"
+    "  source_file TEXT NOT NULL DEFAULT '',"
+    "  confidence REAL NOT NULL DEFAULT 0.0"
+    ");"
+    "CREATE TABLE IF NOT EXISTS command_aliases ("
+    "  header_id TEXT NOT NULL,"
+    "  alias TEXT NOT NULL,"
+    "  PRIMARY KEY (header_id, alias),"
+    "  FOREIGN KEY (header_id) REFERENCES commands(header_id) ON DELETE CASCADE"
+    ");"
+    "CREATE TABLE IF NOT EXISTS user_shortcuts ("
+    "  header_id TEXT NOT NULL,"
+    "  accelerator TEXT NOT NULL,"
+    "  source_file TEXT NOT NULL DEFAULT '',"
+    "  PRIMARY KEY (header_id, accelerator, source_file)"
+    ");"
+    "CREATE VIRTUAL TABLE IF NOT EXISTS commands_fts USING fts5("
+    "  header_id, title_en, title_zh, short_help_en, short_help_zh, aliases, workbench_id, tokenize='trigram'"
+    ");";
+
+constexpr const char* kInsertCommandSql =
+    "INSERT INTO commands(header_id, title_en, title_zh, short_help_en, short_help_zh, icon_name, "
+    "  workbench_id, accelerator, source_layer, source_file, confidence)"
+    " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ON CONFLICT(header_id) DO UPDATE SET"
+    " title_en = CASE WHEN excluded.title_en <> '' THEN excluded.title_en ELSE commands.title_en END,"
+    " title_zh = CASE WHEN excluded.title_zh <> '' THEN excluded.title_zh ELSE commands.title_zh END,"
+    " short_help_en = CASE WHEN excluded.short_help_en <> '' THEN excluded.short_help_en ELSE commands.short_help_en END,"
+    " short_help_zh = CASE WHEN excluded.short_help_zh <> '' THEN excluded.short_help_zh ELSE commands.short_help_zh END,"
+    " icon_name = CASE WHEN excluded.icon_name <> '' THEN excluded.icon_name ELSE commands.icon_name END,"
+    " workbench_id = CASE WHEN excluded.workbench_id <> '' THEN excluded.workbench_id ELSE commands.workbench_id END,"
+    " accelerator = CASE WHEN excluded.accelerator <> '' THEN excluded.accelerator ELSE commands.accelerator END,"
+    " confidence = MAX(commands.confidence, excluded.confidence),"
+    " source_layer = CASE WHEN excluded.confidence >= commands.confidence THEN excluded.source_layer ELSE commands.source_layer END,"
+    " source_file = CASE WHEN excluded.confidence >= commands.confidence THEN excluded.source_file ELSE commands.source_file END;";
+
+constexpr const char* kInsertAliasSql =
+    "INSERT OR IGNORE INTO command_aliases(header_id, alias) VALUES(?, ?);";
+
+constexpr const char* kInsertShortcutSql =
+    "INSERT OR IGNORE INTO user_shortcuts(header_id, accelerator, source_file) VALUES(?, ?, ?);";
+
+constexpr const char* kRebuildFtsSql =
+    "DELETE FROM commands_fts;"
+    "INSERT INTO commands_fts(header_id, title_en, title_zh, short_help_en, short_help_zh, aliases, workbench_id)"
+    " SELECT c.header_id, c.title_en, c.title_zh, c.short_help_en, c.short_help_zh,"
+    " COALESCE((SELECT group_concat(a.alias, ' ') FROM command_aliases a WHERE a.header_id = c.header_id), ''),"
+    " c.workbench_id FROM commands c;";
+
+constexpr const char* kUpsertMetaSql =
+    "INSERT INTO catalog_meta(key, value) VALUES(?, ?)"
+    " ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
+
+void SetError(std::string* out_error, std::string message) {
+    if (out_error != nullptr) {
+        *out_error = std::move(message);
+    }
+}
+
+bool IsAsciiSpace(char ch) noexcept {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
+}
+
+std::string_view TrimAsciiWs(std::string_view s) noexcept {
+    while (!s.empty() && IsAsciiSpace(s.front())) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && IsAsciiSpace(s.back())) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+std::string TrimCopy(std::string_view s) {
+    return std::string(TrimAsciiWs(s));
+}
+
+std::string ToLowerAscii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char ch : s) {
+        if (ch >= 'A' && ch <= 'Z') {
+            out.push_back(static_cast<char>(ch - 'A' + 'a'));
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+std::string ToUpperAscii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char ch : s) {
+        if (ch >= 'a' && ch <= 'z') {
+            out.push_back(static_cast<char>(ch - 'a' + 'A'));
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+bool EndsWith(std::string_view s, std::string_view suffix) noexcept {
+    return s.size() >= suffix.size() && s.ends_with(suffix);
+}
+
+bool StartsWithAscii(std::string_view s, std::string_view prefix) noexcept {
+    if (prefix.size() > s.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        char a = s[i];
+        char b = prefix[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<char>(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<char>(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IEqualsAscii(std::string_view a, std::string_view b) noexcept {
+    return a.size() == b.size() && StartsWithAscii(a, b);
+}
+
+bool Utf8ToWide(std::string_view utf8, std::wstring& out) {
+    out.clear();
+    if (utf8.empty()) {
+        return true;
+    }
+    if (utf8.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    const int needed = MultiByteToWideChar(
+        CP_UTF8,
+        MB_ERR_INVALID_CHARS,
+        utf8.data(),
+        static_cast<int>(utf8.size()),
+        nullptr,
+        0
+    );
+    if (needed <= 0) {
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(needed));
+    const int written = MultiByteToWideChar(
+        CP_UTF8,
+        MB_ERR_INVALID_CHARS,
+        utf8.data(),
+        static_cast<int>(utf8.size()),
+        out.data(),
+        needed
+    );
+    if (written != needed) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+std::string WideToUtf8(std::wstring_view wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    if (wide.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        nullptr,
+        0,
+        nullptr,
+        nullptr
+    );
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    const int written = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        out.data(),
+        needed,
+        nullptr,
+        nullptr
+    );
+    if (written != needed) {
+        return {};
+    }
+    return out;
+}
+
+std::filesystem::path PathFromUtf8(std::string_view utf8) {
+    std::wstring wide;
+    if (!Utf8ToWide(utf8, wide) || wide.empty()) {
+        return {};
+    }
+    return std::filesystem::path(wide);
+}
+
+bool ConvertWithCodePage(UINT code_page, DWORD flags, std::string_view raw, std::string& out) {
+    out.clear();
+    if (raw.empty()) {
+        return true;
+    }
+    if (raw.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    const int needed = MultiByteToWideChar(
+        code_page,
+        flags,
+        raw.data(),
+        static_cast<int>(raw.size()),
+        nullptr,
+        0
+    );
+    if (needed <= 0) {
+        return false;
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    const int written = MultiByteToWideChar(
+        code_page,
+        flags,
+        raw.data(),
+        static_cast<int>(raw.size()),
+        wide.data(),
+        needed
+    );
+    if (written != needed) {
+        return false;
+    }
+    out = WideToUtf8(wide);
+    return true;
+}
+
+bool IsPrintableAsciiByte(std::uint8_t value) noexcept {
+    return value >= 0x20u && value <= 0x7Eu;
+}
+
+bool IsHeaderChar(char ch) noexcept {
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    const bool alnum = (uc >= 'A' && uc <= 'Z') ||
+                       (uc >= 'a' && uc <= 'z') ||
+                       (uc >= '0' && uc <= '9');
+    return alnum || ch == '_' || ch == '-' || ch == '.';
+}
+
+bool LooksLikeCatiaHeader(std::string_view s) noexcept {
+    if (s.size() < 6u || s.size() > 80u) {
+        return false;
+    }
+    for (char ch : s) {
+        if (!IsHeaderChar(ch)) {
+            return false;
+        }
+    }
+    if (s.starts_with("CAT") && s.ends_with("Hdr")) {
+        return true;
+    }
+    if (s.ends_with("CmdHdr")) {
+        return true;
+    }
+    if (s.ends_with("CommandHeader")) {
+        return true;
+    }
+    return false;
+}
+
+bool IsShortcutToken(std::string_view token) {
+    const std::string_view s = TrimAsciiWs(token);
+    if (s.empty() || s.size() > 64u) {
+        return false;
+    }
+    const std::string lower = ToLowerAscii(s);
+    if (lower.size() >= 2u && lower[0] == 'f') {
+        bool all_digits = true;
+        for (std::size_t i = 1; i < lower.size(); ++i) {
+            if (lower[i] < '0' || lower[i] > '9') {
+                all_digits = false;
+                break;
+            }
+        }
+        if (all_digits) {
+            int number = 0;
+            for (std::size_t i = 1; i < lower.size(); ++i) {
+                number = number * 10 + (lower[i] - '0');
+            }
+            if (number >= 1 && number <= 12) {
+                return true;
+            }
+        }
+    }
+    const bool has_modifier = lower.rfind("ctrl+", 0) == 0 ||
+                              lower.rfind("alt+", 0) == 0 ||
+                              lower.rfind("shift+", 0) == 0 ||
+                              lower.rfind("control+", 0) == 0;
+    if (has_modifier) {
+        return s.back() != '+';
+    }
+    return false;
+}
+
+bool StripKeySuffix(std::string_view key, std::string_view suffix, std::string& out_header) {
+    if (key.size() <= suffix.size()) {
+        return false;
+    }
+    if (!key.ends_with(suffix)) {
+        return false;
+    }
+    out_header.assign(key.substr(0, key.size() - suffix.size()));
+    return !out_header.empty();
+}
+
+std::string EscapeLike(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 4u);
+    for (char ch : s) {
+        if (ch == '\\' || ch == '%' || ch == '_') {
+            out.push_back('\\');
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
+std::string NowUtcIso8601() {
+    const std::time_t now = std::time(nullptr);
+    std::tm tm_value{};
+#if defined(_MSC_VER)
+    gmtime_s(&tm_value, &now);
+#else
+    gmtime_r(&now, &tm_value);
+#endif
+    char buffer[32] = {};
+    if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &tm_value) == 0u) {
+        return {};
+    }
+    return std::string(buffer);
+}
+
+// ---------------------------------------------------------------------------
+// SQLite helpers
+// ---------------------------------------------------------------------------
+
+class SqliteStmt {
+public:
+    SqliteStmt() = default;
+    ~SqliteStmt() { Reset(); }
+
+    SqliteStmt(const SqliteStmt&) = delete;
+    SqliteStmt& operator=(const SqliteStmt&) = delete;
+
+    bool Prepare(sqlite3* db, const char* sql, std::string* out_error = nullptr) {
+        Reset();
+        const int rc = sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr);
+        if (rc != SQLITE_OK) {
+            if (out_error != nullptr) {
+                *out_error = sqlite3_errmsg(db);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    sqlite3_stmt* get() const noexcept { return stmt_; }
+
+    void Reset() noexcept {
+        if (stmt_ != nullptr) {
+            sqlite3_finalize(stmt_);
+            stmt_ = nullptr;
+        }
+    }
+
+private:
+    sqlite3_stmt* stmt_ = nullptr;
+};
+
+void BindText(sqlite3_stmt* stmt, int index, std::string_view value) {
+    static const char kEmpty[] = "";
+    const char* data = value.data() != nullptr ? value.data() : kEmpty;
+    sqlite3_bind_text(stmt, index, data, static_cast<int>(value.size()), SQLITE_TRANSIENT);
+}
+
+std::string ColText(sqlite3_stmt* stmt, int column) {
+    const unsigned char* text = sqlite3_column_text(stmt, column);
+    if (text == nullptr) {
+        return {};
+    }
+    const int bytes = sqlite3_column_bytes(stmt, column);
+    if (bytes <= 0) {
+        return {};
+    }
+    return std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(bytes));
+}
+
+CommandRecord ReadCommandRow(sqlite3_stmt* stmt) {
+    CommandRecord rec;
+    rec.header_id = ColText(stmt, 0);
+    rec.title_en = ColText(stmt, 1);
+    rec.title_zh = ColText(stmt, 2);
+    rec.short_help_en = ColText(stmt, 3);
+    rec.short_help_zh = ColText(stmt, 4);
+    rec.icon_name = ColText(stmt, 5);
+    rec.workbench_id = ColText(stmt, 6);
+    rec.accelerator = ColText(stmt, 7);
+    rec.source_layer = ColText(stmt, 8);
+    rec.source_file = ColText(stmt, 9);
+    rec.confidence = sqlite3_column_double(stmt, 10);
+    return rec;
+}
+
+bool ExecSql(sqlite3* db, const char* sql, std::string* out_error = nullptr) {
+    char* error_message = nullptr;
+    const int rc = sqlite3_exec(db, sql, nullptr, nullptr, &error_message);
+    if (rc != SQLITE_OK) {
+        if (out_error != nullptr) {
+            *out_error = error_message != nullptr ? std::string(error_message) : std::string(sqlite3_errmsg(db));
+        }
+        if (error_message != nullptr) {
+            sqlite3_free(error_message);
+        }
+        return false;
+    }
+    if (error_message != nullptr) {
+        sqlite3_free(error_message);
+    }
+    return true;
+}
+
+std::size_t QueryCount(sqlite3* db, const char* sql) {
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db, sql)) {
+        return 0;
+    }
+    if (sqlite3_step(stmt.get()) != SQLITE_ROW) {
+        return 0;
+    }
+    const sqlite3_int64 value = sqlite3_column_int64(stmt.get(), 0);
+    return value > 0 ? static_cast<std::size_t>(value) : 0u;
+}
+
+std::string QueryMeta(sqlite3* db, std::string_view key) {
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db, "SELECT value FROM catalog_meta WHERE key = ? LIMIT 1;")) {
+        return {};
+    }
+    BindText(stmt.get(), 1, key);
+    if (sqlite3_step(stmt.get()) != SQLITE_ROW) {
+        return {};
+    }
+    return ColText(stmt.get(), 0);
+}
+
+bool WriteMeta(sqlite3_stmt* stmt, std::string_view key, std::string_view value) {
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    BindText(stmt, 1, key);
+    BindText(stmt, 2, value);
+    return sqlite3_step(stmt) == SQLITE_DONE;
+}
+
+std::vector<std::string> FetchAliases(sqlite3* db, std::string_view header_id) {
+    std::vector<std::string> aliases;
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db, "SELECT alias FROM command_aliases WHERE header_id = ? ORDER BY alias;")) {
+        return aliases;
+    }
+    BindText(stmt.get(), 1, header_id);
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        aliases.push_back(ColText(stmt.get(), 0));
+    }
+    return aliases;
+}
+
+// ---------------------------------------------------------------------------
+// File & aggregation helpers
+// ---------------------------------------------------------------------------
+
+bool ReadFileBytes(
+    const std::string& utf8_path,
+    std::size_t max_bytes,
+    std::vector<std::uint8_t>& out,
+    std::string* out_error
+) {
+    out.clear();
+    std::wstring wide_path;
+    if (!Utf8ToWide(utf8_path, wide_path)) {
+        if (out_error != nullptr) {
+            *out_error = "invalid UTF-8 path";
+        }
+        return false;
+    }
+    std::ifstream in(std::filesystem::path(wide_path), std::ios::binary);
+    if (!in.is_open()) {
+        if (out_error != nullptr) {
+            *out_error = "failed to open file";
+        }
+        return false;
+    }
+    in.seekg(0, std::ios::end);
+    const std::streamoff end_pos = in.tellg();
+    if (end_pos < 0) {
+        if (out_error != nullptr) {
+            *out_error = "failed to determine file size";
+        }
+        return false;
+    }
+    const std::uint64_t file_size = static_cast<std::uint64_t>(end_pos);
+    if (file_size > static_cast<std::uint64_t>(max_bytes)) {
+        if (out_error != nullptr) {
+            *out_error = "file exceeds size limit";
+        }
+        return false;
+    }
+    in.seekg(0, std::ios::beg);
+    out.resize(static_cast<std::size_t>(file_size));
+    if (!out.empty()) {
+        in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
+        if (!in) {
+            if (out_error != nullptr) {
+                *out_error = "failed to read file";
+            }
+            out.clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<std::string> SplitPathComponents(const std::string& path) {
+    std::vector<std::string> components;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= path.size(); ++i) {
+        if (i == path.size() || path[i] == '/' || path[i] == '\\') {
+            if (i > start) {
+                components.push_back(path.substr(start, i - start));
+            }
+            start = i + 1;
+        }
+    }
+    return components;
+}
+
+std::string FileNameFromPath(const std::string& path) {
+    const std::size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+bool IsChineseDirPath(const std::string& utf8_path) {
+    const std::vector<std::string> components = SplitPathComponents(utf8_path);
+    if (components.size() < 2u) {
+        return false;
+    }
+    for (std::size_t i = 0; i + 1u < components.size(); ++i) {
+        const std::string lower = ToLowerAscii(components[i]);
+        if (lower == "zh" || lower == "chs" || lower == "zh-cn" || lower == "zh_cn" ||
+            lower == "zh-tw" || lower == "zh_tw" || lower == "zh-hk" || lower == "zh_hk" ||
+            lower.find("chinese") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string WorkbenchFromPath(const std::string& utf8_path) {
+    std::string stem = FileNameFromPath(utf8_path);
+    const std::size_t dot = stem.find_last_of('.');
+    if (dot != std::string::npos) {
+        stem.resize(dot);
+    }
+    std::string lower = ToLowerAscii(stem);
+    if (lower.size() > 5u && lower.ends_with("alias")) {
+        stem.resize(stem.size() - 5u);
+        while (!stem.empty() && (stem.back() == '_' || stem.back() == '-' || stem.back() == ' ')) {
+            stem.pop_back();
+        }
+        lower = ToLowerAscii(stem);
+    }
+    if (stem.empty() || lower == "catia" || lower == "msgcatalog" || lower == "resources") {
+        return {};
+    }
+    return stem;
+}
+
+bool IsCodeBinDllPath(const std::string& utf8_path) {
+    const std::vector<std::string> components = SplitPathComponents(utf8_path);
+    if (components.size() < 3u) {
+        return false;
+    }
+    const std::string& parent = components[components.size() - 2u];
+    const std::string& grandparent = components[components.size() - 3u];
+    return ToLowerAscii(parent) == "bin" && ToLowerAscii(grandparent) == "code";
+}
+
+struct AggregatedCommand {
+    CommandRecord rec;
+    int priority = 0;
+    std::set<std::string> aliases;
+};
+
+using AggMap = std::map<std::string, AggregatedCommand>;
+
+AggregatedCommand& TouchCommand(
+    AggMap& agg,
+    const std::string& header_id,
+    const char* layer,
+    double confidence,
+    const std::string& source_file,
+    const std::string& workbench_id,
+    int priority,
+    int& out_prev_priority
+) {
+    const auto it = agg.find(header_id);
+    if (it == agg.end()) {
+        AggregatedCommand item;
+        item.rec.header_id = header_id;
+        item.rec.source_layer = layer;
+        item.rec.source_file = source_file;
+        item.rec.confidence = confidence;
+        item.rec.workbench_id = workbench_id;
+        item.priority = priority;
+        out_prev_priority = 0;
+        const auto inserted = agg.emplace(header_id, std::move(item));
+        return inserted.first->second;
+    }
+    AggregatedCommand& item = it->second;
+    out_prev_priority = item.priority;
+    if (item.rec.workbench_id.empty() && !workbench_id.empty()) {
+        item.rec.workbench_id = workbench_id;
+    }
+    if (priority > item.priority) {
+        item.rec.source_layer = layer;
+        item.rec.source_file = source_file;
+        item.priority = priority;
+    } else if (item.rec.source_file.empty() && !source_file.empty()) {
+        item.rec.source_file = source_file;
+    }
+    if (confidence > item.rec.confidence) {
+        item.rec.confidence = confidence;
+    }
+    return item;
+}
+
+void SetField(
+    std::string& field,
+    const std::string& value,
+    int priority,
+    int prev_priority,
+    bool force = false
+) {
+    if (value.empty()) {
+        return;
+    }
+    if (field.empty() || priority > prev_priority || (force && priority >= prev_priority)) {
+        field = value;
+    }
+}
+
+void ApplyCatalogEntries(
+    AggMap& agg,
+    std::string_view text,
+    bool is_chinese,
+    const std::string& source_file,
+    const std::string& workbench_id,
+    const char* layer,
+    double confidence,
+    int priority,
+    bool is_alias_file
+) {
+    const std::vector<CatKvEntry> entries = ParseCatKvText(text);
+    for (const CatKvEntry& entry : entries) {
+        std::string header;
+        if (StripKeySuffix(entry.key, ".Icon.Normal", header)) {
+            int prev = 0;
+            AggregatedCommand& item = TouchCommand(agg, header, layer, confidence, source_file, workbench_id, priority, prev);
+            SetField(item.rec.icon_name, entry.value, priority, prev);
+        } else if (StripKeySuffix(entry.key, ".Title", header)) {
+            int prev = 0;
+            AggregatedCommand& item = TouchCommand(agg, header, layer, confidence, source_file, workbench_id, priority, prev);
+            if (is_chinese) {
+                SetField(item.rec.title_zh, entry.value, priority, prev);
+            } else {
+                SetField(item.rec.title_en, entry.value, priority, prev);
+            }
+        } else if (StripKeySuffix(entry.key, ".ShortHelp", header)) {
+            int prev = 0;
+            AggregatedCommand& item = TouchCommand(agg, header, layer, confidence, source_file, workbench_id, priority, prev);
+            if (is_chinese) {
+                SetField(item.rec.short_help_zh, entry.value, priority, prev, true);
+            } else {
+                SetField(item.rec.short_help_en, entry.value, priority, prev, true);
+            }
+        } else if (StripKeySuffix(entry.key, ".LongHelp", header) || StripKeySuffix(entry.key, ".Help", header)) {
+            int prev = 0;
+            AggregatedCommand& item = TouchCommand(agg, header, layer, confidence, source_file, workbench_id, priority, prev);
+            if (is_chinese) {
+                SetField(item.rec.short_help_zh, entry.value, priority, prev);
+            } else {
+                SetField(item.rec.short_help_en, entry.value, priority, prev);
+            }
+        } else if (StripKeySuffix(entry.key, ".Accelerator", header)) {
+            int prev = 0;
+            AggregatedCommand& item = TouchCommand(agg, header, layer, confidence, source_file, workbench_id, priority, prev);
+            SetField(item.rec.accelerator, entry.value, priority, prev);
+        } else if (StripKeySuffix(entry.key, ".Alias", header)) {
+            const std::string alias = TrimCopy(entry.value);
+            if (!alias.empty()) {
+                int prev = 0;
+                AggregatedCommand& item = TouchCommand(agg, header, layer, confidence, source_file, workbench_id, priority, prev);
+                item.aliases.insert(alias);
+            }
+        } else if (is_alias_file && LooksLikeCatiaHeader(entry.key)) {
+            const std::string alias = TrimCopy(entry.value);
+            if (!alias.empty()) {
+                int prev = 0;
+                AggregatedCommand& item = TouchCommand(agg, entry.key, layer, confidence, source_file, workbench_id, priority, prev);
+                item.aliases.insert(alias);
+            }
+        }
+    }
+}
+
+bool TryReadLenString(
+    const std::uint8_t* data,
+    std::size_t size,
+    std::size_t& pos,
+    std::size_t width,
+    std::string& out
+) {
+    if (width == 0 || width > 4u || pos + width > size) {
+        return false;
+    }
+    std::uint32_t len = 0;
+    for (std::size_t i = 0; i < width; ++i) {
+        len |= static_cast<std::uint32_t>(data[pos + i]) << (8u * i);
+    }
+    if (len == 0u || len > 256u) {
+        return false;
+    }
+    const std::size_t payload_pos = pos + width;
+    if (payload_pos + static_cast<std::size_t>(len) > size) {
+        return false;
+    }
+    const std::uint8_t* payload = data + payload_pos;
+    const std::size_t byte_len = static_cast<std::size_t>(len);
+
+    bool all_ascii = true;
+    for (std::size_t i = 0; i < byte_len; ++i) {
+        if (!IsPrintableAsciiByte(payload[i])) {
+            all_ascii = false;
+            break;
+        }
+    }
+    if (all_ascii) {
+        out.assign(reinterpret_cast<const char*>(payload), byte_len);
+        pos = payload_pos + byte_len;
+        return true;
+    }
+
+    if ((byte_len % 2u) == 0u) {
+        bool ok = true;
+        std::string decoded;
+        decoded.reserve(byte_len / 2u);
+        for (std::size_t i = 0; i < byte_len; i += 2u) {
+            if (payload[i + 1u] != 0u || !IsPrintableAsciiByte(payload[i])) {
+                ok = false;
+                break;
+            }
+            decoded.push_back(static_cast<char>(payload[i]));
+        }
+        if (ok && !decoded.empty()) {
+            out = std::move(decoded);
+            pos = payload_pos + byte_len;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TryReadMarkerRecord(
+    const std::uint8_t* data,
+    std::size_t size,
+    std::size_t& pos,
+    std::string& out_header,
+    std::string& out_accel
+) {
+    static const std::size_t kWidths[3] = {2u, 4u, 1u};
+    for (std::size_t width : kWidths) {
+        std::size_t cursor = pos;
+        std::string header;
+        std::string accel;
+        if (!TryReadLenString(data, size, cursor, width, header)) {
+            continue;
+        }
+        if (!TryReadLenString(data, size, cursor, width, accel)) {
+            continue;
+        }
+        header = TrimCopy(header);
+        accel = TrimCopy(accel);
+        if (!LooksLikeCatiaHeader(header) || !IsShortcutToken(accel)) {
+            continue;
+        }
+        pos = cursor;
+        out_header = std::move(header);
+        out_accel = std::move(accel);
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// JSON helpers for RPC
+// ---------------------------------------------------------------------------
+
+void AddJsonStr(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, std::string_view value) {
+    static const char kEmpty[] = "";
+    const char* data = value.data() != nullptr ? value.data() : kEmpty;
+    yyjson_mut_obj_add_strncpy(doc, obj, key, data, value.size());
+}
+
+yyjson_mut_val* BuildJsonStringArray(yyjson_mut_doc* doc, const std::vector<std::string>& items) {
+    yyjson_mut_val* arr = yyjson_mut_arr(doc);
+    for (const std::string& item : items) {
+        static const char kEmpty[] = "";
+        const char* data = item.data() != nullptr ? item.data() : kEmpty;
+        yyjson_mut_val* str = yyjson_mut_strncpy(doc, data, item.size());
+        yyjson_mut_arr_add_val(arr, str);
+    }
+    return arr;
+}
+
+yyjson_mut_val* BuildCommandJson(yyjson_mut_doc* doc, const CommandRecord& cmd) {
+    yyjson_mut_val* obj = yyjson_mut_obj(doc);
+    AddJsonStr(doc, obj, "header_id", cmd.header_id);
+    AddJsonStr(doc, obj, "title_en", cmd.title_en);
+    AddJsonStr(doc, obj, "title_zh", cmd.title_zh);
+    AddJsonStr(doc, obj, "short_help_en", cmd.short_help_en);
+    AddJsonStr(doc, obj, "short_help_zh", cmd.short_help_zh);
+    AddJsonStr(doc, obj, "icon_name", cmd.icon_name);
+    AddJsonStr(doc, obj, "workbench_id", cmd.workbench_id);
+    AddJsonStr(doc, obj, "accelerator", cmd.accelerator);
+    AddJsonStr(doc, obj, "source_layer", cmd.source_layer);
+    AddJsonStr(doc, obj, "source_file", cmd.source_file);
+    yyjson_mut_obj_add_val(doc, obj, "confidence", yyjson_mut_real(doc, cmd.confidence));
+    yyjson_mut_obj_add_val(doc, obj, "aliases", BuildJsonStringArray(doc, cmd.aliases));
+    return obj;
+}
+
+bool IsOptionalParamsValid(yyjson_val* params) noexcept {
+    return params == nullptr || yyjson_is_null(params) || yyjson_is_obj(params) || yyjson_is_arr(params);
+}
+
+bool ReadOptionalStringArray(
+    yyjson_val* params_obj,
+    const char* key,
+    std::vector<std::string>& out,
+    std::string& out_error
+) {
+    yyjson_val* val = yyjson_obj_get(params_obj, key);
+    if (val == nullptr || yyjson_is_null(val)) {
+        return true;
+    }
+    if (!yyjson_is_arr(val)) {
+        out_error = std::string("Invalid params: '") + key + "' must be an array of strings";
+        return false;
+    }
+    std::size_t idx = 0;
+    std::size_t max = 0;
+    yyjson_val* item = nullptr;
+    yyjson_arr_foreach(val, idx, max, item) {
+        if (!yyjson_is_str(item)) {
+            out_error = std::string("Invalid params: '") + key + "' must be an array of strings";
+            return false;
+        }
+        out.emplace_back(yyjson_get_str(item), yyjson_get_len(item));
+    }
+    return true;
+}
+
+bool ReadOptionalBool(
+    yyjson_val* params_obj,
+    const char* key,
+    bool default_value,
+    bool& out,
+    std::string& out_error
+) {
+    yyjson_val* val = yyjson_obj_get(params_obj, key);
+    if (val == nullptr || yyjson_is_null(val)) {
+        out = default_value;
+        return true;
+    }
+    if (!yyjson_is_bool(val)) {
+        out_error = std::string("Invalid params: '") + key + "' must be a boolean";
+        return false;
+    }
+    out = yyjson_get_bool(val);
+    return true;
+}
+
+bool ReadOptionalString(
+    yyjson_val* params_obj,
+    const char* key,
+    std::string& out,
+    std::string& out_error
+) {
+    yyjson_val* val = yyjson_obj_get(params_obj, key);
+    if (val == nullptr || yyjson_is_null(val)) {
+        out.clear();
+        return true;
+    }
+    if (!yyjson_is_str(val)) {
+        out_error = std::string("Invalid params: '") + key + "' must be a string";
+        return false;
+    }
+    out.assign(yyjson_get_str(val), yyjson_get_len(val));
+    return true;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Pure helper implementations
+// ---------------------------------------------------------------------------
+
+std::string DecodeCatiaTextToUtf8(std::string_view raw_bytes) {
+    std::string_view text = raw_bytes;
+    if (text.size() >= 3u &&
+        static_cast<unsigned char>(text[0]) == 0xEFu &&
+        static_cast<unsigned char>(text[1]) == 0xBBu &&
+        static_cast<unsigned char>(text[2]) == 0xBFu) {
+        text.remove_prefix(3u);
+    }
+    if (text.empty()) {
+        return {};
+    }
+
+    {
+        std::wstring wide;
+        if (Utf8ToWide(text, wide)) {
+            return std::string(text);
+        }
+    }
+
+    std::string out;
+    if (ConvertWithCodePage(936u, MB_ERR_INVALID_CHARS, text, out)) {
+        return out;
+    }
+    if (ConvertWithCodePage(932u, MB_ERR_INVALID_CHARS, text, out)) {
+        return out;
+    }
+    if (ConvertWithCodePage(1252u, 0u, text, out)) {
+        return out;
+    }
+    return std::string(text);
+}
+
+CatEnvPaths ParseCatEnvText(std::string_view text) {
+    CatEnvPaths result;
+    std::map<std::string, std::string> raw_env;
+
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        std::size_t line_end = text.find('\n', pos);
+        if (line_end == std::string_view::npos) {
+            line_end = text.size();
+        }
+        std::string_view line = text.substr(pos, line_end - pos);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1u);
+        }
+        const std::string_view trimmed = TrimAsciiWs(line);
+        if (!trimmed.empty() && trimmed.front() != '#' && trimmed.front() != '!') {
+            const std::size_t eq = trimmed.find('=');
+            if (eq != std::string_view::npos) {
+                const std::string key = TrimCopy(trimmed.substr(0, eq));
+                std::string value = TrimCopy(trimmed.substr(eq + 1u));
+                if (value.size() >= 2u && value.front() == '"' && value.back() == '"') {
+                    value = value.substr(1u, value.size() - 2u);
+                }
+                if (!key.empty()) {
+                    raw_env[ToUpperAscii(key)] = std::move(value);
+                }
+            }
+        }
+        if (line_end == text.size()) {
+            break;
+        }
+        pos = line_end + 1u;
+    }
+
+    auto expand = [&](auto&& self, std::string_view value, int depth) -> std::string {
+        if (depth >= kMaxEnvExpansionDepth) {
+            return std::string(value);
+        }
+        std::string out;
+        std::size_t i = 0;
+        while (i < value.size()) {
+            if (value[i] != '%') {
+                out.push_back(value[i]);
+                ++i;
+                continue;
+            }
+            const std::size_t close = value.find('%', i + 1u);
+            if (close == std::string_view::npos) {
+                out.append(value.substr(i));
+                break;
+            }
+            if (close == i + 1u) {
+                out.push_back('%');
+                i = close + 1u;
+                continue;
+            }
+            const std::string name(value.substr(i + 1u, close - i - 1u));
+            const std::string upper_name = ToUpperAscii(name);
+            std::string replacement;
+            bool found = false;
+            const auto env_it = raw_env.find(upper_name);
+            if (env_it != raw_env.end()) {
+                replacement = env_it->second;
+                found = true;
+            } else {
+                std::wstring wide_name;
+                if (Utf8ToWide(name, wide_name)) {
+                    const DWORD needed = GetEnvironmentVariableW(wide_name.c_str(), nullptr, 0);
+                    if (needed > 0) {
+                        std::wstring buffer(static_cast<std::size_t>(needed), L'\0');
+                        const DWORD written = GetEnvironmentVariableW(wide_name.c_str(), buffer.data(), needed);
+                        if (written > 0 && written < needed) {
+                            buffer.resize(static_cast<std::size_t>(written));
+                            replacement = WideToUtf8(buffer);
+                            found = true;
+                        }
+                    }
+                }
+            }
+            if (found) {
+                out.append(self(self, replacement, depth + 1));
+            } else {
+                out.append(value.substr(i, close - i + 1u));
+            }
+            i = close + 1u;
+        }
+        return out;
+    };
+
+    auto split_paths = [&](const char* key_upper) {
+        std::vector<std::string> paths;
+        const auto it = raw_env.find(key_upper);
+        if (it == raw_env.end()) {
+            return paths;
+        }
+        const std::string expanded = expand(expand, it->second, 0);
+        std::size_t start = 0;
+        while (start <= expanded.size()) {
+            std::size_t semi = expanded.find(';', start);
+            if (semi == std::string::npos) {
+                semi = expanded.size();
+            }
+            std::string_view piece = TrimAsciiWs(std::string_view(expanded).substr(start, semi - start));
+            if (piece.size() >= 2u && piece.front() == '"' && piece.back() == '"') {
+                piece = piece.substr(1u, piece.size() - 2u);
+            }
+            if (!piece.empty()) {
+                paths.emplace_back(piece);
+            }
+            if (semi == expanded.size()) {
+                break;
+            }
+            start = semi + 1u;
+        }
+        return paths;
+    };
+
+    result.install_roots = split_paths("CATINSTALLPATH");
+    result.msg_catalog_paths = split_paths("CATMSGCATALOGPATH");
+    result.dict_paths = split_paths("CATDICTIONARYPATH");
+    result.user_setting_paths = split_paths("CATUSERSETTINGPATH");
+    return result;
+}
+
+std::vector<CatKvEntry> ParseCatKvText(std::string_view utf8_text) {
+    std::vector<CatKvEntry> entries;
+    const std::size_t size = utf8_text.size();
+    std::size_t i = 0;
+
+    auto skip_ws = [&]() {
+        while (i < size && IsAsciiSpace(utf8_text[i])) {
+            ++i;
+        }
+    };
+    auto skip_line_comment = [&]() {
+        while (i < size && utf8_text[i] != '\n') {
+            ++i;
+        }
+    };
+    auto skip_block_comment = [&]() {
+        i += 2u;
+        while (i + 1u < size && !(utf8_text[i] == '*' && utf8_text[i + 1u] == '/')) {
+            ++i;
+        }
+        if (i + 1u < size) {
+            i += 2u;
+        } else {
+            i = size;
+        }
+    };
+
+    while (i < size) {
+        skip_ws();
+        if (i >= size) {
+            break;
+        }
+        if (utf8_text[i] == '/' && i + 1u < size && utf8_text[i + 1u] == '/') {
+            skip_line_comment();
+            continue;
+        }
+        if (utf8_text[i] == '/' && i + 1u < size && utf8_text[i + 1u] == '*') {
+            skip_block_comment();
+            continue;
+        }
+        if (utf8_text[i] == ';') {
+            ++i;
+            continue;
+        }
+
+        const std::size_t key_start = i;
+        while (i < size) {
+            const char ch = utf8_text[i];
+            if (ch == '=' || ch == ';' || IsAsciiSpace(ch)) {
+                break;
+            }
+            if (ch == '/' && i + 1u < size && (utf8_text[i + 1u] == '/' || utf8_text[i + 1u] == '*')) {
+                break;
+            }
+            ++i;
+        }
+        const std::string key = TrimCopy(utf8_text.substr(key_start, i - key_start));
+        skip_ws();
+        if (i >= size || utf8_text[i] != '=') {
+            while (i < size && utf8_text[i] != ';' && utf8_text[i] != '\n') {
+                ++i;
+            }
+            if (i < size && utf8_text[i] == ';') {
+                ++i;
+            }
+            continue;
+        }
+        ++i; // consume '='
+
+        std::string value;
+        while (i < size) {
+            skip_ws();
+            if (i >= size) {
+                break;
+            }
+            const char ch = utf8_text[i];
+            if (ch == ';') {
+                ++i;
+                break;
+            }
+            if (ch == '/' && i + 1u < size && utf8_text[i + 1u] == '/') {
+                skip_line_comment();
+                continue;
+            }
+            if (ch == '/' && i + 1u < size && utf8_text[i + 1u] == '*') {
+                skip_block_comment();
+                continue;
+            }
+            if (ch == '"') {
+                ++i;
+                while (i < size) {
+                    const char cur = utf8_text[i];
+                    if (cur == '\\' && i + 1u < size) {
+                        const char esc = utf8_text[i + 1u];
+                        i += 2u;
+                        switch (esc) {
+                        case 'n':
+                            value.push_back('\n');
+                            break;
+                        case 't':
+                            value.push_back('\t');
+                            break;
+                        case 'r':
+                            value.push_back('\r');
+                            break;
+                        case '"':
+                            value.push_back('"');
+                            break;
+                        case '\\':
+                            value.push_back('\\');
+                            break;
+                        default:
+                            value.push_back(esc);
+                            break;
+                        }
+                        continue;
+                    }
+                    if (cur == '"') {
+                        ++i;
+                        break;
+                    }
+                    value.push_back(cur);
+                    ++i;
+                }
+                continue;
+            }
+
+            const std::size_t token_start = i;
+            while (i < size) {
+                const char cur = utf8_text[i];
+                if (cur == ';' || IsAsciiSpace(cur)) {
+                    break;
+                }
+                if (cur == '/' && i + 1u < size && (utf8_text[i + 1u] == '/' || utf8_text[i + 1u] == '*')) {
+                    break;
+                }
+                ++i;
+            }
+            if (i > token_start) {
+                value.append(utf8_text.substr(token_start, i - token_start));
+            }
+            while (i < size && utf8_text[i] != ';' && utf8_text[i] != '\n') {
+                ++i;
+            }
+            if (i < size && utf8_text[i] == ';') {
+                ++i;
+            }
+            break;
+        }
+
+        if (!key.empty()) {
+            entries.push_back(CatKvEntry{key, value});
+        }
+    }
+    return entries;
+}
+
+std::vector<ExtractedShortcut> ParseBinaryCatSettingsAccelerators(std::span<const std::uint8_t> bytes) {
+    std::vector<ExtractedShortcut> results;
+    std::set<std::pair<std::string, std::string>> seen;
+
+    const std::uint8_t* data = bytes.data();
+    const std::size_t size = bytes.size();
+
+    static const std::uint8_t kMarker1[6] = {0xE0u, 0x02u, 0x00u, 0x00u, 0x00u, 0x00u};
+    static const std::uint8_t kMarker2[6] = {0xA0u, 0x02u, 0x00u, 0x00u, 0x00u, 0x00u};
+
+    std::size_t i = 0;
+    while (i + 6u <= size) {
+        bool is_marker = true;
+        for (std::size_t k = 0; k < 6u; ++k) {
+            const std::uint8_t value = data[i + k];
+            if (value != kMarker1[k] && value != kMarker2[k]) {
+                is_marker = false;
+                break;
+            }
+        }
+        if (is_marker) {
+            std::size_t cursor = i + 6u;
+            std::string header;
+            std::string accel;
+            if (TryReadMarkerRecord(data, size, cursor, header, accel)) {
+                if (seen.emplace(header, accel).second) {
+                    results.push_back(ExtractedShortcut{std::move(header), std::move(accel)});
+                }
+                i = cursor;
+                continue;
+            }
+        }
+        ++i;
+    }
+
+    struct PrintableRun {
+        std::size_t start = 0;
+        std::size_t end = 0;
+        std::string text;
+    };
+    std::vector<PrintableRun> runs;
+    std::size_t j = 0;
+    while (j < size) {
+        if (!IsPrintableAsciiByte(data[j])) {
+            ++j;
+            continue;
+        }
+        const std::size_t start = j;
+        while (j < size && IsPrintableAsciiByte(data[j])) {
+            ++j;
+        }
+        const std::size_t len = j - start;
+        if (len >= 6u && len <= 80u) {
+            runs.push_back(PrintableRun{start, j, std::string(reinterpret_cast<const char*>(data + start), len)});
+        }
+    }
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+        if (!LooksLikeCatiaHeader(runs[r].text)) {
+            continue;
+        }
+        for (std::size_t q = r + 1u; q < runs.size() && q <= r + 4u; ++q) {
+            const std::size_t gap = runs[q].start - runs[r].end;
+            if (gap > 96u) {
+                break;
+            }
+            if (IsShortcutToken(runs[q].text)) {
+                if (seen.emplace(runs[r].text, runs[q].text).second) {
+                    results.push_back(ExtractedShortcut{runs[r].text, runs[q].text});
+                }
+                break;
+            }
+        }
+    }
+    return results;
+}
+
+std::vector<std::string> ExtractDicHeaders(std::string_view text) {
+    std::vector<std::string> headers;
+    std::set<std::string> seen;
+
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        std::size_t line_end = text.find('\n', pos);
+        if (line_end == std::string_view::npos) {
+            line_end = text.size();
+        }
+        std::string_view line = text.substr(pos, line_end - pos);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1u);
+        }
+        const std::size_t line_comment = line.find("//");
+        if (line_comment != std::string_view::npos) {
+            line = line.substr(0, line_comment);
+        }
+        const std::size_t hash_comment = line.find('#');
+        if (hash_comment != std::string_view::npos) {
+            line = line.substr(0, hash_comment);
+        }
+
+        std::size_t i = 0;
+        while (i < line.size()) {
+            while (i < line.size() && !IsHeaderChar(line[i])) {
+                ++i;
+            }
+            const std::size_t token_start = i;
+            while (i < line.size() && IsHeaderChar(line[i])) {
+                ++i;
+            }
+            if (i > token_start) {
+                const std::string_view token = line.substr(token_start, i - token_start);
+                if (LooksLikeCatiaHeader(token)) {
+                    std::string value(token);
+                    if (seen.insert(value).second) {
+                        headers.push_back(std::move(value));
+                    }
+                }
+            }
+        }
+
+        if (line_end == text.size()) {
+            break;
+        }
+        pos = line_end + 1u;
+    }
+    return headers;
+}
+
+std::vector<std::string> ExtractDllAsciiHeaders(std::span<const std::uint8_t> bytes) {
+    std::vector<std::string> headers;
+    std::set<std::string> seen;
+    const std::uint8_t* data = bytes.data();
+    const std::size_t size = bytes.size();
+
+    std::size_t i = 0;
+    while (i < size) {
+        if (!IsPrintableAsciiByte(data[i])) {
+            ++i;
+            continue;
+        }
+        const std::size_t start = i;
+        while (i < size && IsPrintableAsciiByte(data[i])) {
+            ++i;
+        }
+        const std::size_t len = i - start;
+        if (len >= 6u && len <= 80u) {
+            const std::string_view token(reinterpret_cast<const char*>(data + start), len);
+            if (LooksLikeCatiaHeader(token)) {
+                std::string value(token);
+                if (seen.insert(value).second) {
+                    headers.push_back(std::move(value));
+                }
+            }
+        }
+    }
+    return headers;
+}
+
+std::size_t CountUtf8Codepoints(std::string_view s) {
+    std::size_t count = 0;
+    for (char ch : s) {
+        if ((static_cast<unsigned char>(ch) & 0xC0u) != 0x80u) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::string QuoteFts5Term(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 2u);
+    out.push_back('"');
+    for (char ch : s) {
+        if (ch == '"') {
+            out.push_back('"');
+        }
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// CommandCatalog
+// ---------------------------------------------------------------------------
+
+CommandCatalog::CommandCatalog(std::string db_path)
+    : db_path_(std::move(db_path)) {}
+
+CommandCatalog::~CommandCatalog() {
+    Close();
+}
+
+bool CommandCatalog::Open(std::string* out_error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (open_ && db_ != nullptr) {
+        return true;
+    }
+    if (db_path_.empty()) {
+        SetError(out_error, "Catalog database path is empty");
+        return false;
+    }
+
+    if (db_path_ != ":memory:") {
+        const std::filesystem::path db_file = PathFromUtf8(db_path_);
+        if (db_file.empty()) {
+            SetError(out_error, "Invalid catalog database path");
+            return false;
+        }
+        const std::filesystem::path parent = db_file.parent_path();
+        if (!parent.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(parent, ec);
+            if (ec) {
+                SetError(out_error, "Failed to create catalog database directory: " + ec.message());
+                return false;
+            }
+        }
+    }
+
+    sqlite3* db = nullptr;
+    const int open_rc = sqlite3_open_v2(
+        db_path_.c_str(),
+        &db,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+        nullptr
+    );
+    if (open_rc != SQLITE_OK) {
+        const std::string message = db != nullptr ? std::string(sqlite3_errmsg(db)) : std::string("sqlite3_open_v2 failed");
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        SetError(out_error, "Failed to open catalog database: " + message);
+        return false;
+    }
+    db_ = db;
+
+    static const char* const kPragmas[] = {
+        "PRAGMA journal_mode = WAL;",
+        "PRAGMA synchronous = NORMAL;",
+        "PRAGMA cache_size = -1024;",
+        "PRAGMA temp_store = MEMORY;",
+        "PRAGMA foreign_keys = ON;",
+    };
+    for (const char* pragma_sql : kPragmas) {
+        std::string pragma_error;
+        if (!ExecSql(db_, pragma_sql, &pragma_error)) {
+            sqlite3_close(db_);
+            db_ = nullptr;
+            open_ = false;
+            SetError(out_error, "Failed to configure catalog database: " + pragma_error);
+            return false;
+        }
+    }
+
+    std::string schema_error;
+    if (!ExecSql(db_, kSchemaSql, &schema_error)) {
+        sqlite3_close(db_);
+        db_ = nullptr;
+        open_ = false;
+        SetError(out_error, "Failed to initialize catalog schema: " + schema_error);
+        return false;
+    }
+
+    open_ = true;
+    return true;
+}
+
+void CommandCatalog::Close() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (db_ != nullptr) {
+        sqlite3_close(db_);
+        db_ = nullptr;
+    }
+    open_ = false;
+}
+
+bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::string* out_error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto start_time = std::chrono::steady_clock::now();
+
+    if (!open_ || db_ == nullptr) {
+        SetError(out_error, "Catalog is not open");
+        return false;
+    }
+
+    ScanStats stats;
+    std::vector<std::string> install_roots = opts.install_roots;
+    std::vector<std::string> msg_catalog_paths;
+    std::vector<std::string> dict_paths;
+    std::vector<std::string> settings_dirs = opts.settings_dirs;
+
+    for (const std::string& raw_env_file : opts.env_files) {
+        const std::string env_file = TrimCopy(raw_env_file);
+        if (env_file.empty()) {
+            continue;
+        }
+        std::vector<std::uint8_t> bytes;
+        std::string read_error;
+        if (!ReadFileBytes(env_file, kMaxTextFileBytes, bytes, &read_error)) {
+            stats.warnings.push_back("Skipped env file '" + env_file + "': " + read_error);
+            continue;
+        }
+        ++stats.files_scanned;
+        std::string_view raw;
+        if (!bytes.empty()) {
+            raw = std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        }
+        const std::string text = DecodeCatiaTextToUtf8(raw);
+        const CatEnvPaths env_paths = ParseCatEnvText(text);
+        install_roots.insert(install_roots.end(), env_paths.install_roots.begin(), env_paths.install_roots.end());
+        msg_catalog_paths.insert(msg_catalog_paths.end(), env_paths.msg_catalog_paths.begin(), env_paths.msg_catalog_paths.end());
+        dict_paths.insert(dict_paths.end(), env_paths.dict_paths.begin(), env_paths.dict_paths.end());
+        settings_dirs.insert(settings_dirs.end(), env_paths.user_setting_paths.begin(), env_paths.user_setting_paths.end());
+    }
+
+    auto normalize_list = [](const std::vector<std::string>& input) {
+        std::vector<std::string> out;
+        std::set<std::string> seen;
+        for (const std::string& raw_item : input) {
+            std::string item = TrimCopy(raw_item);
+            if (item.size() >= 2u && item.front() == '"' && item.back() == '"') {
+                item = item.substr(1u, item.size() - 2u);
+            }
+            item = TrimCopy(item);
+            if (item.empty()) {
+                continue;
+            }
+            if (seen.insert(ToLowerAscii(item)).second) {
+                out.push_back(std::move(item));
+            }
+        }
+        return out;
+    };
+
+    install_roots = normalize_list(install_roots);
+    msg_catalog_paths = normalize_list(msg_catalog_paths);
+    dict_paths = normalize_list(dict_paths);
+    settings_dirs = normalize_list(settings_dirs);
+
+    AggMap agg;
+    std::vector<std::tuple<std::string, std::string, std::string>> shortcuts;
+    std::set<std::tuple<std::string, std::string, std::string>> seen_shortcuts;
+    std::set<std::string> seen_files;
+    std::set<std::string> seen_roots;
+
+    auto process_file = [&](const std::string& path_utf8) {
+        const std::string file_name = FileNameFromPath(path_utf8);
+        const std::string lower_name = ToLowerAscii(file_name);
+        const bool is_catnls = EndsWith(lower_name, ".catnls");
+        const bool is_catrsc = EndsWith(lower_name, ".catrsc");
+        const bool is_dic = EndsWith(lower_name, ".dic");
+        const bool is_settings = EndsWith(lower_name, ".catsettings");
+        const bool is_dll = EndsWith(lower_name, ".dll");
+        if (!is_catnls && !is_catrsc && !is_dic && !is_settings && !is_dll) {
+            return;
+        }
+        if (is_dll) {
+            if (!opts.scan_dlls || !IsCodeBinDllPath(path_utf8)) {
+                return;
+            }
+        }
+        if (!seen_files.insert(ToLowerAscii(path_utf8)).second) {
+            return;
+        }
+
+        std::vector<std::uint8_t> bytes;
+        std::string read_error;
+        if (is_dll) {
+            if (!ReadFileBytes(path_utf8, opts.max_dll_bytes, bytes, &read_error)) {
+                stats.warnings.push_back("Skipped DLL '" + path_utf8 + "': " + read_error);
+                return;
+            }
+            ++stats.files_scanned;
+            const std::vector<std::string> headers =
+                ExtractDllAsciiHeaders(std::span<const std::uint8_t>(bytes.data(), bytes.size()));
+            for (const std::string& header : headers) {
+                int prev = 0;
+                TouchCommand(agg, header, kLayerDll, kConfidenceDll, path_utf8, std::string(), kPriorityDll, prev);
+            }
+            return;
+        }
+
+        if (!ReadFileBytes(path_utf8, kMaxTextFileBytes, bytes, &read_error)) {
+            stats.warnings.push_back("Skipped file '" + path_utf8 + "': " + read_error);
+            return;
+        }
+        ++stats.files_scanned;
+
+        if (is_settings) {
+            const std::vector<ExtractedShortcut> parsed = ParseBinaryCatSettingsAccelerators(
+                std::span<const std::uint8_t>(bytes.data(), bytes.size())
+            );
+            for (const ExtractedShortcut& shortcut : parsed) {
+                if (shortcut.header_id.empty() || shortcut.accelerator.empty()) {
+                    continue;
+                }
+                auto key = std::make_tuple(shortcut.header_id, shortcut.accelerator, path_utf8);
+                if (seen_shortcuts.insert(key).second) {
+                    shortcuts.push_back(std::move(key));
+                }
+            }
+            return;
+        }
+
+        std::string_view raw;
+        if (!bytes.empty()) {
+            raw = std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        }
+        const std::string text = DecodeCatiaTextToUtf8(raw);
+
+        if (is_catnls) {
+            ApplyCatalogEntries(
+                agg,
+                text,
+                IsChineseDirPath(path_utf8),
+                path_utf8,
+                WorkbenchFromPath(path_utf8),
+                kLayerCatNls,
+                kConfidenceCatNls,
+                kPriorityCatNls,
+                false
+            );
+        } else if (is_catrsc) {
+            const bool is_alias_file = EndsWith(lower_name, "alias.catrsc");
+            ApplyCatalogEntries(
+                agg,
+                text,
+                IsChineseDirPath(path_utf8),
+                path_utf8,
+                WorkbenchFromPath(path_utf8),
+                kLayerCatRsc,
+                kConfidenceCatRsc,
+                kPriorityCatRsc,
+                is_alias_file
+            );
+        } else if (is_dic) {
+            const std::vector<std::string> headers = ExtractDicHeaders(text);
+            for (const std::string& header : headers) {
+                int prev = 0;
+                TouchCommand(agg, header, kLayerDic, kConfidenceDic, path_utf8, std::string(), kPriorityDic, prev);
+            }
+        }
+    };
+
+    auto scan_root = [&](const std::string& root) {
+        if (root.empty()) {
+            return;
+        }
+        if (!seen_roots.insert(ToLowerAscii(root)).second) {
+            return;
+        }
+        const std::filesystem::path root_path = PathFromUtf8(root);
+        std::error_code ec;
+        if (root_path.empty() || !std::filesystem::is_directory(root_path, ec) || ec) {
+            stats.warnings.push_back("Root not found or not a directory: " + root);
+            return;
+        }
+        stats.scanned_roots.push_back(root);
+
+        std::filesystem::recursive_directory_iterator it(
+            root_path,
+            std::filesystem::directory_options::skip_permission_denied,
+            ec
+        );
+        if (ec) {
+            stats.warnings.push_back("Failed to enumerate root '" + root + "': " + ec.message());
+            return;
+        }
+        const std::filesystem::recursive_directory_iterator end;
+        while (it != end) {
+            std::error_code entry_ec;
+            if (it->is_regular_file(entry_ec) && !entry_ec) {
+                const std::string file_utf8 = WideToUtf8(it->path().wstring());
+                if (!file_utf8.empty()) {
+                    process_file(file_utf8);
+                }
+            }
+            it.increment(ec);
+            if (ec) {
+                stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + ec.message());
+                break;
+            }
+        }
+    };
+
+    for (const std::string& root : install_roots) {
+        scan_root(root);
+    }
+    for (const std::string& root : msg_catalog_paths) {
+        scan_root(root);
+    }
+    for (const std::string& root : dict_paths) {
+        scan_root(root);
+    }
+    for (const std::string& root : settings_dirs) {
+        scan_root(root);
+    }
+
+    const std::string last_scan_utc = NowUtcIso8601();
+    std::string install_roots_joined;
+    for (std::size_t i = 0; i < install_roots.size(); ++i) {
+        if (i > 0u) {
+            install_roots_joined.push_back('\n');
+        }
+        install_roots_joined.append(install_roots[i]);
+    }
+
+    std::string tx_error;
+    if (!ExecSql(db_, "BEGIN IMMEDIATE;", &tx_error)) {
+        SetError(out_error, "Failed to begin catalog transaction: " + tx_error);
+        return false;
+    }
+
+    bool tx_ok = true;
+    {
+        if (opts.full_rebuild) {
+            if (!ExecSql(
+                    db_,
+                    "DELETE FROM commands; DELETE FROM command_aliases; DELETE FROM user_shortcuts; DELETE FROM commands_fts;",
+                    &tx_error)) {
+                tx_ok = false;
+            }
+        }
+
+        SqliteStmt command_stmt;
+        if (tx_ok && !command_stmt.Prepare(db_, kInsertCommandSql, &tx_error)) {
+            tx_ok = false;
+        }
+        if (tx_ok) {
+            for (const auto& kv : agg) {
+                const AggregatedCommand& item = kv.second;
+                sqlite3_stmt* stmt = command_stmt.get();
+                sqlite3_reset(stmt);
+                sqlite3_clear_bindings(stmt);
+                BindText(stmt, 1, item.rec.header_id);
+                BindText(stmt, 2, item.rec.title_en);
+                BindText(stmt, 3, item.rec.title_zh);
+                BindText(stmt, 4, item.rec.short_help_en);
+                BindText(stmt, 5, item.rec.short_help_zh);
+                BindText(stmt, 6, item.rec.icon_name);
+                BindText(stmt, 7, item.rec.workbench_id);
+                BindText(stmt, 8, item.rec.accelerator);
+                BindText(stmt, 9, item.rec.source_layer);
+                BindText(stmt, 10, item.rec.source_file);
+                sqlite3_bind_double(stmt, 11, item.rec.confidence);
+                if (sqlite3_step(stmt) != SQLITE_DONE) {
+                    tx_error = sqlite3_errmsg(db_);
+                    tx_ok = false;
+                    break;
+                }
+            }
+        }
+
+        SqliteStmt alias_stmt;
+        if (tx_ok && !alias_stmt.Prepare(db_, kInsertAliasSql, &tx_error)) {
+            tx_ok = false;
+        }
+        if (tx_ok) {
+            for (const auto& kv : agg) {
+                const AggregatedCommand& item = kv.second;
+                for (const std::string& alias : item.aliases) {
+                    sqlite3_stmt* stmt = alias_stmt.get();
+                    sqlite3_reset(stmt);
+                    sqlite3_clear_bindings(stmt);
+                    BindText(stmt, 1, item.rec.header_id);
+                    BindText(stmt, 2, alias);
+                    if (sqlite3_step(stmt) != SQLITE_DONE) {
+                        tx_error = sqlite3_errmsg(db_);
+                        tx_ok = false;
+                        break;
+                    }
+                }
+                if (!tx_ok) {
+                    break;
+                }
+            }
+        }
+
+        SqliteStmt shortcut_stmt;
+        if (tx_ok && !shortcut_stmt.Prepare(db_, kInsertShortcutSql, &tx_error)) {
+            tx_ok = false;
+        }
+        if (tx_ok) {
+            for (const auto& shortcut : shortcuts) {
+                sqlite3_stmt* stmt = shortcut_stmt.get();
+                sqlite3_reset(stmt);
+                sqlite3_clear_bindings(stmt);
+                BindText(stmt, 1, std::get<0>(shortcut));
+                BindText(stmt, 2, std::get<1>(shortcut));
+                BindText(stmt, 3, std::get<2>(shortcut));
+                if (sqlite3_step(stmt) != SQLITE_DONE) {
+                    tx_error = sqlite3_errmsg(db_);
+                    tx_ok = false;
+                    break;
+                }
+            }
+        }
+
+        if (tx_ok && !ExecSql(db_, kRebuildFtsSql, &tx_error)) {
+            tx_ok = false;
+        }
+
+        SqliteStmt meta_stmt;
+        if (tx_ok && !meta_stmt.Prepare(db_, kUpsertMetaSql, &tx_error)) {
+            tx_ok = false;
+        }
+        if (tx_ok) {
+            if (!WriteMeta(meta_stmt.get(), "last_scan_utc", last_scan_utc) ||
+                !WriteMeta(meta_stmt.get(), "install_roots", install_roots_joined)) {
+                tx_error = sqlite3_errmsg(db_);
+                tx_ok = false;
+            }
+        }
+
+        if (tx_ok) {
+            stats.commands_total = QueryCount(db_, "SELECT COUNT(*) FROM commands;");
+            stats.aliases_total = QueryCount(db_, "SELECT COUNT(*) FROM command_aliases;");
+            stats.shortcuts_total = QueryCount(db_, "SELECT COUNT(*) FROM user_shortcuts;");
+        }
+    }
+
+    if (!tx_ok) {
+        ExecSql(db_, "ROLLBACK;");
+        SetError(out_error, "Catalog scan failed: " + tx_error);
+        return false;
+    }
+    if (!ExecSql(db_, "COMMIT;", &tx_error)) {
+        ExecSql(db_, "ROLLBACK;");
+        SetError(out_error, "Failed to commit catalog scan: " + tx_error);
+        return false;
+    }
+
+    const auto end_time = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+    stats.elapsed_ms = elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0u;
+
+    if (out_stats != nullptr) {
+        *out_stats = std::move(stats);
+    }
+    return true;
+}
+
+std::optional<CommandRecord> CommandCatalog::GetByHeaderId(std::string_view header_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!open_ || db_ == nullptr || header_id.empty()) {
+        return std::nullopt;
+    }
+    const std::string sql =
+        std::string("SELECT ") + kCommandSelectCols +
+        " FROM commands c WHERE c.header_id = ? COLLATE NOCASE LIMIT 1;";
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db_, sql.c_str())) {
+        return std::nullopt;
+    }
+    BindText(stmt.get(), 1, header_id);
+    if (sqlite3_step(stmt.get()) != SQLITE_ROW) {
+        return std::nullopt;
+    }
+    CommandRecord rec = ReadCommandRow(stmt.get());
+    rec.aliases = FetchAliases(db_, rec.header_id);
+    return rec;
+}
+
+std::vector<SearchHit> CommandCatalog::Search(
+    std::string_view query,
+    std::string_view active_workbench,
+    std::size_t limit
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<SearchHit> hits;
+    if (!open_ || db_ == nullptr || limit == 0u) {
+        return hits;
+    }
+    const std::string trimmed(TrimAsciiWs(query));
+    if (trimmed.empty()) {
+        return hits;
+    }
+
+    const std::size_t fetch_cap = (limit > 400u) ? 2000u : (limit * 5u + 50u);
+    const int fetch_limit = static_cast<int>(fetch_cap);
+
+    struct Candidate {
+        CommandRecord rec;
+        bool via_fts = false;
+        bool via_like = false;
+    };
+    std::map<std::string, Candidate> candidates;
+
+    auto add_row = [&candidates](sqlite3_stmt* stmt, bool via_fts, bool via_like) {
+        CommandRecord rec = ReadCommandRow(stmt);
+        const auto it = candidates.find(rec.header_id);
+        if (it == candidates.end()) {
+            Candidate candidate;
+            candidate.rec = std::move(rec);
+            candidate.via_fts = via_fts;
+            candidate.via_like = via_like;
+            candidates.emplace(candidate.rec.header_id, std::move(candidate));
+        } else {
+            if (via_fts) {
+                it->second.via_fts = true;
+            }
+            if (via_like) {
+                it->second.via_like = true;
+            }
+        }
+    };
+
+    auto exec_query = [&](const std::string& sql, const std::vector<std::string>& binds, int int_limit, bool via_fts, bool via_like) {
+        SqliteStmt stmt;
+        if (!stmt.Prepare(db_, sql.c_str())) {
+            return;
+        }
+        int bind_index = 1;
+        for (const std::string& value : binds) {
+            BindText(stmt.get(), bind_index, value);
+            ++bind_index;
+        }
+        if (int_limit > 0) {
+            sqlite3_bind_int(stmt.get(), bind_index, int_limit);
+        }
+        while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+            add_row(stmt.get(), via_fts, via_like);
+        }
+    };
+
+    const std::string cols(kCommandSelectCols);
+
+    exec_query(
+        "SELECT " + cols + " FROM commands c WHERE c.header_id = ? COLLATE NOCASE LIMIT ?",
+        {trimmed},
+        5,
+        false,
+        false
+    );
+
+    exec_query(
+        "SELECT " + cols +
+            " FROM commands c WHERE c.title_zh = ? COLLATE NOCASE OR c.title_en = ? COLLATE NOCASE"
+            " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias = ? COLLATE NOCASE)"
+            " LIMIT ?",
+        {trimmed, trimmed, trimmed},
+        fetch_limit,
+        false,
+        false
+    );
+
+    const std::string prefix_pattern = EscapeLike(trimmed) + "%";
+    exec_query(
+        "SELECT " + cols +
+            " FROM commands c WHERE c.header_id LIKE ? ESCAPE '\\'"
+            " OR c.title_zh LIKE ? ESCAPE '\\'"
+            " OR c.title_en LIKE ? ESCAPE '\\'"
+            " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias LIKE ? ESCAPE '\\')"
+            " LIMIT ?",
+        {prefix_pattern, prefix_pattern, prefix_pattern, prefix_pattern},
+        fetch_limit,
+        false,
+        false
+    );
+
+    if (CountUtf8Codepoints(trimmed) >= 3u) {
+        const std::string fts_term = QuoteFts5Term(trimmed);
+        exec_query(
+            "SELECT " + cols +
+                " FROM commands_fts JOIN commands c ON c.header_id = commands_fts.header_id"
+                " WHERE commands_fts MATCH ? ORDER BY bm25(commands_fts) LIMIT ?",
+            {fts_term},
+            fetch_limit,
+            true,
+            false
+        );
+    } else {
+        const std::string like_pattern = "%" + EscapeLike(trimmed) + "%";
+        exec_query(
+            "SELECT " + cols +
+                " FROM commands c WHERE c.header_id LIKE ? ESCAPE '\\'"
+                " OR c.title_zh LIKE ? ESCAPE '\\'"
+                " OR c.title_en LIKE ? ESCAPE '\\'"
+                " OR c.short_help_zh LIKE ? ESCAPE '\\'"
+                " OR c.short_help_en LIKE ? ESCAPE '\\'"
+                " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias LIKE ? ESCAPE '\\')"
+                " LIMIT ?",
+            {like_pattern, like_pattern, like_pattern, like_pattern, like_pattern, like_pattern},
+            fetch_limit,
+            false,
+            true
+        );
+    }
+
+    for (auto& kv : candidates) {
+        Candidate& candidate = kv.second;
+        CommandRecord& rec = candidate.rec;
+        rec.aliases = FetchAliases(db_, rec.header_id);
+
+        int tier = 300;
+        const char* reason = candidate.via_like ? "like_substring" : "substring_match";
+        if (IEqualsAscii(rec.header_id, trimmed)) {
+            tier = 1000;
+            reason = "exact_header_id";
+        } else {
+            bool exact_title_or_alias = IEqualsAscii(rec.title_zh, trimmed) || IEqualsAscii(rec.title_en, trimmed);
+            if (!exact_title_or_alias) {
+                for (const std::string& alias : rec.aliases) {
+                    if (IEqualsAscii(alias, trimmed)) {
+                        exact_title_or_alias = true;
+                        break;
+                    }
+                }
+            }
+            if (exact_title_or_alias) {
+                tier = 800;
+                reason = "exact_title_or_alias";
+            } else {
+                bool prefix = StartsWithAscii(rec.header_id, trimmed) ||
+                              StartsWithAscii(rec.title_zh, trimmed) ||
+                              StartsWithAscii(rec.title_en, trimmed);
+                if (!prefix) {
+                    for (const std::string& alias : rec.aliases) {
+                        if (StartsWithAscii(alias, trimmed)) {
+                            prefix = true;
+                            break;
+                        }
+                    }
+                }
+                if (prefix) {
+                    tier = 600;
+                    reason = "prefix_match";
+                } else if (candidate.via_fts) {
+                    tier = 400;
+                    reason = "fts5_match";
+                }
+            }
+        }
+
+        const bool workbench_match = !active_workbench.empty() && IEqualsAscii(rec.workbench_id, active_workbench);
+        SearchHit hit;
+        hit.score = static_cast<double>(tier) + (workbench_match ? 150.0 : 0.0) + rec.confidence;
+        hit.match_reason = reason;
+        hit.cmd = std::move(rec);
+        hits.push_back(std::move(hit));
+    }
+
+    std::sort(hits.begin(), hits.end(), [](const SearchHit& a, const SearchHit& b) {
+        if (a.score != b.score) {
+            return a.score > b.score;
+        }
+        return a.cmd.header_id < b.cmd.header_id;
+    });
+    if (hits.size() > limit) {
+        hits.resize(limit);
+    }
+    return hits;
+}
+
+CatalogStatus CommandCatalog::GetStatus() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    CatalogStatus status;
+    status.db_path = db_path_;
+    if (!open_ || db_ == nullptr) {
+        return status;
+    }
+    status.open = true;
+    status.commands_count = QueryCount(db_, "SELECT COUNT(*) FROM commands;");
+    status.shortcuts_count = QueryCount(db_, "SELECT COUNT(*) FROM user_shortcuts;");
+    status.last_scan_utc = QueryMeta(db_, "last_scan_utc");
+    const std::string roots = QueryMeta(db_, "install_roots");
+    if (!roots.empty()) {
+        std::size_t start = 0;
+        while (start <= roots.size()) {
+            std::size_t newline = roots.find('\n', start);
+            if (newline == std::string::npos) {
+                newline = roots.size();
+            }
+            std::string item = roots.substr(start, newline - start);
+            if (!item.empty()) {
+                status.install_roots.push_back(std::move(item));
+            }
+            if (newline == roots.size()) {
+                break;
+            }
+            start = newline + 1u;
+        }
+    }
+    return status;
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC registration
+// ---------------------------------------------------------------------------
+
+void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalog& catalog) {
+    dispatcher.RegisterMethod(
+        "catalog.status",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            if (!IsOptionalParamsValid(params)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected object, array, or null"};
+                return resp;
+            }
+            const CatalogStatus status = catalog.GetStatus();
+            yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+            yyjson_mut_obj_add_bool(out_doc, obj, "open", status.open);
+            AddJsonStr(out_doc, obj, "db_path", status.db_path);
+            yyjson_mut_obj_add_uint(out_doc, obj, "commands_count", static_cast<std::uint64_t>(status.commands_count));
+            yyjson_mut_obj_add_uint(out_doc, obj, "shortcuts_count", static_cast<std::uint64_t>(status.shortcuts_count));
+            AddJsonStr(out_doc, obj, "last_scan_utc", status.last_scan_utc);
+            yyjson_mut_obj_add_val(out_doc, obj, "install_roots", BuildJsonStringArray(out_doc, status.install_roots));
+            resp.result = obj;
+            return resp;
+        }
+    );
+
+    dispatcher.RegisterMethod(
+        "catalog.scan",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            ScanOptions opts;
+            if (params != nullptr && !yyjson_is_null(params)) {
+                if (!yyjson_is_obj(params)) {
+                    resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected JSON object"};
+                    return resp;
+                }
+                std::string param_error;
+                if (!ReadOptionalStringArray(params, "install_roots", opts.install_roots, param_error) ||
+                    !ReadOptionalStringArray(params, "env_files", opts.env_files, param_error) ||
+                    !ReadOptionalStringArray(params, "settings_dirs", opts.settings_dirs, param_error) ||
+                    !ReadOptionalBool(params, "full_rebuild", false, opts.full_rebuild, param_error) ||
+                    !ReadOptionalBool(params, "scan_dlls", true, opts.scan_dlls, param_error)) {
+                    resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                    return resp;
+                }
+            }
+            ScanStats stats;
+            std::string scan_error;
+            if (!catalog.Scan(opts, &stats, &scan_error)) {
+                resp.error = rpc::RpcError{
+                    rpc::kInternalError,
+                    scan_error.empty() ? std::string("catalog scan failed") : std::move(scan_error)
+                };
+                return resp;
+            }
+            yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+            yyjson_mut_obj_add_bool(out_doc, obj, "ok", true);
+            yyjson_mut_obj_add_uint(out_doc, obj, "files_scanned", static_cast<std::uint64_t>(stats.files_scanned));
+            yyjson_mut_obj_add_uint(out_doc, obj, "commands_total", static_cast<std::uint64_t>(stats.commands_total));
+            yyjson_mut_obj_add_uint(out_doc, obj, "aliases_total", static_cast<std::uint64_t>(stats.aliases_total));
+            yyjson_mut_obj_add_uint(out_doc, obj, "shortcuts_total", static_cast<std::uint64_t>(stats.shortcuts_total));
+            yyjson_mut_obj_add_uint(out_doc, obj, "elapsed_ms", stats.elapsed_ms);
+            yyjson_mut_obj_add_val(out_doc, obj, "scanned_roots", BuildJsonStringArray(out_doc, stats.scanned_roots));
+            yyjson_mut_obj_add_val(out_doc, obj, "warnings", BuildJsonStringArray(out_doc, stats.warnings));
+            resp.result = obj;
+            return resp;
+        }
+    );
+
+    dispatcher.RegisterMethod(
+        "catalog.search",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            if (params == nullptr || !yyjson_is_obj(params)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected JSON object"};
+                return resp;
+            }
+            yyjson_val* query_val = yyjson_obj_get(params, "query");
+            if (query_val == nullptr || !yyjson_is_str(query_val) || yyjson_get_len(query_val) == 0u) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: 'query' must be a non-empty string"};
+                return resp;
+            }
+            const std::string_view query(yyjson_get_str(query_val), yyjson_get_len(query_val));
+
+            std::string workbench;
+            std::string param_error;
+            if (!ReadOptionalString(params, "workbench_id", workbench, param_error)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                return resp;
+            }
+
+            std::size_t limit = 20u;
+            yyjson_val* limit_val = yyjson_obj_get(params, "limit");
+            if (limit_val != nullptr && !yyjson_is_null(limit_val)) {
+                if (yyjson_is_uint(limit_val)) {
+                    const std::uint64_t raw_limit = yyjson_get_uint(limit_val);
+                    if (raw_limit < 1u) {
+                        limit = 1u;
+                    } else if (raw_limit > 100u) {
+                        limit = 100u;
+                    } else {
+                        limit = static_cast<std::size_t>(raw_limit);
+                    }
+                } else if (yyjson_is_sint(limit_val)) {
+                    const std::int64_t raw_limit = yyjson_get_sint(limit_val);
+                    if (raw_limit < 1) {
+                        limit = 1u;
+                    } else if (raw_limit > 100) {
+                        limit = 100u;
+                    } else {
+                        limit = static_cast<std::size_t>(raw_limit);
+                    }
+                } else {
+                    resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: 'limit' must be an integer"};
+                    return resp;
+                }
+            }
+
+            const std::vector<SearchHit> hits = catalog.Search(query, workbench, limit);
+            yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+            AddJsonStr(out_doc, obj, "query", query);
+            yyjson_mut_val* hits_arr = yyjson_mut_arr(out_doc);
+            for (const SearchHit& hit : hits) {
+                yyjson_mut_val* hit_obj = yyjson_mut_obj(out_doc);
+                yyjson_mut_obj_add_val(out_doc, hit_obj, "command", BuildCommandJson(out_doc, hit.cmd));
+                yyjson_mut_obj_add_val(out_doc, hit_obj, "score", yyjson_mut_real(out_doc, hit.score));
+                AddJsonStr(out_doc, hit_obj, "match_reason", hit.match_reason);
+                yyjson_mut_arr_add_val(hits_arr, hit_obj);
+            }
+            yyjson_mut_obj_add_val(out_doc, obj, "hits", hits_arr);
+            resp.result = obj;
+            return resp;
+        }
+    );
+
+    dispatcher.RegisterMethod(
+        "catalog.get",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            if (params == nullptr || !yyjson_is_obj(params)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected JSON object"};
+                return resp;
+            }
+            yyjson_val* header_val = yyjson_obj_get(params, "header_id");
+            if (header_val == nullptr || !yyjson_is_str(header_val) || yyjson_get_len(header_val) == 0u) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: 'header_id' must be a non-empty string"};
+                return resp;
+            }
+            const std::string_view header_id(yyjson_get_str(header_val), yyjson_get_len(header_val));
+            const std::optional<CommandRecord> record = catalog.GetByHeaderId(header_id);
+
+            yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+            yyjson_mut_obj_add_bool(out_doc, obj, "found", record.has_value());
+            if (record.has_value()) {
+                yyjson_mut_obj_add_val(out_doc, obj, "command", BuildCommandJson(out_doc, *record));
+            }
+            resp.result = obj;
+            return resp;
+        }
+    );
+}
+
+} // namespace uclc::catia

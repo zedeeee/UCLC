@@ -173,6 +173,7 @@ New-Item -ItemType Directory -Path $ahkStage -Force | Out-Null
 $ahkCopyItems = @(
     'UCLC.ahk',
     'Lib',
+    'src',
     'Actions',
     'data',
     'icon',
@@ -185,18 +186,6 @@ foreach ($item in $ahkCopyItems) {
         throw "Required release source item missing: '$item'."
     }
     Copy-Item -LiteralPath $srcPath -Destination $ahkStage -Recurse -Force
-}
-
-$srcShellDir = Join-Path $repoRoot 'src\shell'
-$hasSrcShell = Test-Path -LiteralPath $srcShellDir -PathType Container
-if ($hasSrcShell) {
-    $ahkSrcParent = Join-Path $ahkStage 'src'
-    New-Item -ItemType Directory -Path $ahkSrcParent -Force | Out-Null
-    $ahkSrcShellDest = Join-Path $ahkSrcParent 'shell'
-    if (Test-Path -LiteralPath $ahkSrcShellDest) {
-        Remove-Item -LiteralPath $ahkSrcShellDest -Recurse -Force
-    }
-    Copy-Item -LiteralPath $srcShellDir -Destination $ahkSrcShellDest -Recurse -Force
 }
 
 Copy-NativeCoreBinary -RepoRoot $repoRoot -StageDir $ahkStage
@@ -227,11 +216,15 @@ $ahkRequiredFiles = @(
     'THIRD_PARTY_NOTICES.md',
     'licenses/bifrost/LICENSE.txt',
     'licenses/bifrost/NOTICE.txt',
-    'licenses/yyjson/LICENSE.txt'
+    'licenses/yyjson/LICENSE.txt',
+    'src/shell/RpcClient.ahk',
+    'src/shell/CoreBridge.ahk',
+    'src/shell/ShellBootstrap.ahk',
+    'src/shell/CatiaIntelClient.ahk',
+    'src/kernel/EventBus.ahk',
+    'src/kernel/ModuleHost.ahk',
+    'src/modules/desktop_extras/DesktopExtrasModule.ahk'
 )
-if ($hasSrcShell) {
-    $ahkRequiredFiles += 'src/shell/RpcClient.ahk'
-}
 Assert-StageContents -StageDir $ahkStage -RequiredFiles $ahkRequiredFiles -ForbiddenEntries @($forbiddenEntries + 'UCLC.exe') -EditionLabel 'ahk'
 
 $stagedEntryAhk = Join-Path $ahkStage 'UCLC.ahk'

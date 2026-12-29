@@ -3,7 +3,9 @@ param(
     [string]$AhkPath = '',
     [switch]$SkipUnitTests,
     [switch]$StrictCatch,
-    [switch]$SkipModal
+    [switch]$SkipModal,
+    [switch]$WithNative,
+    [switch]$SkipNative
 )
 
 Set-StrictMode -Version Latest
@@ -110,7 +112,8 @@ Write-Host '[STEP 4] AutoHotkey /validate'
 $validateTargets = @(
     'UCLC.ahk',
     'scripts\pe_factory_cli.ahk',
-    'tests\probes\test_select_parallel_edges.ahk'
+    'tests\probes\test_select_parallel_edges.ahk',
+    'src\shell\RpcClient.ahk'
 )
 foreach ($target in $validateTargets) {
     $targetPath = Join-Path $repoRoot $target
@@ -179,6 +182,41 @@ if ($SkipUnitTests) {
     if ($failed -gt 0) {
         Write-Host "[FAIL] verify.ps1: $failed unit test(s) failed"
         exit 1
+    }
+}
+
+if ($SkipNative) {
+    Write-Host '[STEP 6] native core skipped (-SkipNative)'
+} elseif ($WithNative) {
+    Write-Host '[STEP 6] native core CTest'
+    $thirdPartyRoot = Join-Path $repoRoot 'native\third_party'
+    $hasThirdParty = (
+        (Test-Path -LiteralPath (Join-Path $thirdPartyRoot 'yyjson\yyjson.c') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $thirdPartyRoot 'sqlite\sqlite3.c') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $thirdPartyRoot 'doctest\doctest.h') -PathType Leaf)
+    )
+    $buildNativeScript = Join-Path $PSScriptRoot 'build-native.ps1'
+    if ($hasThirdParty) {
+        & $buildNativeScript -SkipFetch
+    } else {
+        & $buildNativeScript
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] verify.ps1: native core build/test failed (exit $LASTEXITCODE)"
+        exit 1
+    }
+} else {
+    $nativeBuildDir = Join-Path $repoRoot 'native\core\build'
+    $ctestFile = Join-Path $nativeBuildDir 'CTestTestfile.cmake'
+    if ((Test-Path -LiteralPath $ctestFile -PathType Leaf) -and ($null -ne (Get-Command 'ctest' -ErrorAction SilentlyContinue))) {
+        Write-Host '[STEP 6] native core CTest'
+        & ctest --test-dir $nativeBuildDir --output-on-failure
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[FAIL] verify.ps1: native core CTest failed (exit $LASTEXITCODE)"
+            exit 1
+        }
+    } else {
+        Write-Host '[STEP 6] native core skipped (not built; pass -WithNative to build and test)'
     }
 }
 

@@ -2467,7 +2467,8 @@ class SettingsController {
         }
         AppSettings.Calc_Enabled := val
         AppSettings.Calc_Hotkey := hk
-        this.view.SB.SetText("计算器快捷键修改已保存，重载 UCLC 后生效。")
+        this._SyncDesktopExtrasRuntime()
+        this.view.SB.SetText("计算器快捷键修改已保存并立即生效。")
     }
 
     OnCalcHotkeyClear(*) {
@@ -2491,6 +2492,7 @@ class SettingsController {
         }
         AppSettings.Calc_Enabled := 0
         AppSettings.Calc_Hotkey := ""
+        this._SyncDesktopExtrasRuntime()
         this.view.Edit_CalcHotkey.Focus()
         this.view.SB.SetText("已清空计算器热键")
     }
@@ -2523,6 +2525,7 @@ class SettingsController {
         }
         AppSettings.Calc_Enabled := en
         AppSettings.Calc_Hotkey := hk
+        this._SyncDesktopExtrasRuntime()
         return true
     }
 
@@ -2605,6 +2608,7 @@ class SettingsController {
             return false
         }
         AppSettings.Everything_Hotkey := hk
+        this._SyncDesktopExtrasRuntime()
         return true
     }
 
@@ -2880,6 +2884,7 @@ class SettingsController {
             return false
         }
         AppSettings.Everything_Path := path
+        this._SyncDesktopExtrasRuntime()
         return true
     }
 
@@ -2928,6 +2933,7 @@ class SettingsController {
             try ActionRegistry.SyncResidents()
         if IsSet(HudRuntime)
             try HudRuntime.SyncWithSettings()
+        this._SyncDesktopExtrasRuntime()
         if (sb_msg != "")
             this.view.SB.SetText(sb_msg)
     }
@@ -4304,6 +4310,7 @@ class SettingsController {
             return
         }
         AppSettings.Everything_Enabled := val
+        this._SyncDesktopExtrasRuntime()
     }
 
     OnVolumeClick(*) {
@@ -4320,6 +4327,17 @@ class SettingsController {
             return
         }
         AppSettings.Volume_Enabled := val
+        this._SyncDesktopExtrasRuntime()
+    }
+
+    _SyncDesktopExtrasRuntime() {
+        if (IsSet(UCLCApp) && HasMethod(UCLCApp, "SyncDesktopExtras")) {
+            try {
+                UCLCApp.SyncDesktopExtras()
+            } catch Error as e {
+                Logger.info("热重载桌面增强模块失败：" . e.Message)
+            }
+        }
     }
 
     OnShowImeGuide(owner_hwnd := 0, *) {

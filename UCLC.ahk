@@ -20,6 +20,8 @@ try ProcessSetPriority("High")
 #Include Lib\UCLC_Core.ahk
 #Include Lib\UCLC_UI.ahk
 #Include Lib\UCLC_Updater.ahk
+#Include src\shell\CoreBridge.ahk
+#Include src\shell\ShellBootstrap.ahk
 #Include Lib\HUD\DpiMonitorHelper.ahk
 #Include Lib\HUD\GdipLayeredRenderer.ahk
 #Include Lib\HUD\BlindTypingInput.ahk
@@ -28,8 +30,12 @@ try ProcessSetPriority("High")
 ; === UCLC 核心基础库 ===
 
 class UCLCApp {
+    static _instance := ""
+
     __New() {
-        this.volume_control := VolumeController()
+        UCLCApp._instance := this
+        this.shell_bootstrap := ""
+        this.core_bridge := ""
     }
 
     Run() {
@@ -40,23 +46,32 @@ class UCLCApp {
 
         this.check_commands_config()
 
-        GroupAdd "group_calc", "计算器"
-        GroupAdd "group_calc", "Calculator"
         WindowManager.add_group_by_exe("group_autoime", "AutoIME")
-
-        if (AppSettings.Calc_Enabled && AppSettings.Calc_Hotkey != "") {
-            try {
-                hk := parse_hotkey_from_display(AppSettings.Calc_Hotkey)
-                Hotkey(hk, ObjBindMethod(UCLCApp, "run_calc"), "On")
-            } catch Error as e {
-                Logger.info("计算器快捷键绑定失败：" . e.Message)
-            }
-        }
 
         for wb, _ in AppSettings.alias_obj {
             if !AppSettings.workbench_list.Has(wb)
                 AppSettings.workbench_list[wb] := ""
         }
+
+        this.shell_bootstrap := UclcShellBootstrap({
+            desktop_deps: {
+                show_tooltip: (msg, ms := 1000) => Logger.tooltip(msg, ms),
+                handle_win_wheel: (dir, ev_info := 0) => WinWheelMonitor.Handle(dir, ev_info),
+                launch_everything: ObjBindMethod(UCLCApp, "_LaunchEverything"),
+                log: (msg) => Logger.info(msg)
+            }
+        })
+        boot_res := this.shell_bootstrap.Start(AppSettings)
+        if (!boot_res.ok) {
+            for _, err in boot_res.errors {
+                err_id := (IsObject(err) && HasProp(err, "id")) ? err.id : ""
+                err_action := (IsObject(err) && HasProp(err, "action")) ? err.action : ""
+                err_msg := (IsObject(err) && HasProp(err, "message")) ? err.message : String(err)
+                Logger.info("ShellBootstrap 启动错误 [" . err_id . "/" . err_action . "]：" . err_msg)
+            }
+        }
+        WinEventHook.AddForegroundListener(ObjBindMethod(this.shell_bootstrap, "NotifyForegroundChanged"))
+        OnExit((*) => (this.shell_bootstrap.Shutdown(), 0))
 
         this.register_hotkeys()
         KeyboardController.register_anti_sticky_hotkeys()
@@ -71,6 +86,17 @@ class UCLCApp {
         OnExit((*) => ActionRegistry.ShutdownResidents())
         OnExit((*) => HudRuntime.Shutdown())
         OnExit((*) => WinEventHook.Stop())
+
+        ; sidecar 模式：不传 config_dir / enable_default_config，避免 uclc-core.exe 改写旧版 config.json
+        this.core_bridge := UclcCoreBridge()
+        started := this.core_bridge.Start()
+        if (started) {
+            core_status := this.core_bridge.GetStatus()
+            Logger.info("UCLC Core 桥接已启动 (PID=" . core_status.pid . ")")
+        } else {
+            Logger.info("UCLC Core 桥接未启动（优雅降级）：" . this.core_bridge.GetLastError())
+        }
+        OnExit((*) => (this.core_bridge.Shutdown(), 0))
 
         ; 启动版本更新检查 (延时3秒执行首次检查，之后每 1 小时循环检查一次)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), -3000)
@@ -140,15 +166,60 @@ class UCLCApp {
         HudRuntime.SetExplicitHotkeys(customize_hotkey_list_dict)
     }
 
-    static run_calc(*) {
-        try {
-            WinActivate("ahk_group group_calc")
+    static _LaunchEverything(cfg) {
+        Sleep 30
+        hk := (cfg is Map && cfg.Has("hotkey")) ? Trim(String(cfg["hotkey"]))
+            : ((IsObject(cfg) && HasProp(cfg, "hotkey")) ? Trim(String(cfg.hotkey)) : Trim(String(AppSettings.Everything_Hotkey)))
+        ev_path := (cfg is Map && cfg.Has("path")) ? Trim(String(cfg["path"]))
+            : ((IsObject(cfg) && HasProp(cfg, "path")) ? Trim(String(cfg.path)) : Trim(String(AppSettings.Everything_Path)))
+        parsed_hk := (cfg is Map && cfg.Has("parsed_hotkey")) ? Trim(String(cfg["parsed_hotkey"]))
+            : ((IsObject(cfg) && HasProp(cfg, "parsed_hotkey")) ? Trim(String(cfg.parsed_hotkey)) : "")
+        if (hk == "") {
+            MsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
+            return false
         }
-        catch as e {
-            Run "Calc"
-            WinWait("ahk_group group_calc")
-            WinActivate("ahk_group group_calc")
+
+        if ProcessExist("Everything.exe") {
+            hk_send := (parsed_hk != "") ? DesktopExtrasModule.FormatHotkeyForSend(parsed_hk) : parse_hotkey_from_display(hk)
+            if (hk_send != "")
+                SendEvent hk_send
+            return true
         }
+
+        if (ev_path != "" && FileExist(ev_path)) {
+            Run ev_path
+            return true
+        }
+
+        result := MsgBox("已启用 Everything 快速呼出，但未找到 Everything.exe。`n`n是否现在打开 UCLC 设置窗口进行配置？", "UCLC - Everything 快速呼出", 36)
+        if (result == "Yes") {
+            ShowSettingsGUI()
+        }
+        return false
+    }
+
+    static SyncDesktopExtras() {
+        if (IsObject(UCLCApp._instance) && IsObject(UCLCApp._instance.shell_bootstrap)) {
+            res := UCLCApp._instance.shell_bootstrap.SyncDesktopExtras(AppSettings)
+            if (IsObject(res) && !res.ok) {
+                err_detail := ""
+                if (HasProp(res, "errors") && IsObject(res.errors)) {
+                    for _, err in res.errors {
+                        if (err_detail != "")
+                            err_detail .= "；"
+                        if (IsObject(err) && HasProp(err, "message"))
+                            err_detail .= String(err.message)
+                        else
+                            err_detail .= String(err)
+                    }
+                }
+                if (err_detail == "")
+                    err_detail := "未知错误"
+                Logger.info("热重载桌面增强模块失败：" . err_detail)
+            }
+            return res
+        }
+        return { ok: false, skipped: true }
     }
 }
 
@@ -164,80 +235,6 @@ app.Run()
         Logger.tooltip("", 0)
         Reload
     }
-
-    ~RControl::
-    {
-        if !AppSettings.Everything_Enabled {
-            return
-        }
-
-        static last_press := 0
-        now := A_TickCount
-        if (now - last_press > 400) {
-            last_press := now
-            KeyWait "Control"
-            return
-        }
-        last_press := 0
-
-        KeyWait "Control"
-        Sleep 30
-        if (AppSettings.Everything_Hotkey == "") {
-            MsgBox("未配置 Everything 热键。`n`n请在 Everything「选项」->「键盘」->「显示窗口」中设置，完成后重新载入 UCLC 生效。", "UCLC - Everything 快速呼出", 48)
-            return
-        }
-
-        if ProcessExist("Everything.exe") {
-            hk_send := parse_hotkey_from_display(AppSettings.Everything_Hotkey)
-            if (hk_send != "")
-                SendEvent hk_send
-            return
-        }
-
-        if (AppSettings.Everything_Path and FileExist(AppSettings.Everything_Path)) {
-            Run AppSettings.Everything_Path
-        }
-        else {
-            result := MsgBox(
-                "已启用 Everything 快速呼出，但未找到 Everything.exe。`n`n"
-                "是否现在打开 UCLC 设置窗口进行配置？"
-                , "UCLC - Everything 快速呼出"
-                , 36
-            )
-
-            if (result == "Yes") {
-                ShowSettingsGUI()
-            }
-        }
-    }
-}
-
-#HotIf
-#WheelDown:: WinWheelMonitor.Handle(1, A_EventInfo)
-#WheelUp:: WinWheelMonitor.Handle(-1, A_EventInfo)
-
-#HotIf AppSettings.Volume_Enabled
-RAlt & WheelUp::
-{
-    increment := app.volume_control.get_volume_increment()
-    SoundSetVolume "+" . increment
-    app.volume_control.show_volume_status()
-    Sleep 5
-}
-
-RAlt & WheelDown::
-{
-    increment := app.volume_control.get_volume_increment()
-    SoundSetVolume "-" . increment
-    app.volume_control.show_volume_status()
-    Sleep 5
-}
-
-RAlt & MButton::
-{
-    SoundSetMute -1
-    muteStatus := SoundGetMute() ? "静音" : "解除静音：" . Integer(SoundGetVolume())
-    Logger.tooltip(muteStatus, 1000)
 }
 
 #HotIf

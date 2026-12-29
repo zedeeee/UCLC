@@ -14,6 +14,30 @@ class _LayeredGuiHost extends Gui {
 }
 
 ; ---------------------------------------------------------------------------
+; WeakCallback — 弱引用回调分发器（打破 OnMessage / SetTimer / 子窗口回调循环引用）
+; ---------------------------------------------------------------------------
+class WeakCallback {
+    _ptr := 0
+    _method := ""
+
+    __New(target, method_name) {
+        this._ptr := IsObject(target) ? ObjPtr(target) : 0
+        this._method := String(method_name)
+    }
+
+    Invalidate() {
+        this._ptr := 0
+    }
+
+    Call(args*) {
+        if (!this._ptr)
+            return
+        obj := ObjFromPtrAddRef(this._ptr)
+        return obj.%this._method%(args*)
+    }
+}
+
+; ---------------------------------------------------------------------------
 ; DibSurface — RAII 32-bit top-down DIBSection
 ; ---------------------------------------------------------------------------
 class DibSurface {
@@ -94,6 +118,8 @@ class DibSurface {
 ; 持有 GdipRuntime 引用，DisposeAll() 保证先删除全部 GDI+ 对象再释放运行时。
 ; ---------------------------------------------------------------------------
 class GdipResourceCache {
+    static MAX_GRADIENT_CACHE := 256
+
     fmt_near := 0
     fmt_center := 0
     fmt_far := 0
@@ -166,6 +192,8 @@ class GdipResourceCache {
         brush := _LOH_CreateGradientBrush(x, y, w, h, c1, c2, m)
         if (!brush)
             return 0
+        if (this._grad_cache.Count >= GdipResourceCache.MAX_GRADIENT_CACHE)
+            this.ReleaseGradients()
         this._grad_cache[key] := brush
         return brush
     }
@@ -201,6 +229,13 @@ class GdipResourceCache {
         return font
     }
 
+    ReleaseGradients() {
+        for k, ptr in this._grad_cache {
+            try DllCall("gdiplus\GdipDeleteBrush", "Ptr", ptr)
+        }
+        this._grad_cache := Map()
+    }
+
     ReleaseFonts() {
         i := this._font_res.Length
         while (i >= 1) {
@@ -214,7 +249,7 @@ class GdipResourceCache {
             i--
         }
         this._font_res := []
-        this._ReleaseGradientBrushes()
+        this.ReleaseGradients()
     }
 
     DisposeAll() {
@@ -231,10 +266,7 @@ class GdipResourceCache {
     }
 
     _ReleaseGradientBrushes() {
-        for k, ptr in this._grad_cache {
-            try DllCall("gdiplus\GdipDeleteBrush", "Ptr", ptr)
-        }
-        this._grad_cache := Map()
+        this.ReleaseGradients()
     }
 
     _ReleaseSolidBrushes() {
@@ -399,6 +431,12 @@ class LayeredOverlayWindow {
     _on_mouse_down := ""
     _on_mouse_move := ""
     _on_mouse_leave := ""
+    _cb_paint := ""
+    _cb_erase := ""
+    _cb_mouseact := ""
+    _cb_down := ""
+    _cb_move := ""
+    _cb_leave := ""
 
     __New(opts := "") {
         this._destroyed := false
@@ -437,12 +475,12 @@ class LayeredOverlayWindow {
         this._on_mouse_move := _LOH_CbOrEmpty(_LOH_OptGet(opts, "on_mouse_move", ""))
         this._on_mouse_leave := _LOH_CbOrEmpty(_LOH_OptGet(opts, "on_mouse_leave", ""))
 
-        this._cb_paint := ObjBindMethod(this, "_OnPaint")
-        this._cb_erase := ObjBindMethod(this, "_OnEraseBkgnd")
-        this._cb_mouseact := ObjBindMethod(this, "_OnMouseActivate")
-        this._cb_down := ObjBindMethod(this, "_OnLButtonDown")
-        this._cb_move := ObjBindMethod(this, "_OnMouseMove")
-        this._cb_leave := ObjBindMethod(this, "_OnMouseLeave")
+        this._cb_paint := WeakCallback(this, "_OnPaint")
+        this._cb_erase := WeakCallback(this, "_OnEraseBkgnd")
+        this._cb_mouseact := WeakCallback(this, "_OnMouseActivate")
+        this._cb_down := WeakCallback(this, "_OnLButtonDown")
+        this._cb_move := WeakCallback(this, "_OnMouseMove")
+        this._cb_leave := WeakCallback(this, "_OnMouseLeave")
 
         try {
             GdipRuntime.Acquire()
@@ -543,8 +581,20 @@ class LayeredOverlayWindow {
         if (a > 255)
             a := 255
         this._alpha := a
-        if (this._present_mode == "lwa" && this._hwnd)
+        if (this._present_mode == "lwa" && this._hwnd) {
             DllCall("SetLayeredWindowAttributes", "Ptr", this._hwnd, "UInt", 0, "UChar", a, "UInt", 2) ; LWA_ALPHA = 2
+        } else if (this._present_mode == "ulw" && this._visible && this._hwnd && IsObject(this._dib) && this._dib.hdc && this._dib.w > 0 && this._dib.h > 0) {
+            sz := Buffer(8, 0)
+            NumPut("Int", this._dib.w, sz, 0)
+            NumPut("Int", this._dib.h, sz, 4)
+            pt_src := Buffer(8, 0)
+            blend := Buffer(4, 0)
+            NumPut("UChar", 0, blend, 0)            ; BlendOp = AC_SRC_OVER
+            NumPut("UChar", 0, blend, 1)            ; BlendFlags = 0
+            NumPut("UChar", this._alpha, blend, 2)  ; SourceConstantAlpha
+            NumPut("UChar", 1, blend, 3)            ; AlphaFormat = AC_SRC_ALPHA
+            DllCall("UpdateLayeredWindow", "Ptr", this._hwnd, "Ptr", 0, "Ptr", 0, "Ptr", sz.Ptr, "Ptr", this._dib.hdc, "Ptr", pt_src.Ptr, "UInt", 0, "Ptr", blend.Ptr, "UInt", 2)
+        }
         return true
     }
 
@@ -664,8 +714,14 @@ class LayeredOverlayWindow {
         if (this._destroyed)
             return false
         this._destroyed := true
+        for cb in [this._cb_paint, this._cb_erase, this._cb_mouseact, this._cb_down, this._cb_move, this._cb_leave] {
+            if IsObject(cb)
+                try cb.Invalidate()
+        }
         if IsObject(this._hooks) {
             for msg, cb in this._hooks {
+                if IsObject(cb)
+                    try cb.Invalidate()
                 try OnMessage(msg, cb, 0)
             }
             this._hooks := Map()
@@ -775,7 +831,7 @@ class LayeredOverlayWindow {
         if !IsObject(this._on_mouse_down)
             return
         pt := _LOH_ClientXYFromLParam(lParam)
-        try this._on_mouse_down.Call(pt.x, pt.y)
+        try this._on_mouse_down.Call(pt.x, pt.y, wParam)
         return 1
     }
 

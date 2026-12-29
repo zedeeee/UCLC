@@ -55,8 +55,8 @@ class _MouseRecorder {
         this.calls := []
     }
 
-    Call(x, y) {
-        this.calls.Push({ x: x, y: y })
+    Call(x, y, wParam := 0) {
+        this.calls.Push({ x: x, y: y, wParam: wParam })
     }
 }
 
@@ -146,6 +146,18 @@ TestCache() {
     font_bold := cache.CreateFont(fam, 14, 1)
     _check(font != 0 && font_bold != 0 && font != font_bold, "GdipResourceCache: CreateFont regular/bold")
     _check(cache._font_res.Length >= 3, "GdipResourceCache: 字体资源已追踪")
+    _check(cache._grad_cache.Count == 2, "GdipResourceCache: 渐变画刷缓存计数 == 2")
+    cache.ReleaseGradients()
+    _check(cache._grad_cache.Count == 0, "GdipResourceCache: ReleaseGradients 清空渐变缓存")
+    _check(cache._font_res.Length >= 3, "GdipResourceCache: ReleaseGradients 保留字体资源")
+    _check(cache._solid_cache.Count > 0, "GdipResourceCache: ReleaseGradients 保留实底画刷缓存")
+    _check(GdipResourceCache.MAX_GRADIENT_CACHE == 256, "GdipResourceCache: MAX_GRADIENT_CACHE == 256")
+    Loop GdipResourceCache.MAX_GRADIENT_CACHE {
+        gb := cache.GetGradientBrush(0, 0, 10 + A_Index, 20, 0xFF000000, 0xFFFFFFFF, 1)
+    }
+    _check(cache._grad_cache.Count == GdipResourceCache.MAX_GRADIENT_CACHE, "GdipResourceCache: 达到上限 256")
+    gb_over := cache.GetGradientBrush(0, 0, 1000, 20, 0xFF000000, 0xFFFFFFFF, 1)
+    _check(gb_over != 0 && cache._grad_cache.Count == 1, "GdipResourceCache: 超过上限自动淘汰并插入新渐变画刷")
     cache.ReleaseFonts()
     _check(cache._font_res.Length == 0, "GdipResourceCache: ReleaseFonts 清空字体追踪")
     _check(cache._grad_cache.Count == 0, "GdipResourceCache: ReleaseFonts 清空渐变缓存")
@@ -223,25 +235,32 @@ TestUlw() {
     _check(winA.IsVisible() && winB.IsVisible(), "ULW: 双实例均可见")
     _check(winA.GetRenderCount() == 1 && winB.GetRenderCount() == 1, "ULW: 双实例 render_count == 1")
     _check(winA.GetRect().x == 80 && winB.GetRect().x == 320, "ULW: 双实例独立定位")
+    _check(winA.SetAlpha(180) == true, "ULW: SetAlpha(180) 实时更新")
+    _check(winA.GetAlpha() == 180, "ULW: GetAlpha == 180")
+    _check(winA.GetRenderCount() == 1, "ULW: SetAlpha 不增加 render_count")
 
     _check(winA._OnMouseActivate(0, 0, 0x0021, winA.Hwnd()) == 3, "ULW: WM_MOUSEACTIVATE 返回 MA_NOACTIVATE(3)")
+    _check(DllCall("SendMessageW", "Ptr", winB.Hwnd(), "UInt", 0x0021, "Ptr", 0, "Ptr", 0, "Ptr") == 3, "ULW: 多实例 OnMessage 透传至 winB 返回 MA_NOACTIVATE(3)")
     mismatch_act := _InvokeSafe(winA, "_OnMouseActivate", 0, 0, 0x0021, winB.Hwnd())
     _check(mismatch_act == "" || mismatch_act == false, "ULW: WM_MOUSEACTIVATE 非本窗 HWND 不吞消息")
     lp := (15 << 16) | 25
     mismatch_down := _InvokeSafe(winA, "_OnLButtonDown", 0, lp, 0x0201, winB.Hwnd())
     _check(mismatch_down == "" || mismatch_down == false, "ULW: WM_LBUTTONDOWN 非本窗 HWND 不吞消息")
     _check(recA.calls.Length == 0 && recB.calls.Length == 0, "ULW: 非本窗 HWND 不触发回调")
-    down_ret := winA._OnLButtonDown(0, lp, 0x0201, winA.Hwnd())
+    down_ret := winA._OnLButtonDown(0x0004, lp, 0x0201, winA.Hwnd())
     _check(down_ret == 1, "ULW: 本窗 WM_LBUTTONDOWN 命中返回 1")
     _check(recA.calls.Length == 1 && recA.calls[1].x == 25 && recA.calls[1].y == 15, "ULW: 回调收到客户端坐标 (25,15)")
+    _check(recA.calls[1].wParam == 0x0004, "ULW: 回调收到 wParam = 0x0004 (MK_SHIFT)")
     _check(recB.calls.Length == 0, "ULW: 兄弟实例回调未被误触发")
+    msg_down_b := DllCall("SendMessageW", "Ptr", winB.Hwnd(), "UInt", 0x0201, "Ptr", 0x0004, "Ptr", lp, "Ptr")
+    _check(msg_down_b == 1 && recB.calls.Length == 1 && recB.calls[1].wParam == 0x0004, "ULW: 多实例 OnMessage WM_LBUTTONDOWN 透传至 winB 并携带 MK_SHIFT")
     fg1 := DllCall("GetForegroundWindow", "Ptr")
     _check(fg1 == fg0, "ULW: 渲染与消息处理零焦点抢占")
 
     _check(winA.Destroy() == true, "ULW: 销毁 winA")
     _check(winB.Hwnd() != 0 && winB.IsVisible(), "ULW: 销毁 winA 后 winB 仍存活可见")
     _check(winB._OnMouseActivate(0, 0, 0x0021, winB.Hwnd()) == 3, "ULW: winA 销毁后 winB 的 WM_MOUSEACTIVATE 仍生效")
-    _check(winB._OnLButtonDown(0, lp, 0x0201, winB.Hwnd()) == 1 && recB.calls.Length == 1, "ULW: winA 销毁后 winB 鼠标回调仍生效")
+    _check(winB._OnLButtonDown(0, lp, 0x0201, winB.Hwnd()) == 1 && recB.calls.Length == 2 && recB.calls[2].wParam == 0, "ULW: winA 销毁后 winB 鼠标回调仍生效")
     _check(winB.RenderAndPresent(190, 64, 330, 130, drawer, 5, "") == true, "ULW: winA 销毁后 winB 仍可渲染")
     _check(winB.GetRenderCount() == 2 && winB.IsVisible(), "ULW: winB 二次渲染成功")
     winB.Destroy()
@@ -336,6 +355,25 @@ TestHitAndClamp() {
     _check(!OverlayClampHelper.ContainsPoint(u_empty, 0, 0), "ContainsPoint: 无效包围盒恒 false")
 }
 
+TestGcDelete() {
+    rc0 := GdipRuntime.RefCount()
+    w := LayeredOverlayWindow({ present_mode: "ulw", alpha: 255, click_through: false })
+    c := GdipResourceCache()
+    fam := c.CreateFamily(["Segoe UI", "Arial"])
+    font := c.CreateFont(fam, 14, 0)
+    _check(w.RenderAndPresent(160, 60, 50, 50, _TestSceneDrawer(c, font), 5, "") == true, "GC: ULW 渲染 1 帧成功")
+    _check(GdipRuntime.RefCount() == rc0 + 2, "GC: 释放前 RefCount == rc0 + 2")
+    w := ""
+    c := ""
+    _check(GdipRuntime.RefCount() == rc0, "GC: 丢弃 ULW 窗口与资源缓存引用后 __Delete 自动归还运行时引用", "expected=" . rc0 . " actual=" . GdipRuntime.RefCount())
+
+    ; 同时验证 LWA 模式无显式 Destroy() 时也可正常触发 __Delete()
+    wl := LayeredOverlayWindow({ present_mode: "lwa", alpha: 200 })
+    _check(GdipRuntime.RefCount() == rc0 + 1, "GC: LWA 构造后 RefCount == rc0 + 1")
+    wl := ""
+    _check(GdipRuntime.RefCount() == rc0, "GC: 丢弃 LWA 窗口引用后 __Delete 自动归还运行时引用", "expected=" . rc0 . " actual=" . GdipRuntime.RefCount())
+}
+
 RunTest(name, fn) {
     try {
         fn.Call()
@@ -349,6 +387,7 @@ RunTest("DibSurface", TestDib)
 RunTest("GdipResourceCache", TestCache)
 RunTest("LayeredOverlayWindow lwa", TestLwa)
 RunTest("LayeredOverlayWindow ulw", TestUlw)
+RunTest("GC __Delete reachability", TestGcDelete)
 RunTest("HandleLeak", TestHandleLeak)
 RunTest("HitRegionRegistry/OverlayClampHelper", TestHitAndClamp)
 

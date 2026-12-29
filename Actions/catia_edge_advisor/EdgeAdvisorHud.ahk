@@ -26,7 +26,7 @@ class EdgeAdvisorHud {
         this._submenu_shown := false
         this._submenu_pinned := false
         this._sub_hide_pending := false
-        this._sub_hide_timer_fn := ObjBindMethod(this, "_OnSubHideTimer")
+        this._sub_hide_timer_fn := WeakCallback(this, "_OnSubHideTimer")
         this._similar_btn_rect := { x: 0, y: 0, w: 0, h: 0 }
         this._tip_active := false
         this._tip_last := ""
@@ -42,7 +42,7 @@ class EdgeAdvisorHud {
         this._edit_ctrl := 0
         this._edit_field := ""
         this._edit_pending := ""
-        this._edit_open_timer_fn := ObjBindMethod(this, "_OpenEditPopupDeferred")
+        this._edit_open_timer_fn := WeakCallback(this, "_OpenEditPopupDeferred")
         this._graphic_dir := ""
         cfg_dir := ""
         if IsObject(cfg) {
@@ -81,8 +81,14 @@ class EdgeAdvisorHud {
         this._win_main := ""
         this._win_sub := ""
 
-        this._cb_edit_key := ObjBindMethod(this, "_OnEditKeyDown")
-        this._cb_edit_blur := ObjBindMethod(this, "_OnEditBlur")
+        this._cb_edit_key := WeakCallback(this, "_OnEditKeyDown")
+        this._cb_edit_blur := WeakCallback(this, "_OnEditBlur")
+        this._cb_main_down := WeakCallback(this, "_OnMainMouseDown")
+        this._cb_main_move := WeakCallback(this, "_OnMainMouseMove")
+        this._cb_main_leave := WeakCallback(this, "_OnMainMouseLeave")
+        this._cb_sub_down := WeakCallback(this, "_OnSubMouseDown")
+        this._cb_sub_move := WeakCallback(this, "_OnSubMouseMove")
+        this._cb_sub_leave := WeakCallback(this, "_OnSubMouseLeave")
 
         try {
             this._res := GdipResourceCache()
@@ -90,17 +96,17 @@ class EdgeAdvisorHud {
                 present_mode: "ulw",
                 click_through: false,
                 dwm_mode: "none",
-                on_mouse_down: ObjBindMethod(this, "_OnMainMouseDown"),
-                on_mouse_move: ObjBindMethod(this, "_OnMainMouseMove"),
-                on_mouse_leave: ObjBindMethod(this, "_OnMainMouseLeave")
+                on_mouse_down: this._cb_main_down,
+                on_mouse_move: this._cb_main_move,
+                on_mouse_leave: this._cb_main_leave
             })
             this._win_sub := LayeredOverlayWindow({
                 present_mode: "ulw",
                 click_through: false,
                 dwm_mode: "none",
-                on_mouse_down: ObjBindMethod(this, "_OnSubMouseDown"),
-                on_mouse_move: ObjBindMethod(this, "_OnSubMouseMove"),
-                on_mouse_leave: ObjBindMethod(this, "_OnSubMouseLeave")
+                on_mouse_down: this._cb_sub_down,
+                on_mouse_move: this._cb_sub_move,
+                on_mouse_leave: this._cb_sub_leave
             })
         } catch as e {
             this._ReleaseAll()
@@ -172,7 +178,7 @@ class EdgeAdvisorHud {
     }
 
     _ScheduleSubHide(delay_ms := 350) {
-        if (this._destroyed || this._submenu_pinned || !this._submenu_shown)
+        if (this._destroyed || this._submenu_pinned || !this._submenu_shown || !IsObject(this._sub_hide_timer_fn))
             return
         this._sub_hide_pending := true
         try SetTimer(this._sub_hide_timer_fn, -Max(100, delay_ms))
@@ -180,7 +186,8 @@ class EdgeAdvisorHud {
 
     _CancelSubHide() {
         this._sub_hide_pending := false
-        try SetTimer(this._sub_hide_timer_fn, 0)
+        if IsObject(this._sub_hide_timer_fn)
+            try SetTimer(this._sub_hide_timer_fn, 0)
     }
 
     _OnSubHideTimer() {
@@ -1282,7 +1289,7 @@ class EdgeAdvisorHud {
         return { x: 0, y: 0 }
     }
 
-    _OnMainMouseDown(px, py) {
+    _OnMainMouseDown(px, py, wParam := 0) {
         if (this._destroyed)
             return
         this._CloseEditPopup()
@@ -1348,7 +1355,7 @@ class EdgeAdvisorHud {
             this._ScheduleSubHide(350)
     }
 
-    _OnSubMouseDown(px, py) {
+    _OnSubMouseDown(px, py, wParam := 0) {
         if (this._destroyed)
             return
         this._CloseEditPopup()
@@ -1357,8 +1364,8 @@ class EdgeAdvisorHud {
         if !IsObject(hit)
             return
         if (hit.kind == "mode") {
-            is_shift := (GetKeyState("Shift", "P") ? true : false)
-            this._InvokeCallback("on_similar_mode", hit.id, is_shift)
+            shift_down := ((IsNumber(wParam) && (Integer(wParam) & 0x0004) != 0) || GetKeyState("Shift", "P")) ? true : false
+            this._InvokeCallback("on_similar_mode", hit.id, shift_down)
         } else if (hit.kind == "param") {
             this._OnParamHitClick(hit)
         } else if (hit.kind == "loop") {
@@ -1466,7 +1473,7 @@ class EdgeAdvisorHud {
     ; ---------------- 阈值输入弹窗（无边框 Gui + Edit，仅临时获焦） ----------------
 
     _BeginParamEdit(field, chip, initial_text) {
-        if (this._destroyed)
+        if (this._destroyed || !IsObject(this._edit_open_timer_fn))
             return
         this._CloseEditPopup()
         this._edit_pending := { field: field, chip: chip, text: initial_text }
@@ -1506,8 +1513,10 @@ class EdgeAdvisorHud {
             try ed.Focus()
             try DllCall("SetFocus", "Ptr", ed.Hwnd)
             try DllCall("SendMessage", "Ptr", ed.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", -1)
-            OnMessage(0x0100, this._cb_edit_key)
-            OnMessage(0x0008, this._cb_edit_blur)
+            if IsObject(this._cb_edit_key)
+                OnMessage(0x0100, this._cb_edit_key)
+            if IsObject(this._cb_edit_blur)
+                OnMessage(0x0008, this._cb_edit_blur)
         } catch as e {
             this._CloseEditPopup()
         }
@@ -1515,10 +1524,13 @@ class EdgeAdvisorHud {
 
     _CloseEditPopup() {
         had_field := (this._edit_field != "")
-        try SetTimer(this._edit_open_timer_fn, 0)
+        if IsObject(this._edit_open_timer_fn)
+            try SetTimer(this._edit_open_timer_fn, 0)
         this._edit_pending := ""
-        try OnMessage(0x0100, this._cb_edit_key, 0)
-        try OnMessage(0x0008, this._cb_edit_blur, 0)
+        if IsObject(this._cb_edit_key)
+            try OnMessage(0x0100, this._cb_edit_key, 0)
+        if IsObject(this._cb_edit_blur)
+            try OnMessage(0x0008, this._cb_edit_blur, 0)
         pop := this._edit_popup
         this._edit_popup := ""
         this._edit_edit := ""
@@ -1617,10 +1629,37 @@ class EdgeAdvisorHud {
         if (this._released)
             return
         this._released := true
+        this._destroyed := true
+        for cb in [
+            this._sub_hide_timer_fn,
+            this._edit_open_timer_fn,
+            this._cb_edit_key,
+            this._cb_edit_blur,
+            this._cb_main_down,
+            this._cb_main_move,
+            this._cb_main_leave,
+            this._cb_sub_down,
+            this._cb_sub_move,
+            this._cb_sub_leave
+        ] {
+            if IsObject(cb)
+                try cb.Invalidate()
+        }
         this._CancelSubHide()
-        try SetTimer(this._edit_open_timer_fn, 0)
+        if IsObject(this._edit_open_timer_fn)
+            try SetTimer(this._edit_open_timer_fn, 0)
         this._edit_pending := ""
         try this._CloseEditPopup()
+        this._sub_hide_timer_fn := ""
+        this._edit_open_timer_fn := ""
+        this._cb_edit_key := ""
+        this._cb_edit_blur := ""
+        this._cb_main_down := ""
+        this._cb_main_move := ""
+        this._cb_main_leave := ""
+        this._cb_sub_down := ""
+        this._cb_sub_move := ""
+        this._cb_sub_leave := ""
         try this._ClearTip()
         try this._ReleaseIconCache()
         if IsObject(this._res) {

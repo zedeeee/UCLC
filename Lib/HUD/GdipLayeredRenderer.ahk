@@ -101,8 +101,8 @@ class GdipLayeredRenderer {
         this._preview_hover_forced := false
         this._hover_timer_active := false
         this._anim_timer_active := false
-        this._hover_timer := ObjBindMethod(this, "_PollHover")
-        this._anim_timer := ObjBindMethod(this, "_StepFade")
+        this._hover_timer := WeakCallback(this, "_PollHover")
+        this._anim_timer := WeakCallback(this, "_StepFade")
 
         ; 悬停跟随高亮回调与光标位置记忆
         this.on_hover_item := ""
@@ -153,20 +153,22 @@ class GdipLayeredRenderer {
     }
 
     __Delete() {
-        try {
-            this._StopHoverTimer()
-            this._StopAnimTimer()
-            this._DisposeAll()
-        }
+        try this.Destroy()
     }
 
     _DisposeAll() {
-        if IsObject(this._res)
+        if IsObject(this._res) {
             try this._res.DisposeAll()
-        if IsObject(this._win_in)
+            this._res := ""
+        }
+        if IsObject(this._win_in) {
             try this._win_in.Destroy()
-        if IsObject(this._win_list)
+            this._win_in := ""
+        }
+        if IsObject(this._win_list) {
             try this._win_list.Destroy()
+            this._win_list := ""
+        }
     }
 
     _SyncDwmResults() {
@@ -552,8 +554,19 @@ class GdipLayeredRenderer {
             return
         this._destroyed := true
 
+        if IsObject(this._hover_timer)
+            try this._hover_timer.Invalidate()
+        if IsObject(this._anim_timer)
+            try this._anim_timer.Invalidate()
         this._StopHoverTimer()
         this._StopAnimTimer()
+        if IsObject(this._hover_timer)
+            try SetTimer(this._hover_timer, 0)
+        if IsObject(this._anim_timer)
+            try SetTimer(this._anim_timer, 0)
+        this._hover_timer := ""
+        this._anim_timer := ""
+        this.on_hover_item := ""
 
         this._DisposeAll()
 
@@ -598,7 +611,7 @@ class GdipLayeredRenderer {
     }
 
     _StartHoverTimer() {
-        if (this._destroyed || this._hover_timer_active)
+        if (this._destroyed || this._hover_timer_active || !IsObject(this._hover_timer))
             return
         this._hover_timer_active := true
         SetTimer(this._hover_timer, 30)
@@ -606,14 +619,16 @@ class GdipLayeredRenderer {
 
     _StopHoverTimer() {
         if (this._hover_timer_active) {
-            try SetTimer(this._hover_timer, 0)
+            if IsObject(this._hover_timer)
+                try SetTimer(this._hover_timer, 0)
             this._hover_timer_active := false
         }
     }
 
     _StopAnimTimer() {
         if (this._anim_timer_active) {
-            try SetTimer(this._anim_timer, 0)
+            if IsObject(this._anim_timer)
+                try SetTimer(this._anim_timer, 0)
             this._anim_timer_active := false
         }
     }
@@ -633,7 +648,7 @@ class GdipLayeredRenderer {
         this._anim_start_alpha := this._cur_alpha
         this._anim_start_in_alpha := this._input_cur_alpha
         this._anim_start_tick := A_TickCount
-        if (!this._anim_timer_active) {
+        if (!this._anim_timer_active && IsObject(this._anim_timer)) {
             this._anim_timer_active := true
             SetTimer(this._anim_timer, 16)
         }

@@ -144,7 +144,9 @@ $validateTargets = @(
     'src\shell\CatiaIntelClient.ahk',
     'src\kernel\EventBus.ahk',
     'src\kernel\ModuleHost.ahk',
-    'src\modules\desktop_extras\DesktopExtrasModule.ahk'
+    'src\modules\desktop_extras\DesktopExtrasModule.ahk',
+    'src\shell\overlay\GdipRuntime.ahk',
+    'src\shell\overlay\LayeredOverlayHost.ahk'
 )
 foreach ($target in $validateTargets) {
     $targetPath = Join-Path $repoRoot $target

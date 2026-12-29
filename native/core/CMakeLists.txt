@@ -110,6 +110,7 @@ endif()
 
 # Core daemon static library
 add_library(uclc_core_lib STATIC
+    src/config_store.cpp
     src/framing.cpp
     src/json_rpc.cpp
     src/pipe_server.cpp
@@ -158,6 +159,7 @@ set_target_properties(uclc-core PROPERTIES
 if(BUILD_TESTING)
     add_executable(uclc_core_tests
         tests/test_main.cpp
+        tests/test_config_store.cpp
         tests/test_framing.cpp
         tests/test_json_rpc.cpp
         tests/test_pipe_server.cpp

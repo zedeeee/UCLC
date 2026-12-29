@@ -4,11 +4,16 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include <windows.h>
 
+#include "catia/catia_platform.hpp"
+#include "catia/command_capture.hpp"
+#include "catia/command_catalog.hpp"
+#include "catia/toolbar_state.hpp"
 #include "config_store.hpp"
 #include "json_rpc.hpp"
 #include "parent_watchdog.hpp"
@@ -45,7 +50,7 @@ void PrintVersion() {
 }
 
 void PrintUsage(std::ostream& os) {
-    os << "Usage: uclc-core --pipe <name> [--parent-pid <pid>] [--config-dir <path>] [--enable-default-config] | --version\n";
+    os << "Usage: uclc-core --pipe <name> [--parent-pid <pid>] [--config-dir <path>] [--enable-default-config] [--catalog-db <path>] | --version\n";
 }
 
 bool ParseUint32Strict(std::string_view text, std::uint32_t& out) noexcept {
@@ -68,6 +73,8 @@ bool ParseUint32Strict(std::string_view text, std::uint32_t& out) noexcept {
 int main(int argc, char* argv[]) {
     std::string pipe_name;
     std::string config_dir;
+    std::string catalog_db;
+    bool has_catalog_db = false;
     std::uint32_t parent_pid = 0;
     bool enable_default_config = false;
     bool show_version = false;
@@ -109,6 +116,19 @@ int main(int argc, char* argv[]) {
                 PrintUsage(std::cerr);
                 return 2;
             }
+        } else if (arg == "--catalog-db") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --catalog-db requires a value\n";
+                PrintUsage(std::cerr);
+                return 2;
+            }
+            catalog_db = argv[++i];
+            if (catalog_db.empty()) {
+                std::cerr << "Error: --catalog-db requires a non-empty path\n";
+                PrintUsage(std::cerr);
+                return 2;
+            }
+            has_catalog_db = true;
         } else if (arg == "--enable-default-config") {
             enable_default_config = true;
         } else {
@@ -135,9 +155,10 @@ int main(int argc, char* argv[]) {
     }
 
     const bool load_config_store = !config_dir.empty() || enable_default_config;
+    std::string resolved_config_dir;
     std::unique_ptr<uclc::config::ConfigStore> config_store;
     if (load_config_store) {
-        const std::string resolved_config_dir =
+        resolved_config_dir =
             config_dir.empty() ? uclc::config::GetDefaultAppDataConfigDir() : config_dir;
 
         config_store = std::make_unique<uclc::config::ConfigStore>(resolved_config_dir);
@@ -149,6 +170,49 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    std::string catalog_db_path;
+    if (has_catalog_db) {
+        catalog_db_path = catalog_db;
+    } else if (load_config_store) {
+        catalog_db_path = resolved_config_dir;
+        if (!catalog_db_path.empty() && catalog_db_path.back() != '\\' && catalog_db_path.back() != '/') {
+            catalog_db_path.push_back('\\');
+        }
+        catalog_db_path += "catalog.db";
+    } else {
+        catalog_db_path = ":memory:";
+    }
+
+    uclc::catia::CommandCatalog command_catalog(catalog_db_path);
+    {
+        std::string catalog_err;
+        if (!command_catalog.Open(&catalog_err)) {
+            std::cerr << "Error: failed to open CommandCatalog at '" << catalog_db_path
+                      << "': " << catalog_err << '\n';
+            return 1;
+        }
+    }
+
+    uclc::catia::ToolbarStateDetector toolbar_detector;
+    uclc::catia::CommandCaptureEngine command_capture;
+    command_capture.SetCommandLookup(
+        [&command_catalog](std::string_view label, std::string_view workbench_id)
+            -> std::optional<uclc::catia::ResolvedCommandInfo> {
+            const auto hits = command_catalog.Search(label, workbench_id, 1u);
+            if (hits.empty()) {
+                return std::nullopt;
+            }
+            uclc::catia::ResolvedCommandInfo resolved;
+            resolved.header_id = hits[0].cmd.header_id;
+            resolved.title_zh = hits[0].cmd.title_zh;
+            resolved.title_en = hits[0].cmd.title_en;
+            resolved.workbench_id = hits[0].cmd.workbench_id;
+            resolved.score = hits[0].score;
+            return resolved;
+        }
+    );
+    uclc::catia::CatiaPlatform catia_platform;
+
     uclc::rpc::RuntimeInfo info;
     info.version = uclc::rpc::kCoreVersion;
     info.pid = static_cast<std::uint32_t>(GetCurrentProcessId());
@@ -159,6 +223,10 @@ int main(int argc, char* argv[]) {
     if (config_store) {
         uclc::config::RegisterConfigRpcMethods(dispatcher, *config_store);
     }
+    uclc::catia::RegisterCatalogRpcMethods(dispatcher, command_catalog);
+    uclc::catia::RegisterToolbarRpcMethods(dispatcher, toolbar_detector);
+    uclc::catia::RegisterCaptureRpcMethods(dispatcher, command_capture);
+    uclc::catia::RegisterCatiaRpcMethods(dispatcher, catia_platform);
 
     uclc::ipc::PipeServer server(
         pipe_name,
@@ -193,6 +261,7 @@ int main(int argc, char* argv[]) {
     SetConsoleCtrlHandler(ConsoleCtrlHandler, FALSE);
     g_active_server.store(nullptr, std::memory_order_release);
     server.Stop();
+    command_catalog.Close();
 
     return 0;
 }

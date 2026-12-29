@@ -1,0 +1,929 @@
+#include "doctest.h"
+
+#include "catia/command_catalog.hpp"
+#include "json_rpc.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <windows.h>
+
+#include "yyjson.h"
+
+namespace {
+
+std::string WideToUtf8Test(std::wstring_view wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        nullptr,
+        0,
+        nullptr,
+        nullptr
+    );
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    const int written = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        out.data(),
+        needed,
+        nullptr,
+        nullptr
+    );
+    if (written != needed) {
+        return {};
+    }
+    return out;
+}
+
+std::string EncodeWithCodePage(UINT code_page, std::wstring_view wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(
+        code_page,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        nullptr,
+        0,
+        nullptr,
+        nullptr
+    );
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    const int written = WideCharToMultiByte(
+        code_page,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        out.data(),
+        needed,
+        nullptr,
+        nullptr
+    );
+    if (written != needed) {
+        return {};
+    }
+    return out;
+}
+
+void WriteBytes(const std::filesystem::path& path, std::string_view data) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!data.empty()) {
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+}
+
+void AppendU16Le(std::vector<std::uint8_t>& out, std::uint16_t value) {
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFu));
+}
+
+void AppendAsciiBytes(std::vector<std::uint8_t>& out, std::string_view text) {
+    for (char ch : text) {
+        out.push_back(static_cast<std::uint8_t>(static_cast<unsigned char>(ch)));
+    }
+}
+
+void AppendMarker(std::vector<std::uint8_t>& out, std::uint8_t first) {
+    out.push_back(first);
+    out.push_back(0x02u);
+    out.push_back(0x00u);
+    out.push_back(0x00u);
+    out.push_back(0x00u);
+    out.push_back(0x00u);
+}
+
+void AppendLenAscii(std::vector<std::uint8_t>& out, std::string_view text) {
+    AppendU16Le(out, static_cast<std::uint16_t>(text.size()));
+    AppendAsciiBytes(out, text);
+}
+
+void AppendLenUtf16(std::vector<std::uint8_t>& out, std::wstring_view wide) {
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(wide.size() * 2u);
+    for (wchar_t ch : wide) {
+        const std::uint16_t value = static_cast<std::uint16_t>(ch);
+        bytes.push_back(static_cast<std::uint8_t>(value & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFFu));
+    }
+    AppendU16Le(out, static_cast<std::uint16_t>(bytes.size()));
+    out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+std::span<const std::uint8_t> SpanOf(const std::vector<std::uint8_t>& bytes) {
+    return std::span<const std::uint8_t>(bytes.data(), bytes.size());
+}
+
+std::string JsonEscape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 8u);
+    for (char ch : s) {
+        switch (ch) {
+        case '\\':
+            out += "\\\\";
+            break;
+        case '"':
+            out += "\\\"";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            out.push_back(ch);
+            break;
+        }
+    }
+    return out;
+}
+
+uclc::rpc::YyjsonDocPtr ParseJson(std::string_view json) {
+    return uclc::rpc::YyjsonDocPtr(yyjson_read(json.data(), json.size(), YYJSON_READ_NOFLAG));
+}
+
+bool HasString(const std::vector<std::string>& values, std::string_view target) {
+    for (const std::string& value : values) {
+        if (std::string_view(value) == target) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HasShortcut(
+    const std::vector<uclc::catia::ExtractedShortcut>& list,
+    std::string_view header,
+    std::string_view accel
+) {
+    for (const auto& item : list) {
+        if (std::string_view(item.header_id) == header && std::string_view(item.accelerator) == accel) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HitHasHeader(const std::vector<uclc::catia::SearchHit>& hits, std::string_view header) {
+    for (const auto& hit : hits) {
+        if (std::string_view(hit.cmd.header_id) == header) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string KvValue(const std::vector<uclc::catia::CatKvEntry>& entries, std::string_view key) {
+    for (const auto& entry : entries) {
+        if (std::string_view(entry.key) == key) {
+            return entry.value;
+        }
+    }
+    return {};
+}
+
+struct TempDir {
+    std::filesystem::path path;
+
+    TempDir() {
+        std::error_code ec;
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+        const auto stamp = static_cast<long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count()
+        );
+        const auto pid = static_cast<unsigned long>(GetCurrentProcessId());
+        const std::wstring name =
+            L"uclc_cmd_catalog_test_" + std::to_wstring(pid) + L"_" + std::to_wstring(stamp);
+        path = base / name;
+        std::filesystem::create_directories(path, ec);
+    }
+
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+};
+
+struct SyntheticTree {
+    std::string install_root_utf8;
+    std::string settings_dir_utf8;
+    std::string db_path_utf8;
+};
+
+SyntheticTree BuildSyntheticTree(const std::filesystem::path& base) {
+    const std::filesystem::path install = base / L"install";
+    const std::filesystem::path msg = install / L"win_b64" / L"resources" / L"msgcatalog";
+    const std::filesystem::path zh = msg / L"Simplified_Chinese";
+    const std::filesystem::path en = msg / L"English";
+    const std::filesystem::path dict = install / L"win_b64" / L"dictionary";
+    const std::filesystem::path bin = install / L"win_b64" / L"code" / L"bin";
+    const std::filesystem::path settings = base / L"settings";
+
+    std::error_code ec;
+    std::filesystem::create_directories(zh, ec);
+    std::filesystem::create_directories(en, ec);
+    std::filesystem::create_directories(dict, ec);
+    std::filesystem::create_directories(bin, ec);
+    std::filesystem::create_directories(settings, ec);
+
+    WriteBytes(
+        zh / L"PartDesign.CATNls",
+        EncodeWithCodePage(
+            936u,
+            L"CATPadHdr.Title = \"拉伸凸台\";\n"
+            L"CATPadHdr.ShortHelp = \"创建拉伸凸台特征\";\n"
+            L"CATPocketHdr.Title = \"凹槽\";\n"
+            L"CATPocketHdr.ShortHelp = \"切除材料形成凹槽\";\n"
+            L"CATFilletHdr.Title = \"倒圆角\";\n"
+            L"CATFilletHdr.ShortHelp = \"对边进行圆角处理\";\n"
+        )
+    );
+    WriteBytes(
+        en / L"PartDesign.CATNls",
+        "CATPadHdr.Title = \"Pad\";\n"
+        "CATPadHdr.ShortHelp = \"Create a pad\";\n"
+        "CATPocketHdr.Title = \"Pocket\";\n"
+        "CATPocketHdr.ShortHelp = \"Pocket cut profile\";\n"
+        "CATFilletHdr.Title = \"Edge Fillet\";\n"
+    );
+    WriteBytes(
+        zh / L"PartDesign.CATRsc",
+        "CATPadHdr.Icon.Normal = \"I_Pad\";\n"
+        "CATPadHdr.Accelerator = \"Ctrl+U\";\n"
+        "CATPadHdr.Alias = \"PadExtrude\";\n"
+    );
+    WriteBytes(
+        en / L"PartDesignAlias.CATRsc",
+        "CATPadHdr = \"PadAlias\";\n"
+    );
+    WriteBytes(
+        en / L"Sketcher.CATNls",
+        "CATSketchHdr.Title = \"Sketch\";\n"
+        "CATSketchHdr.ShortHelp = \"Create a sketch profile\";\n"
+        "OpenInNewWnd.Title = \"Open in New Window\";\n"
+        "OpenInNewWnd.ShortHelp = \"Open document in a new window\";\n"
+    );
+    WriteBytes(
+        dict / L"commands.dic",
+        "// local command dictionary\n"
+        "CATDicOnlyHdr\n"
+    );
+
+    std::string dll;
+    dll.push_back('M');
+    dll.push_back('Z');
+    dll.push_back(static_cast<char>(0x90));
+    dll.push_back('\0');
+    dll += "CATPadHdr";
+    dll.push_back('\0');
+    dll += "CATDllOnlyHdr";
+    dll.push_back('\0');
+    dll += "CATDllOnlyHdr";
+    dll.push_back('\0');
+    dll += "CATDicOnlyHdr";
+    dll.push_back('\0');
+    dll += "unrelated_ascii_blob";
+    std::vector<std::uint8_t> dll_bytes;
+    AppendAsciiBytes(dll_bytes, dll);
+    WriteBytes(
+        bin / L"PartDesign.dll",
+        std::string_view(reinterpret_cast<const char*>(dll_bytes.data()), dll_bytes.size())
+    );
+
+    std::vector<std::uint8_t> settings_bytes;
+    AppendMarker(settings_bytes, 0xE0u);
+    AppendLenAscii(settings_bytes, "CATPadHdr");
+    AppendLenAscii(settings_bytes, "Ctrl+U");
+    AppendMarker(settings_bytes, 0xA0u);
+    AppendLenUtf16(settings_bytes, L"CATSketchHdr");
+    AppendLenUtf16(settings_bytes, L"Ctrl+Shift+S");
+    WriteBytes(
+        settings / L"user.CATSettings",
+        std::string_view(
+            reinterpret_cast<const char*>(settings_bytes.data()),
+            settings_bytes.size()
+        )
+    );
+
+    SyntheticTree tree;
+    tree.install_root_utf8 = WideToUtf8Test(install.wstring());
+    tree.settings_dir_utf8 = WideToUtf8Test(settings.wstring());
+    tree.db_path_utf8 = WideToUtf8Test((base / L"db" / L"catalog.sqlite").wstring());
+    return tree;
+}
+
+} // namespace
+
+TEST_CASE("command_catalog: DecodeCatiaTextToUtf8 handles BOM, UTF-8, CP936, CP1252") {
+    using uclc::catia::DecodeCatiaTextToUtf8;
+
+    CHECK(DecodeCatiaTextToUtf8("").empty());
+    CHECK(DecodeCatiaTextToUtf8("\xEF\xBB\xBF").empty());
+    CHECK(DecodeCatiaTextToUtf8("\xEF\xBB\xBF" "Hello") == "Hello");
+    CHECK(DecodeCatiaTextToUtf8("\xEF\xBB\xBF" "凸台") == "凸台");
+    CHECK(DecodeCatiaTextToUtf8("凸台") == "凸台");
+    CHECK(DecodeCatiaTextToUtf8("plain ascii") == "plain ascii");
+
+    const std::string gbk_fillet = EncodeWithCodePage(936u, L"倒圆角");
+    REQUIRE_FALSE(gbk_fillet.empty());
+    CHECK(DecodeCatiaTextToUtf8(gbk_fillet) == "倒圆角");
+
+    const std::string gbk_pad = EncodeWithCodePage(936u, L"拉伸凸台");
+    REQUIRE_FALSE(gbk_pad.empty());
+    CHECK(DecodeCatiaTextToUtf8(gbk_pad) == "拉伸凸台");
+
+    std::string cp1252 = "caf";
+    cp1252.push_back(static_cast<char>(0xE9));
+    CHECK(DecodeCatiaTextToUtf8(cp1252) == "café");
+}
+
+TEST_CASE("command_catalog: ParseCatEnvText expands %VAR% recursively and splits roots") {
+    SetEnvironmentVariableW(L"UCLC_CAT_ENV_TEST", L"C:\\FromWinEnv");
+
+    const std::string env_text =
+        "# comment line\n"
+        "! bang comment\n"
+        "MYROOT=C:\\CATIA\\B29\n"
+        "OTHER=C:\\Other\n"
+        "CATInstallPath=%MYROOT%\\win_b64;%OTHER%\\x;\n"
+        "CATMsgCatalogPath=%MYROOT%\\msg\n"
+        "CATDictionaryPath=%UCLC_CAT_ENV_TEST%\\dict\n"
+        "CATUserSettingPath=%CYCLE_A%\n"
+        "CYCLE_A=%CYCLE_B%\n"
+        "CYCLE_B=%CYCLE_A%\n";
+
+    const uclc::catia::CatEnvPaths paths = uclc::catia::ParseCatEnvText(env_text);
+    SetEnvironmentVariableW(L"UCLC_CAT_ENV_TEST", nullptr);
+
+    REQUIRE(paths.install_roots.size() == 2u);
+    CHECK(paths.install_roots[0] == "C:\\CATIA\\B29\\win_b64");
+    CHECK(paths.install_roots[1] == "C:\\Other\\x");
+
+    REQUIRE(paths.msg_catalog_paths.size() == 1u);
+    CHECK(paths.msg_catalog_paths[0] == "C:\\CATIA\\B29\\msg");
+
+    REQUIRE(paths.dict_paths.size() == 1u);
+    CHECK(paths.dict_paths[0] == "C:\\FromWinEnv\\dict");
+
+    REQUIRE(paths.user_setting_paths.size() == 1u);
+    CHECK(paths.user_setting_paths[0].find("CYCLE") != std::string::npos);
+}
+
+TEST_CASE("command_catalog: ParseCatKvText handles comments, escapes, concat, unquoted") {
+    const std::string text =
+        "// line comment\n"
+        "/* block\n"
+        "   comment */\n"
+        "CATPadHdr.Title = \"Pad\" \" \";\n"
+        "CATPadHdr.ShortHelp = \"Create a pad\\nfeature\";\n"
+        "CATPadHdr.Icon.Normal = \"I_Pad\";\n"
+        "CATMulti.Title = \"line one \"\n"
+        "  \"line two\";\n"
+        "CATEscaped.Title = \"say \\\"hi\\\" \\\\ done\";\n"
+        "CATUnquoted.Title = SimpleToken;\n"
+        "CATEmpty.Title = \"\";\n";
+
+    const auto entries = uclc::catia::ParseCatKvText(text);
+    REQUIRE(entries.size() == 7u);
+    CHECK(KvValue(entries, "CATPadHdr.Title") == "Pad ");
+    CHECK(KvValue(entries, "CATPadHdr.ShortHelp") == "Create a pad\nfeature");
+    CHECK(KvValue(entries, "CATPadHdr.Icon.Normal") == "I_Pad");
+    CHECK(KvValue(entries, "CATMulti.Title") == "line one line two");
+    CHECK(KvValue(entries, "CATEscaped.Title") == "say \"hi\" \\ done");
+    CHECK(KvValue(entries, "CATUnquoted.Title") == "SimpleToken");
+    CHECK(KvValue(entries, "CATEmpty.Title").empty());
+}
+
+TEST_CASE("command_catalog: ParseBinaryCatSettingsAccelerators is bounds-safe and parses markers") {
+    using uclc::catia::ParseBinaryCatSettingsAccelerators;
+
+    std::vector<std::uint8_t> buffer;
+    AppendMarker(buffer, 0xE0u);
+    AppendLenAscii(buffer, "CATPadHdr");
+    AppendLenAscii(buffer, "Ctrl+U");
+    AppendMarker(buffer, 0xA0u);
+    AppendLenUtf16(buffer, L"CATSketchHdr");
+    AppendLenUtf16(buffer, L"F2");
+    buffer.push_back(0xFFu);
+    buffer.push_back(0x00u);
+    buffer.push_back(0x00u);
+    AppendAsciiBytes(buffer, "CATFilletHdr");
+    buffer.push_back(0x00u);
+    buffer.push_back(0x00u);
+    buffer.push_back(0x00u);
+    buffer.push_back(0x00u);
+    AppendAsciiBytes(buffer, "Ctrl+Shift+F");
+
+    const auto parsed = ParseBinaryCatSettingsAccelerators(SpanOf(buffer));
+    REQUIRE(parsed.size() == 3u);
+    CHECK(HasShortcut(parsed, "CATPadHdr", "Ctrl+U"));
+    CHECK(HasShortcut(parsed, "CATSketchHdr", "F2"));
+    CHECK(HasShortcut(parsed, "CATFilletHdr", "Ctrl+Shift+F"));
+
+    CHECK(ParseBinaryCatSettingsAccelerators(std::span<const std::uint8_t>()).empty());
+
+    for (std::size_t cut = 0; cut <= buffer.size(); ++cut) {
+        const auto partial = ParseBinaryCatSettingsAccelerators(
+            std::span<const std::uint8_t>(buffer.data(), cut)
+        );
+        CHECK(partial.size() <= 3u);
+    }
+
+    std::vector<std::uint8_t> corrupt = {0xE0u, 0x02u, 0x00u, 0x00u, 0x00u, 0x00u, 0xFFu, 0xFFu};
+    CHECK(ParseBinaryCatSettingsAccelerators(SpanOf(corrupt)).empty());
+
+    std::uint32_t state = 0x12345678u;
+    for (int iter = 0; iter < 200; ++iter) {
+        state = state * 1664525u + 1013904223u;
+        const std::size_t len = static_cast<std::size_t>(state % 257u);
+        std::vector<std::uint8_t> junk(len, 0u);
+        for (std::size_t i = 0; i < len; ++i) {
+            state = state * 1664525u + 1013904223u;
+            junk[i] = static_cast<std::uint8_t>((state >> 16) & 0xFFu);
+        }
+        if (len >= 8u && (iter % 3) == 0) {
+            junk[0] = 0xE0u;
+            junk[1] = 0x02u;
+            junk[2] = 0x00u;
+            junk[3] = 0x00u;
+            junk[4] = 0x00u;
+            junk[5] = 0x00u;
+        }
+        const auto junk_parsed = ParseBinaryCatSettingsAccelerators(
+            std::span<const std::uint8_t>(junk.data(), junk.size())
+        );
+        CHECK(junk_parsed.size() <= 16u);
+    }
+}
+
+TEST_CASE("command_catalog: ExtractDicHeaders, ExtractDllAsciiHeaders, codepoints, FTS quoting") {
+    const std::string dic =
+        "// comment CATIgnoredHdr\n"
+        "CATPadHdr\n"
+        "MySketchCmdHdr \"description\"\n"
+        "# hash comment\n"
+        "PadCommandHeader\n"
+        "not_a_header\n";
+    const auto dic_headers = uclc::catia::ExtractDicHeaders(dic);
+    REQUIRE(dic_headers.size() == 3u);
+    CHECK(dic_headers[0] == "CATPadHdr");
+    CHECK(dic_headers[1] == "MySketchCmdHdr");
+    CHECK(dic_headers[2] == "PadCommandHeader");
+
+    std::string dll;
+    dll.push_back('M');
+    dll.push_back('Z');
+    dll.push_back(static_cast<char>(0x90));
+    dll.push_back('\0');
+    dll += "CATPadHdr";
+    dll.push_back('\0');
+    dll += "CATPadHdr";
+    dll.push_back('\0');
+    dll += "CATDllOnlyHdr";
+    dll.push_back('\0');
+    dll += "plain text noise";
+    std::vector<std::uint8_t> dll_bytes;
+    AppendAsciiBytes(dll_bytes, dll);
+    const auto dll_headers = uclc::catia::ExtractDllAsciiHeaders(SpanOf(dll_bytes));
+    REQUIRE(dll_headers.size() == 2u);
+    CHECK(dll_headers[0] == "CATPadHdr");
+    CHECK(dll_headers[1] == "CATDllOnlyHdr");
+
+    CHECK(uclc::catia::CountUtf8Codepoints("") == 0u);
+    CHECK(uclc::catia::CountUtf8Codepoints("abc") == 3u);
+    CHECK(uclc::catia::CountUtf8Codepoints("凸台") == 2u);
+    CHECK(uclc::catia::CountUtf8Codepoints("a凸") == 2u);
+
+    CHECK(uclc::catia::QuoteFts5Term("Pad") == "\"Pad\"");
+    CHECK(uclc::catia::QuoteFts5Term("foo\"bar*OR") == "\"foo\"\"bar*OR\"");
+}
+
+TEST_CASE("command_catalog: synthetic CATIA tree scan persists and searches") {
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+    const std::string& db_path = tree.db_path_utf8;
+
+    uclc::catia::CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+    CHECK(error.empty());
+
+    const auto initial_status = catalog.GetStatus();
+    CHECK(initial_status.open);
+    CHECK(initial_status.db_path == db_path);
+    CHECK(initial_status.commands_count == 0u);
+
+    uclc::catia::ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = true;
+
+    uclc::catia::ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.files_scanned == 8u);
+    CHECK(stats.commands_total == 7u);
+    CHECK(stats.aliases_total == 2u);
+    CHECK(stats.shortcuts_total == 2u);
+    REQUIRE(stats.scanned_roots.size() == 2u);
+    CHECK(stats.warnings.empty());
+
+    const auto status = catalog.GetStatus();
+    CHECK(status.open);
+    CHECK(status.commands_count == 7u);
+    CHECK(status.shortcuts_count == 2u);
+    CHECK_FALSE(status.last_scan_utc.empty());
+    REQUIRE(status.install_roots.size() == 1u);
+    CHECK(status.install_roots[0] == tree.install_root_utf8);
+
+    catalog.Close();
+    CHECK_FALSE(catalog.GetStatus().open);
+
+    uclc::catia::CommandCatalog reopened(db_path);
+    std::string reopen_error;
+    REQUIRE(reopened.Open(&reopen_error));
+    CHECK(reopen_error.empty());
+
+    const auto pad = reopened.GetByHeaderId("CATPadHdr");
+    REQUIRE(pad.has_value());
+    CHECK(pad->header_id == "CATPadHdr");
+    CHECK(pad->title_zh == "拉伸凸台");
+    CHECK(pad->short_help_zh == "创建拉伸凸台特征");
+    CHECK(pad->title_en == "Pad");
+    CHECK(pad->short_help_en == "Create a pad");
+    CHECK(pad->icon_name == "I_Pad");
+    CHECK(pad->accelerator == "Ctrl+U");
+    CHECK(pad->workbench_id == "PartDesign");
+    CHECK(pad->source_layer == "catnls");
+    CHECK(pad->confidence == doctest::Approx(0.95));
+    REQUIRE(pad->aliases.size() == 2u);
+    CHECK(HasString(pad->aliases, "PadExtrude"));
+    CHECK(HasString(pad->aliases, "PadAlias"));
+
+    const auto fillet = reopened.GetByHeaderId("CATFilletHdr");
+    REQUIRE(fillet.has_value());
+    CHECK(fillet->title_zh == "倒圆角");
+    CHECK(fillet->title_en == "Edge Fillet");
+    CHECK(fillet->workbench_id == "PartDesign");
+
+    const auto sketch = reopened.GetByHeaderId("CATSketchHdr");
+    REQUIRE(sketch.has_value());
+    CHECK(sketch->title_en == "Sketch");
+    CHECK(sketch->workbench_id == "Sketcher");
+
+    const auto dic_only = reopened.GetByHeaderId("CATDicOnlyHdr");
+    REQUIRE(dic_only.has_value());
+    CHECK(dic_only->source_layer == "dic");
+    CHECK(dic_only->confidence == doctest::Approx(0.6));
+
+    const auto dll_only = reopened.GetByHeaderId("CATDllOnlyHdr");
+    REQUIRE(dll_only.has_value());
+    CHECK(dll_only->source_layer == "dll");
+    CHECK(dll_only->confidence == doctest::Approx(0.4));
+
+    CHECK_FALSE(reopened.GetByHeaderId("NoSuchHeaderHdr").has_value());
+
+    {
+        const auto hits = reopened.Search("OpenInNewWnd");
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "OpenInNewWnd");
+        CHECK(hits[0].match_reason == "exact_header_id");
+    }
+    {
+        const auto hits = reopened.Search("openinnew");
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "OpenInNewWnd");
+    }
+    {
+        const auto hits = reopened.Search("Sketch");
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CATSketchHdr");
+        CHECK(hits[0].match_reason == "exact_title_or_alias");
+    }
+    {
+        const auto hits = reopened.Search("拉伸凸台");
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CATPadHdr");
+        CHECK(hits[0].match_reason == "exact_title_or_alias");
+    }
+    {
+        const auto hits = reopened.Search("凸台");
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CATPadHdr");
+        CHECK(hits[0].match_reason == "like_substring");
+    }
+    {
+        const auto hits = reopened.Search("圆");
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CATFilletHdr");
+        CHECK(hits[0].match_reason == "like_substring");
+    }
+    {
+        const auto hits = reopened.Search("F", "", 10);
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CATFilletHdr");
+        CHECK(HitHasHeader(hits, "CATFilletHdr"));
+        const auto limited = reopened.Search("F", "", 2);
+        CHECK(limited.size() == 2u);
+    }
+    {
+        const auto hits = reopened.Search("PadExtrude");
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CATPadHdr");
+        CHECK(hits[0].match_reason == "exact_title_or_alias");
+    }
+    {
+        const auto quoted = reopened.Search("foo\"bar*OR");
+        CHECK(quoted.empty());
+        CHECK(reopened.Search("\"").empty());
+        CHECK(reopened.Search("%").empty());
+        CHECK(reopened.Search("_").empty());
+        CHECK(reopened.Search("\\").empty());
+        CHECK(reopened.Search("").empty());
+        CHECK(reopened.Search("   ").empty());
+    }
+    {
+        const auto neutral = reopened.Search("profile", "", 10);
+        REQUIRE(neutral.size() == 2u);
+        CHECK(neutral[0].cmd.header_id == "CATPocketHdr");
+
+        const auto sketch_wb = reopened.Search("profile", "Sketcher", 10);
+        REQUIRE(sketch_wb.size() == 2u);
+        CHECK(sketch_wb[0].cmd.header_id == "CATSketchHdr");
+
+        const auto part_wb = reopened.Search("profile", "PartDesign", 10);
+        REQUIRE(part_wb.size() == 2u);
+        CHECK(part_wb[0].cmd.header_id == "CATPocketHdr");
+    }
+}
+
+TEST_CASE("command_catalog: prefixed CATNls and alias CATRsc entries strip catalog prefix") {
+    TempDir temp;
+    const std::filesystem::path install = temp.path / L"install";
+    const std::filesystem::path msg = install / L"win_b64" / L"resources" / L"msgcatalog";
+    const std::filesystem::path zh = msg / L"Simplified_Chinese";
+    const std::filesystem::path en = msg / L"English";
+
+    std::error_code ec;
+    std::filesystem::create_directories(zh, ec);
+    std::filesystem::create_directories(en, ec);
+
+    WriteBytes(
+        en / L"CATPartHeader.CATNls",
+        "CATPartHeader.CATPrtPadHdr.Title = \"Pad\";\n"
+        "CATFileHeader.OpenInNewWnd.Title = \"Open in New Window\";\n"
+        "CATPadHdr.Title = \"Unprefixed Pad\";\n"
+    );
+    WriteBytes(
+        zh / L"CATPartHeader.CATNls",
+        EncodeWithCodePage(936u, L"CATPartHeader.CATPrtPadHdr.Title = \"凸台\";\n")
+    );
+    WriteBytes(
+        en / L"CATPartHeaderAlias.CATRsc",
+        "CATPartHeader.CATPrtPadHdr.Alias = \"PAD_ALIAS\";\n"
+        "CATPartHeader.CATPrtPadHdr = \"PAD_FALLBACK\";\n"
+    );
+
+    const std::string install_root_utf8 = WideToUtf8Test(install.wstring());
+    const std::string db_path_utf8 = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+
+    uclc::catia::CommandCatalog catalog(db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+    CHECK(error.empty());
+
+    uclc::catia::ScanOptions opts;
+    opts.install_roots = {install_root_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+
+    uclc::catia::ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.warnings.empty());
+
+    const auto pad = catalog.GetByHeaderId("CATPrtPadHdr");
+    REQUIRE(pad.has_value());
+    CHECK(pad->header_id == "CATPrtPadHdr");
+    CHECK(pad->title_en == "Pad");
+    CHECK(pad->title_zh == "凸台");
+    CHECK(HasString(pad->aliases, "PAD_ALIAS"));
+    CHECK(HasString(pad->aliases, "PAD_FALLBACK"));
+    CHECK_FALSE(catalog.GetByHeaderId("CATPartHeader.CATPrtPadHdr").has_value());
+
+    const auto open_in_new = catalog.GetByHeaderId("OpenInNewWnd");
+    REQUIRE(open_in_new.has_value());
+    CHECK(open_in_new->header_id == "OpenInNewWnd");
+    CHECK(open_in_new->title_en == "Open in New Window");
+    CHECK_FALSE(catalog.GetByHeaderId("CATFileHeader.OpenInNewWnd").has_value());
+
+    const auto plain_pad = catalog.GetByHeaderId("CATPadHdr");
+    REQUIRE(plain_pad.has_value());
+    CHECK(plain_pad->header_id == "CATPadHdr");
+    CHECK(plain_pad->title_en == "Unprefixed Pad");
+}
+
+TEST_CASE("command_catalog: JSON-RPC catalog.status/scan/search/get") {
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+
+    uclc::catia::CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    uclc::rpc::RuntimeInfo info;
+    info.pid = 4242u;
+    info.parent_pid = 1337u;
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+    uclc::catia::RegisterCatalogRpcMethods(dispatcher, catalog);
+
+    const std::string scan_req =
+        std::string("{\"jsonrpc\":\"2.0\",\"method\":\"catalog.scan\",\"params\":{") +
+        "\"install_roots\":[\"" + JsonEscape(tree.install_root_utf8) + "\"]," +
+        "\"settings_dirs\":[\"" + JsonEscape(tree.settings_dir_utf8) + "\"]," +
+        "\"full_rebuild\":true,\"scan_dlls\":true},\"id\":1}";
+    {
+        const auto res = dispatcher.Dispatch(scan_req);
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_is_true(yyjson_obj_get(result, "ok")));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "files_scanned")) == 8u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "commands_total")) == 7u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "aliases_total")) == 2u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "shortcuts_total")) == 2u);
+        yyjson_val* roots = yyjson_obj_get(result, "scanned_roots");
+        REQUIRE(yyjson_is_arr(roots));
+        CHECK(yyjson_arr_size(roots) == 2u);
+        yyjson_val* warnings = yyjson_obj_get(result, "warnings");
+        REQUIRE(yyjson_is_arr(warnings));
+        CHECK(yyjson_arr_size(warnings) == 0u);
+    }
+    {
+        const auto res = dispatcher.Dispatch(R"({"jsonrpc":"2.0","method":"catalog.status","id":2})");
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_is_true(yyjson_obj_get(result, "open")));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "db_path"))) == std::string_view(tree.db_path_utf8));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "commands_count")) == 7u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "shortcuts_count")) == 2u);
+        CHECK(yyjson_is_str(yyjson_obj_get(result, "last_scan_utc")));
+        yyjson_val* roots = yyjson_obj_get(result, "install_roots");
+        REQUIRE(yyjson_is_arr(roots));
+        CHECK(yyjson_arr_size(roots) == 1u);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.search","params":{"query":"凸台","limit":5},"id":3})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "query"))) == "凸台");
+        yyjson_val* hits = yyjson_obj_get(result, "hits");
+        REQUIRE(yyjson_is_arr(hits));
+        REQUIRE(yyjson_arr_size(hits) == 1u);
+        yyjson_val* first = yyjson_arr_get(hits, 0);
+        REQUIRE(yyjson_is_obj(first));
+        yyjson_val* cmd = yyjson_obj_get(first, "command");
+        REQUIRE(yyjson_is_obj(cmd));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(cmd, "header_id"))) == "CATPadHdr");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(cmd, "title_zh"))) == "拉伸凸台");
+        CHECK(yyjson_get_real(yyjson_obj_get(first, "score")) > 0.0);
+        CHECK(yyjson_is_str(yyjson_obj_get(first, "match_reason")));
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.search","params":{"query":"profile","workbench_id":"Sketcher"},"id":4})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        yyjson_val* hits = yyjson_obj_get(result, "hits");
+        REQUIRE(yyjson_is_arr(hits));
+        REQUIRE(yyjson_arr_size(hits) == 2u);
+        yyjson_val* first_cmd = yyjson_obj_get(yyjson_arr_get(hits, 0), "command");
+        REQUIRE(yyjson_is_obj(first_cmd));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first_cmd, "header_id"))) == "CATSketchHdr");
+    }
+    {
+        const auto res0 = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.search","params":{"query":"F","limit":0},"id":5})"
+        );
+        REQUIRE(res0.response_json.has_value());
+        const auto doc0 = ParseJson(*res0.response_json);
+        REQUIRE(doc0 != nullptr);
+        yyjson_val* result0 = yyjson_obj_get(yyjson_doc_get_root(doc0.get()), "result");
+        yyjson_val* hits0 = yyjson_obj_get(result0, "hits");
+        REQUIRE(yyjson_is_arr(hits0));
+        CHECK(yyjson_arr_size(hits0) == 1u);
+
+        const auto res_big = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.search","params":{"query":"F","limit":1000},"id":6})"
+        );
+        REQUIRE(res_big.response_json.has_value());
+        const auto doc_big = ParseJson(*res_big.response_json);
+        REQUIRE(doc_big != nullptr);
+        yyjson_val* result_big = yyjson_obj_get(yyjson_doc_get_root(doc_big.get()), "result");
+        yyjson_val* hits_big = yyjson_obj_get(result_big, "hits");
+        REQUIRE(yyjson_is_arr(hits_big));
+        CHECK(yyjson_arr_size(hits_big) == 3u);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.search","params":{},"id":7})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* err = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "error");
+        REQUIRE(yyjson_is_obj(err));
+        CHECK(yyjson_get_int(yyjson_obj_get(err, "code")) == uclc::rpc::kInvalidParams);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.get","params":{"header_id":"CATPadHdr"},"id":8})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_is_true(yyjson_obj_get(result, "found")));
+        yyjson_val* cmd = yyjson_obj_get(result, "command");
+        REQUIRE(yyjson_is_obj(cmd));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(cmd, "header_id"))) == "CATPadHdr");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(cmd, "title_en"))) == "Pad");
+        yyjson_val* aliases = yyjson_obj_get(cmd, "aliases");
+        REQUIRE(yyjson_is_arr(aliases));
+        CHECK(yyjson_arr_size(aliases) == 2u);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.get","params":{"header_id":"MissingHdr"},"id":9})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK_FALSE(yyjson_is_true(yyjson_obj_get(result, "found")));
+        CHECK(yyjson_obj_get(result, "command") == nullptr);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.get","params":{},"id":10})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* err = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "error");
+        REQUIRE(yyjson_is_obj(err));
+        CHECK(yyjson_get_int(yyjson_obj_get(err, "code")) == uclc::rpc::kInvalidParams);
+    }
+}

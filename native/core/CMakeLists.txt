@@ -115,6 +115,10 @@ add_library(uclc_core_lib STATIC
     src/json_rpc.cpp
     src/pipe_server.cpp
     src/parent_watchdog.cpp
+    src/catia/catia_platform.cpp
+    src/catia/command_capture.cpp
+    src/catia/command_catalog.cpp
+    src/catia/toolbar_state.cpp
 )
 
 target_include_directories(uclc_core_lib PUBLIC
@@ -134,6 +138,12 @@ target_link_libraries(uclc_core_lib PUBLIC
     uclc_third_party
     kernel32
     advapi32
+    user32
+    gdi32
+    ole32
+    oleaut32
+    oleacc
+    psapi
 )
 
 uclc_apply_strict_warnings(uclc_core_lib)
@@ -163,6 +173,10 @@ if(BUILD_TESTING)
         tests/test_framing.cpp
         tests/test_json_rpc.cpp
         tests/test_pipe_server.cpp
+        tests/test_catia_platform.cpp
+        tests/test_command_capture.cpp
+        tests/test_command_catalog.cpp
+        tests/test_toolbar_state.cpp
     )
 
     target_include_directories(uclc_core_tests SYSTEM PRIVATE

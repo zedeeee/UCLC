@@ -758,6 +758,33 @@ TEST_CASE("catia: JSON-RPC endpoints configure, status, list_instances, get_work
 
     {
         const auto doc = dispatch(
+            R"({"jsonrpc":"2.0","id":40,"method":"catia.get_workbench","params":{"pid":2002}})"
+        );
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_is_false(yyjson_obj_get(result, "ok")));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "channel"))) == "Power-Input");
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "pid")) == 2002u);
+    }
+
+    {
+        const auto doc = dispatch(
+            R"({"jsonrpc":"2.0","id":41,"method":"catia.configure","params":{"use_com_workbench":true}})"
+        );
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_is_true(yyjson_obj_get(result, "ok")));
+        CHECK(harness.backend->last_cfg.use_com_workbench);
+    }
+
+    {
+        const auto doc = dispatch(
             R"({"jsonrpc":"2.0","id":4,"method":"catia.get_workbench","params":{"pid":2002}})"
         );
         REQUIRE(doc != nullptr);

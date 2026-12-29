@@ -1018,11 +1018,13 @@ bool ReadOptionalString(
 
 std::string DecodeCatiaTextToUtf8(std::string_view raw_bytes) {
     std::string_view text = raw_bytes;
+    bool has_utf8_bom = false;
     if (text.size() >= 3u &&
         static_cast<unsigned char>(text[0]) == 0xEFu &&
         static_cast<unsigned char>(text[1]) == 0xBBu &&
         static_cast<unsigned char>(text[2]) == 0xBFu) {
         text.remove_prefix(3u);
+        has_utf8_bom = true;
     }
     if (text.empty()) {
         return {};
@@ -1031,6 +1033,47 @@ std::string DecodeCatiaTextToUtf8(std::string_view raw_bytes) {
     {
         std::wstring wide;
         if (Utf8ToWide(text, wide)) {
+            if (has_utf8_bom) {
+                return std::string(text);
+            }
+            const auto is_cjk = [](wchar_t ch) noexcept {
+                return (ch >= 0x4E00 && ch <= 0x9FFF) ||
+                       (ch >= 0x3400 && ch <= 0x4DBF) ||
+                       (ch >= 0x3000 && ch <= 0x303F) ||
+                       (ch >= 0xFF00 && ch <= 0xFFEF);
+            };
+            std::size_t non_ascii = 0;
+            std::size_t cjk = 0;
+            std::size_t suspicious_2byte = 0;
+            for (wchar_t ch : wide) {
+                if (ch >= 0x0080) {
+                    ++non_ascii;
+                }
+                if (is_cjk(ch)) {
+                    ++cjk;
+                }
+                if ((ch >= 0x0080 && ch <= 0x009F) ||
+                    (ch >= 0x0250 && ch <= 0x052F)) {
+                    ++suspicious_2byte;
+                }
+            }
+            if (non_ascii > 0 && cjk == 0 && suspicious_2byte > 0) {
+                std::string gbk_utf8;
+                if (ConvertWithCodePage(936u, MB_ERR_INVALID_CHARS, text, gbk_utf8)) {
+                    std::wstring gbk_wide;
+                    if (Utf8ToWide(gbk_utf8, gbk_wide)) {
+                        std::size_t gbk_cjk = 0;
+                        for (wchar_t ch : gbk_wide) {
+                            if (is_cjk(ch)) {
+                                ++gbk_cjk;
+                            }
+                        }
+                        if (gbk_cjk > 0) {
+                            return gbk_utf8;
+                        }
+                    }
+                }
+            }
             return std::string(text);
         }
     }

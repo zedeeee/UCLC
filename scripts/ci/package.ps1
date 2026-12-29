@@ -56,6 +56,45 @@ function Invoke-CapturedGuiTool {
     }
 }
 
+function Copy-WhitelistedLicenses {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$StageDir
+    )
+    $whitelistedLicenses = @('bifrost', 'yyjson')
+    $stageLicensesDir = Join-Path $StageDir 'licenses'
+    New-Item -ItemType Directory -Path $stageLicensesDir -Force | Out-Null
+    foreach ($licName in $whitelistedLicenses) {
+        $srcDir = Join-Path $RepoRoot (Join-Path 'licenses' $licName)
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+            throw "Required license directory missing: 'licenses/$licName'."
+        }
+        $srcLicFile = Join-Path $srcDir 'LICENSE.txt'
+        if (-not (Test-Path -LiteralPath $srcLicFile -PathType Leaf)) {
+            throw "Required license file missing: 'licenses/$licName/LICENSE.txt'."
+        }
+        $destDir = Join-Path $stageLicensesDir $licName
+        if (Test-Path -LiteralPath $destDir) {
+            Remove-Item -LiteralPath $destDir -Recurse -Force
+        }
+        Copy-Item -LiteralPath $srcDir -Destination $destDir -Recurse -Force
+    }
+}
+
+function Copy-NativeCoreBinary {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$StageDir
+    )
+    $srcBin = Join-Path $RepoRoot 'bin\uclc-core.exe'
+    if (-not (Test-Path -LiteralPath $srcBin -PathType Leaf)) {
+        throw "Required native core binary missing: '$srcBin'."
+    }
+    $destBinDir = Join-Path $StageDir 'bin'
+    New-Item -ItemType Directory -Path $destBinDir -Force | Out-Null
+    Copy-Item -LiteralPath $srcBin -Destination (Join-Path $destBinDir 'uclc-core.exe') -Force
+}
+
 function Assert-StageContents {
     param(
         [Parameter(Mandatory = $true)][string]$StageDir,
@@ -74,6 +113,16 @@ function Assert-StageContents {
         if (Test-Path -LiteralPath $forbPath) {
             throw "Staging assertion failed ($EditionLabel): forbidden entry present '$forb'."
         }
+    }
+    $leakedArtifacts = @(
+        Get-ChildItem -LiteralPath $StageDir -Recurse -File -Force | Where-Object {
+            $_.Extension -in @('.pdb', '.ilk', '.exp', '.lib') -or
+            $_.Name -ieq 'uclc_core_tests.exe'
+        }
+    )
+    if ($leakedArtifacts.Count -ne 0) {
+        $leakedList = ($leakedArtifacts | ForEach-Object { $_.FullName }) -join ', '
+        throw "Staging assertion failed ($EditionLabel): found unexpected native build/test artifact(s): $leakedList"
     }
 }
 
@@ -106,7 +155,14 @@ $forbiddenEntries = @(
     '.agmux-worktrees',
     '.gitattributes',
     'deps.lock.json',
-    'Lib/Version.ahk'
+    'Lib/Version.ahk',
+    'native',
+    'native/third_party',
+    'native/deps.lock.json',
+    'bin/uclc_core_tests.exe',
+    'uclc_core_tests.exe',
+    'licenses/doctest',
+    'licenses/doctest/LICENSE.txt'
 )
 
 # --- A. Script Edition (UCLC-<version>-win-x64-ahk.zip) ---
@@ -121,8 +177,7 @@ $ahkCopyItems = @(
     'data',
     'icon',
     'LICENSE',
-    'THIRD_PARTY_NOTICES.md',
-    'licenses'
+    'THIRD_PARTY_NOTICES.md'
 )
 foreach ($item in $ahkCopyItems) {
     $srcPath = Join-Path $repoRoot $item
@@ -131,6 +186,21 @@ foreach ($item in $ahkCopyItems) {
     }
     Copy-Item -LiteralPath $srcPath -Destination $ahkStage -Recurse -Force
 }
+
+$srcShellDir = Join-Path $repoRoot 'src\shell'
+$hasSrcShell = Test-Path -LiteralPath $srcShellDir -PathType Container
+if ($hasSrcShell) {
+    $ahkSrcParent = Join-Path $ahkStage 'src'
+    New-Item -ItemType Directory -Path $ahkSrcParent -Force | Out-Null
+    $ahkSrcShellDest = Join-Path $ahkSrcParent 'shell'
+    if (Test-Path -LiteralPath $ahkSrcShellDest) {
+        Remove-Item -LiteralPath $ahkSrcShellDest -Recurse -Force
+    }
+    Copy-Item -LiteralPath $srcShellDir -Destination $ahkSrcShellDest -Recurse -Force
+}
+
+Copy-NativeCoreBinary -RepoRoot $repoRoot -StageDir $ahkStage
+Copy-WhitelistedLicenses -RepoRoot $repoRoot -StageDir $ahkStage
 
 $coreAhkPath = Join-Path $ahkStage 'Lib/UCLC_Core.ahk'
 $coreContent = [System.IO.File]::ReadAllText($coreAhkPath, [System.Text.Encoding]::UTF8)
@@ -148,6 +218,7 @@ $ahkRequiredFiles = @(
     'Lib/UCLC_Core.ahk',
     'Lib/Bifrost/Bifrost64.dll',
     'Lib/Bifrost/Bifrost.ahk',
+    'bin/uclc-core.exe',
     'Actions/catia_edge_advisor/vbs/common.vbs',
     'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
     'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
@@ -155,8 +226,12 @@ $ahkRequiredFiles = @(
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'licenses/bifrost/LICENSE.txt',
-    'licenses/bifrost/NOTICE.txt'
+    'licenses/bifrost/NOTICE.txt',
+    'licenses/yyjson/LICENSE.txt'
 )
+if ($hasSrcShell) {
+    $ahkRequiredFiles += 'src/shell/RpcClient.ahk'
+}
 Assert-StageContents -StageDir $ahkStage -RequiredFiles $ahkRequiredFiles -ForbiddenEntries @($forbiddenEntries + 'UCLC.exe') -EditionLabel 'ahk'
 
 $stagedEntryAhk = Join-Path $ahkStage 'UCLC.ahk'
@@ -252,12 +327,13 @@ if (-not (Test-Path -LiteralPath $srcBifrostDll -PathType Leaf)) {
 }
 Copy-Item -LiteralPath $srcBifrostDll -Destination (Join-Path $exeBifrostDir 'Bifrost64.dll') -Force
 
+Copy-NativeCoreBinary -RepoRoot $repoRoot -StageDir $exeStage
+
 $exeCopyItems = @(
     'data',
     'icon',
     'LICENSE',
-    'THIRD_PARTY_NOTICES.md',
-    'licenses'
+    'THIRD_PARTY_NOTICES.md'
 )
 foreach ($item in $exeCopyItems) {
     $srcPath = Join-Path $repoRoot $item
@@ -266,6 +342,8 @@ foreach ($item in $exeCopyItems) {
     }
     Copy-Item -LiteralPath $srcPath -Destination $exeStage -Recurse -Force
 }
+
+Copy-WhitelistedLicenses -RepoRoot $repoRoot -StageDir $exeStage
 
 $exeVbsSrc = Join-Path $repoRoot 'Actions/catia_edge_advisor/vbs'
 if (-not (Test-Path -LiteralPath $exeVbsSrc -PathType Container)) {
@@ -278,6 +356,7 @@ Copy-Item -LiteralPath $exeVbsSrc -Destination (Join-Path $exeVbsParent 'vbs') -
 $exeRequiredFiles = @(
     'UCLC.exe',
     'Lib/Bifrost/Bifrost64.dll',
+    'bin/uclc-core.exe',
     'Actions/catia_edge_advisor/vbs/common.vbs',
     'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
     'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
@@ -288,7 +367,8 @@ $exeRequiredFiles = @(
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'licenses/bifrost/LICENSE.txt',
-    'licenses/bifrost/NOTICE.txt'
+    'licenses/bifrost/NOTICE.txt',
+    'licenses/yyjson/LICENSE.txt'
 )
 Assert-StageContents -StageDir $exeStage -RequiredFiles $exeRequiredFiles -ForbiddenEntries $forbiddenEntries -EditionLabel 'exe'
 

@@ -797,12 +797,14 @@ EdgeAdvisorConfig NormalizeEdgeAdvisorConfigImpl(ValT* raw) {
 
 // yyjson mutable object helpers
 void MutObjPutVal(yyjson_mut_doc* doc, yyjson_mut_val* obj, std::string_view key, yyjson_mut_val* val) {
-    yyjson_mut_val* k = yyjson_mut_strncpy(doc, key.data(), key.size());
+    const char* key_ptr = key.data() != nullptr ? key.data() : "";
+    yyjson_mut_val* k = yyjson_mut_strncpy(doc, key_ptr, key.size());
     yyjson_mut_obj_put(obj, k, val);
 }
 
 void MutObjPutStr(yyjson_mut_doc* doc, yyjson_mut_val* obj, std::string_view key, std::string_view val) {
-    MutObjPutVal(doc, obj, key, yyjson_mut_strncpy(doc, val.data(), val.size()));
+    const char* val_ptr = val.data() != nullptr ? val.data() : "";
+    MutObjPutVal(doc, obj, key, yyjson_mut_strncpy(doc, val_ptr, val.size()));
 }
 
 void MutObjPutInt(yyjson_mut_doc* doc, yyjson_mut_val* obj, std::string_view key, std::int64_t val) {

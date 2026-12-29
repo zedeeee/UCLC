@@ -110,6 +110,7 @@ class MockModule extends IModule {
     _start_return := ""
     _stop_return := ""
     _cfg_throw := ""
+    _cfg_return := ""
     _page_val := ""
     _page_throw := ""
     _cmd_throw := ""
@@ -136,6 +137,8 @@ class MockModule extends IModule {
                 this._stop_return := opts.stop_return
             if HasProp(opts, "cfg_throw")
                 this._cfg_throw := opts.cfg_throw
+            if HasProp(opts, "cfg_return")
+                this._cfg_return := opts.cfg_return
             if HasProp(opts, "page_val")
                 this._page_val := opts.page_val
             if HasProp(opts, "page_throw")
@@ -204,6 +207,8 @@ class MockModule extends IModule {
         if (this._cfg_throw != "")
             throw Error(this._cfg_throw, -1)
         this._cfg_history.Push(module_cfg)
+        if (this._cfg_return != "")
+            return this._cfg_return
     }
 
     GetSettingsPage() {
@@ -755,6 +760,22 @@ _TestHostConfigPagesCommandsAndEvents() {
     AssertEq(m5._cfg_history.Length, 1, "m5 received config update after m2 threw")
     AssertEq(m5._cfg_history[1].label, "倒角", "m5 received UTF-8 config slice intact")
     AssertArrayEq(events, ["error:m2:config:bad-cfg"], "NotifyConfigChanged failure publishes module.error")
+
+    ; NotifyConfigChanged returning { ok: false } (non-throwing failure contract, e.g. DesktopExtrasModule)
+    m6 := MockModule({ id: "m6", name: "Module Six", kind: "resident" }, "", { cfg_return: { ok: false, message: "hotkey-conflict" } })
+    host.Register(m6)
+    host.InitAll()
+    events.Length := 0
+    cfg_fail_res := host.NotifyConfigChanged(Map(
+        "m1", { delay: 80 },
+        "m6", { calc_hotkey: "invalid" }
+    ))
+    AssertTrue(!cfg_fail_res.ok, "NotifyConfigChanged reports ok=false when handler returns { ok: false }")
+    AssertArrayEq(cfg_fail_res.notified, ["m1"], "NotifyConfigChanged excludes non-throwing failed module from notified")
+    AssertEq(cfg_fail_res.errors.Length, 1, "NotifyConfigChanged records { ok: false } error")
+    AssertEq(cfg_fail_res.errors[1].id, "m6", "Non-throwing config error reports id m6")
+    AssertEq(cfg_fail_res.errors[1].message, "hotkey-conflict", "Non-throwing config error reports returned message")
+    AssertArrayEq(events, ["error:m6:config:hotkey-conflict"], "Non-throwing config failure publishes module.error")
 
     ; DispatchCommand
     cmd_ok := host.DispatchCommand("m1", "ping", { n: 7 })

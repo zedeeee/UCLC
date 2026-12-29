@@ -203,6 +203,8 @@ class DesktopExtrasModule {
         if (RegExMatch(raw, "^([\^!\+#~\*\$<>]+)(.+)$", &m)
             && !RegExMatch(raw, "i)\b(ctrl|control|lctrl|rctrl|lcontrol|rcontrol|alt|lalt|ralt|shift|lshift|rshift|win|windows|meta|super|lwin|rwin)\b")) {
             mods := m[1]
+            if RegExMatch(m[2], "^[\^!\+#~\*\$<>]+$")
+                return ""
             key := DesktopExtrasModule._normalize_key_token(m[2])
             if (key == "")
                 return ""

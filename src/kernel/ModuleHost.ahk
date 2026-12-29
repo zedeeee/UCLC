@@ -468,8 +468,14 @@ class UclcModuleHost {
                 continue
 
             try {
-                rec.instance.OnConfigChanged(slice)
-                notified.Push(id)
+                raw_res := rec.instance.OnConfigChanged(slice)
+                outcome := UclcModuleHost._ParseLifecycleResult(raw_res, Format("Module '{}' OnConfigChanged() returned failure", id))
+                if (outcome.ok) {
+                    notified.Push(id)
+                } else {
+                    this._EmitModuleError(id, "config", outcome.message)
+                    errors.Push({ id: id, message: outcome.message })
+                }
             } catch Error as e {
                 this._EmitModuleError(id, "config", e.Message)
                 errors.Push({ id: id, message: e.Message })

@@ -16,6 +16,7 @@ class UclcRpcTransportError extends Error {
 
 class UclcRpcClient {
     static MAX_FRAME_BYTES := 4194304
+    static MAX_PIPE_TOKEN_LEN := 200
     static PIPE_PREFIX := "\\.\pipe\"
     static _instance_seq := 0
 
@@ -61,6 +62,8 @@ class UclcRpcClient {
         token := raw_name
         if (StrLen(token) >= 9 && (SubStr(token, 1, 9) = this.PIPE_PREFIX))
             token := SubStr(token, 10)
+        if (StrLen(token) > this.MAX_PIPE_TOKEN_LEN)
+            throw ValueError(Format("Pipe name token exceeds max length ({} > {})", StrLen(token), this.MAX_PIPE_TOKEN_LEN), -1)
         if (token == "" || token == "." || InStr(token, "..") || !RegExMatch(token, "\A[A-Za-z0-9._-]+\z"))
             throw ValueError("Invalid pipe name: " . raw_name, -1)
         return token
@@ -171,6 +174,39 @@ class UclcRpcClient {
             return Error(detail, -1, String(code))
         }
         return Error("JSON-RPC error: " . String(err_obj), -1)
+    }
+
+    static ParseResponse(resp_json, req_id) {
+        try {
+            resp := JSON.parse(resp_json)
+        } catch Error as parse_err {
+            throw Error("Failed to parse JSON-RPC response: " . parse_err.Message, -1)
+        }
+
+        if !(resp is Map)
+            throw Error("JSON-RPC response must be a JSON object", -1)
+        if !(resp.Has("jsonrpc") && Type(resp["jsonrpc"]) == "String" && resp["jsonrpc"] == "2.0") {
+            ver_desc := !resp.Has("jsonrpc")
+                ? "<missing>"
+                : (IsObject(resp["jsonrpc"]) ? ("<" . Type(resp["jsonrpc"]) . ">") : String(resp["jsonrpc"]))
+            throw Error("Invalid or missing jsonrpc version: " . ver_desc, -1)
+        }
+
+        has_id := resp.Has("id")
+        resp_id := has_id ? resp["id"] : ""
+        id_matches := has_id && (Type(resp_id) == Type(req_id)) && (resp_id == req_id)
+        has_err := resp.Has("error") && resp["error"] != "" && !(resp["error"] == JSON.null)
+        if (has_err) {
+            if (has_id && resp_id != "" && !id_matches)
+                throw Error(Format("JSON-RPC error response id mismatch: expected {}, got {}", req_id, IsObject(resp_id) ? ("<" . Type(resp_id) . ">") : String(resp_id)), -1)
+            throw this._BuildRpcError(resp["error"])
+        }
+
+        if (!id_matches)
+            throw Error(Format("JSON-RPC response id mismatch: expected {}, got {}", req_id, has_id ? (IsObject(resp_id) ? ("<" . Type(resp_id) . ">") : String(resp_id)) : "<missing>"), -1)
+        if (!resp.Has("result"))
+            throw Error("JSON-RPC response missing 'result' field", -1)
+        return resp["result"]
     }
 
     ; -------------------------------------------------------------------------
@@ -483,32 +519,7 @@ class UclcRpcClient {
                 DllCall("kernel32\CloseHandle", "Ptr", h_pipe, "Int")
         }
 
-        try {
-            resp := JSON.parse(resp_json)
-        } catch Error as parse_err {
-            throw Error("Failed to parse JSON-RPC response: " . parse_err.Message, -1)
-        }
-
-        if !(resp is Map)
-            throw Error("JSON-RPC response must be a JSON object", -1)
-        if (resp.Has("jsonrpc") && resp["jsonrpc"] != "2.0")
-            throw Error("Unexpected jsonrpc version: " . String(resp["jsonrpc"]), -1)
-
-        has_id := resp.Has("id")
-        resp_id := has_id ? resp["id"] : ""
-        id_matches := has_id && (Type(resp_id) == Type(req_id)) && (resp_id == req_id)
-        has_err := resp.Has("error") && resp["error"] != "" && !(resp["error"] == JSON.null)
-        if (has_err) {
-            if (has_id && resp_id != "" && !id_matches)
-                throw Error(Format("JSON-RPC error response id mismatch: expected {}, got {}", req_id, String(resp_id)), -1)
-            throw UclcRpcClient._BuildRpcError(resp["error"])
-        }
-
-        if (!id_matches)
-            throw Error(Format("JSON-RPC response id mismatch: expected {}, got {}", req_id, has_id ? String(resp_id) : "<missing>"), -1)
-        if (!resp.Has("result"))
-            throw Error("JSON-RPC response missing 'result' field", -1)
-        return resp["result"]
+        return UclcRpcClient.ParseResponse(resp_json, req_id)
     }
 
     _OpenPipe(deadline) {

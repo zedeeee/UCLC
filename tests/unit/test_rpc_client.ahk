@@ -5,7 +5,8 @@
 #Include "..\..\src\shell\RpcClient.ahk"
 
 ; Unit & live dual-process integration tests for UclcRpcClient.
-; Zero GUI, zero MsgBox. Live tests (4-7) auto-run when bin\uclc-core.exe exists.
+; Zero GUI, zero MsgBox. Live tests (4-8) auto-run when bin\uclc-core.exe exists
+; (or fail closed when UCLC_REQUIRE_LIVE_CORE=1).
 
 OnError(_TestOnError)
 
@@ -93,6 +94,28 @@ _RunAllTests() {
     }
     AssertThrows(() => UclcRpcClient.NormalizePipePath(12345), "NormalizePipePath rejects non-string input")
 
+    tok200 := ""
+    Loop 200
+        tok200 .= "a"
+    tok201 := tok200 . "b"
+    AssertEq(StrLen(tok200), 200, "Fixture tok200 length == 200")
+    AssertEq(StrLen(tok201), 201, "Fixture tok201 length == 201")
+    AssertEq(UclcRpcClient.ExtractPipeToken(tok200), tok200, "ExtractPipeToken accepts 200-char token")
+    AssertEq(UclcRpcClient.NormalizePipePath(tok200), "\\.\pipe\" . tok200, "NormalizePipePath accepts 200-char token")
+    AssertEq(UclcRpcClient.ExtractPipeToken("\\.\pipe\" . tok200), tok200, "ExtractPipeToken accepts prefixed 200-char token")
+    AssertEq(UclcRpcClient.NormalizePipePath("\\.\pipe\" . tok200), "\\.\pipe\" . tok200, "NormalizePipePath accepts prefixed 200-char token")
+    AssertThrows(() => UclcRpcClient.ExtractPipeToken(tok201), "ExtractPipeToken rejects 201-char token (> 200)")
+    AssertThrows(() => UclcRpcClient.NormalizePipePath(tok201), "NormalizePipePath rejects 201-char token (> 200)")
+    AssertThrows(() => UclcRpcClient.ExtractPipeToken("\\.\pipe\" . tok201), "ExtractPipeToken rejects prefixed 201-char token (> 200)")
+    AssertThrows(() => UclcRpcClient.NormalizePipePath("\\.\pipe\" . tok201), "NormalizePipePath rejects prefixed 201-char token (> 200)")
+    tok201_val_err := false
+    try {
+        UclcRpcClient.NormalizePipePath(tok201)
+    } catch ValueError as ve {
+        tok201_val_err := (ve.Message != "")
+    }
+    AssertTrue(tok201_val_err, "NormalizePipePath throws ValueError for 201-char token")
+
     ; =========================================================================
     ; 2. EncodeFrame + DecodeLengthPrefix: ASCII & multi-byte UTF-8 (offline)
     ; =========================================================================
@@ -147,12 +170,27 @@ _RunAllTests() {
     AssertTrue(InStr(default_exe, "\bin\uclc-core.exe") > 0, "ResolveDefaultExePath targets bin\uclc-core.exe")
     AssertTrue(!InStr(default_exe, ".."), "ResolveDefaultExePath normalizes relative '..' segments")
 
+    ; Strict JSON-RPC 2.0 response version validation (offline)
+    valid_resp := UclcRpcClient.ParseResponse('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}', 1)
+    AssertTrue(valid_resp is Map && valid_resp["ok"], "ParseResponse accepts exact string jsonrpc '2.0'")
+    AssertThrows(() => UclcRpcClient.ParseResponse('{"id":1,"result":{"ok":true}}', 1), "ParseResponse rejects missing jsonrpc field")
+    AssertThrows(() => UclcRpcClient.ParseResponse('{"jsonrpc":2.0,"id":1,"result":{"ok":true}}', 1), "ParseResponse rejects numeric float jsonrpc 2.0")
+    AssertThrows(() => UclcRpcClient.ParseResponse('{"jsonrpc":2,"id":1,"result":{"ok":true}}', 1), "ParseResponse rejects integer jsonrpc 2")
+    AssertThrows(() => UclcRpcClient.ParseResponse('{"jsonrpc":"2.00","id":1,"result":{"ok":true}}', 1), "ParseResponse rejects non-exact string jsonrpc '2.00'")
+    AssertThrows(() => UclcRpcClient.ParseResponse('{"jsonrpc":"1.0","id":1,"result":{"ok":true}}', 1), "ParseResponse rejects jsonrpc '1.0'")
+    AssertThrows(() => UclcRpcClient.ParseResponse('{"jsonrpc":{},"id":1,"result":{"ok":true}}', 1), "ParseResponse rejects object jsonrpc")
+    AssertThrows(() => UclcRpcClient.ParseResponse('{"jsonrpc":null,"id":1,"result":{"ok":true}}', 1), "ParseResponse rejects null jsonrpc")
+
     ; =========================================================================
-    ; 4-7. Live dual-process integration tests (when bin\uclc-core.exe exists)
+    ; 4-8. Live dual-process integration tests (when bin\uclc-core.exe exists)
     ; =========================================================================
 
     if (!FileExist(default_exe)) {
-        FileAppend("[SKIP] bin\uclc-core.exe not found at '" . default_exe . "'; skipping live dual-process tests (4-7)`n", "*", "UTF-8")
+        if (EnvGet("UCLC_REQUIRE_LIVE_CORE") == "1") {
+            AssertTrue(false, "UCLC_REQUIRE_LIVE_CORE=1 but bin\uclc-core.exe not found at '" . default_exe . "'")
+            return
+        }
+        FileAppend("[SKIP] bin\uclc-core.exe not found at '" . default_exe . "'; skipping live dual-process tests (4-8)`n", "*", "UTF-8")
         return
     }
 
@@ -177,7 +215,23 @@ _RunAllTests() {
         AssertTrue(info_res.Has("fts5_enabled") && info_res["fts5_enabled"], "Live GetInfo: fts5_enabled is truthy")
         AssertEq(info_res.Has("parent_pid") ? Integer(info_res["parent_pid"]) : 0, cur_pid, "Live GetInfo: parent_pid == current PID")
 
-        ; 6. Crash self-healing
+        ; 6. RPC application error (-32601) does NOT trigger spurious crash-restart
+        pid_before := client.pid
+        unknown_err_msg := ""
+        unknown_err_is_transport := false
+        try {
+            client.Call("no.such.method")
+        } catch Error as rpc_err {
+            unknown_err_msg := rpc_err.Message
+            unknown_err_is_transport := (rpc_err is UclcRpcTransportError)
+        }
+        AssertTrue(unknown_err_msg != "", "Live UnknownMethod: client.Call('no.such.method') throws Error")
+        AssertTrue(InStr(unknown_err_msg, "-32601") > 0, "Live UnknownMethod: Error contains -32601 (actual: " . unknown_err_msg . ")")
+        AssertTrue(!unknown_err_is_transport, "Live UnknownMethod: Error is not UclcRpcTransportError")
+        AssertEq(client.pid, pid_before, "Live UnknownMethod: client.pid == pid_before (no spurious crash-restart)")
+        AssertTrue(client.IsProcessAlive(), "Live UnknownMethod: core process remains alive")
+
+        ; 7. Crash self-healing
         old_pid := client.pid
         ProcessClose(old_pid)
         AssertTrue(_WaitPidDead(old_pid, 2000), "Live Crash: killed core process exits")
@@ -186,7 +240,7 @@ _RunAllTests() {
         AssertTrue(heal_ping is Map && heal_ping.Has("pong") && heal_ping["pong"], "Live Crash: Ping() self-heals and returns pong")
         AssertTrue(client.pid > 0 && client.pid != old_pid && client.IsProcessAlive(), "Live Crash: recovered with new live PID")
 
-        ; 7. Graceful Shutdown()
+        ; 8. Graceful Shutdown()
         shutdown_pid := client.pid
         shut_res := client.Shutdown()
         AssertTrue(shut_res is Map && shut_res.Has("shutting_down") && shut_res["shutting_down"], "Live Shutdown: shutting_down is truthy")

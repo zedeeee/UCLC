@@ -55,6 +55,12 @@ SKIP_DIRS = {
     "log",
 }
 
+SKIP_REL_DIRS = {
+    "native/third_party",
+    "native/core/build",
+    "bin",
+}
+
 BARE_CR_RE = re.compile(rb"\r(?!\n)")
 BARE_LF_RE = re.compile(rb"(?<!\r)\n")
 # catch [ErrorType] [as OutputVar] { ... }
@@ -74,7 +80,13 @@ def _configure_stdio() -> None:
 def iter_files(root: pathlib.Path, extensions: set[str]) -> list[pathlib.Path]:
     found: list[pathlib.Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        rel_dir = pathlib.Path(dirpath).relative_to(root).as_posix()
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in SKIP_DIRS
+            and (d if rel_dir == "." else f"{rel_dir}/{d}") not in SKIP_REL_DIRS
+        )
         for name in sorted(filenames):
             path = pathlib.Path(dirpath) / name
             if path.suffix.lower() in extensions:

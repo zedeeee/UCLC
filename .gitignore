@@ -25,3 +25,8 @@ __pycache__/
 /docs/.vitepress/cache/
 /docs/public/pic/
 /docs/public/icon/
+
+# Native C++20 core third-party sources and build outputs
+/native/third_party/
+/native/core/build/
+/bin/

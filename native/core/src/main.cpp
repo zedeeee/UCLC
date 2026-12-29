@@ -1,0 +1,162 @@
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <string_view>
+
+#include <windows.h>
+
+#include "json_rpc.hpp"
+#include "parent_watchdog.hpp"
+#include "pipe_server.hpp"
+#include "sqlite3.h"
+#include "yyjson.h"
+
+namespace {
+
+std::atomic<uclc::ipc::PipeServer*> g_active_server{nullptr};
+
+BOOL WINAPI ConsoleCtrlHandler(DWORD ctrl_type) noexcept {
+    switch (ctrl_type) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT: {
+        uclc::ipc::PipeServer* server = g_active_server.load(std::memory_order_acquire);
+        if (server != nullptr) {
+            server->RequestStop();
+        }
+        return TRUE;
+    }
+    default:
+        return FALSE;
+    }
+}
+
+void PrintVersion() {
+    std::cout << uclc::rpc::kCoreName << ' ' << uclc::rpc::kCoreVersion
+              << " (sqlite " << SQLITE_VERSION
+              << ", yyjson " << YYJSON_VERSION_STRING << ")\n";
+}
+
+void PrintUsage(std::ostream& os) {
+    os << "Usage: uclc-core --pipe <name> [--parent-pid <pid>] | --version\n";
+}
+
+bool ParseUint32Strict(std::string_view text, std::uint32_t& out) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+    const char* first = text.data();
+    const char* last = first + text.size();
+    std::uint32_t value = 0;
+    const auto [ptr, ec] = std::from_chars(first, last, value, 10);
+    if (ec != std::errc{} || ptr != last) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    std::string pipe_name;
+    std::uint32_t parent_pid = 0;
+    bool show_version = false;
+    bool show_help = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--version") {
+            show_version = true;
+        } else if (arg == "--help" || arg == "-h") {
+            show_help = true;
+        } else if (arg == "--pipe") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --pipe requires a value\n";
+                PrintUsage(std::cerr);
+                return 2;
+            }
+            pipe_name = argv[++i];
+        } else if (arg == "--parent-pid") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --parent-pid requires a value\n";
+                PrintUsage(std::cerr);
+                return 2;
+            }
+            const std::string_view pid_arg(argv[++i]);
+            if (!ParseUint32Strict(pid_arg, parent_pid) || parent_pid == 0u) {
+                std::cerr << "Error: invalid --parent-pid value '" << pid_arg << "'\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "Error: unknown argument '" << arg << "'\n";
+            PrintUsage(std::cerr);
+            return 2;
+        }
+    }
+
+    if (show_version) {
+        PrintVersion();
+        return 0;
+    }
+
+    if (show_help) {
+        PrintUsage(std::cout);
+        return 0;
+    }
+
+    if (pipe_name.empty()) {
+        std::cerr << "Error: --pipe <name> is required\n";
+        PrintUsage(std::cerr);
+        return 2;
+    }
+
+    uclc::rpc::RuntimeInfo info;
+    info.version = uclc::rpc::kCoreVersion;
+    info.pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    info.parent_pid = parent_pid;
+    info.start_time = std::chrono::steady_clock::now();
+
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+
+    uclc::ipc::PipeServer server(
+        pipe_name,
+        [&dispatcher](std::string_view req_json) {
+            return dispatcher.Dispatch(req_json);
+        }
+    );
+
+    std::string err;
+    if (!server.Start(&err)) {
+        std::cerr << "Error: failed to start PipeServer: " << err << '\n';
+        return 1;
+    }
+
+    g_active_server.store(&server, std::memory_order_release);
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+
+    uclc::sys::ParentWatchdog watchdog;
+    if (parent_pid != 0u) {
+        if (!watchdog.Start(parent_pid, [&server]() { server.RequestStop(); })) {
+            std::cerr << "Error: failed to start ParentWatchdog for pid " << parent_pid << '\n';
+            SetConsoleCtrlHandler(ConsoleCtrlHandler, FALSE);
+            g_active_server.store(nullptr, std::memory_order_release);
+            server.Stop();
+            return 1;
+        }
+    }
+
+    server.Wait();
+
+    watchdog.Stop();
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, FALSE);
+    g_active_server.store(nullptr, std::memory_order_release);
+    server.Stop();
+
+    return 0;
+}

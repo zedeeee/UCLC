@@ -399,7 +399,7 @@ std::string EscapeLike(std::string_view s) {
 std::string NowUtcIso8601() {
     const std::time_t now = std::time(nullptr);
     std::tm tm_value{};
-#if defined(_MSC_VER)
+#if defined(_WIN32)
     gmtime_s(&tm_value, &now);
 #else
     gmtime_r(&now, &tm_value);

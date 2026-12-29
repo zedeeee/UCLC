@@ -917,11 +917,11 @@ bool ToolbarStateDetector::CaptureControlBgra(
     if (raw_w <= 0 || raw_h <= 0) {
         return false;
     }
-    const std::uint32_t w = std::min<std::uint32_t>(
+    const std::uint32_t cap_w = std::min<std::uint32_t>(
         static_cast<std::uint32_t>(raw_w), static_cast<std::uint32_t>(kMaxCaptureDim));
-    const std::uint32_t h = std::min<std::uint32_t>(
+    const std::uint32_t cap_h = std::min<std::uint32_t>(
         static_cast<std::uint32_t>(raw_h), static_cast<std::uint32_t>(kMaxCaptureDim));
-    if (w == 0u || h == 0u) {
+    if (cap_w == 0u || cap_h == 0u) {
         return false;
     }
 
@@ -932,8 +932,8 @@ bool ToolbarStateDetector::CaptureControlBgra(
 
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = static_cast<DWORD>(sizeof(BITMAPINFOHEADER));
-    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
-    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
+    bmi.bmiHeader.biWidth = static_cast<LONG>(cap_w);
+    bmi.bmiHeader.biHeight = -static_cast<LONG>(cap_h);
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -962,8 +962,8 @@ bool ToolbarStateDetector::CaptureControlBgra(
             mem_dc.get(),
             0,
             0,
-            static_cast<int>(w),
-            static_cast<int>(h),
+            static_cast<int>(cap_w),
+            static_cast<int>(cap_h),
             window_dc,
             0,
             0,
@@ -974,11 +974,11 @@ bool ToolbarStateDetector::CaptureControlBgra(
     }
 
     const std::size_t byte_count =
-        static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u;
+        static_cast<std::size_t>(cap_w) * static_cast<std::size_t>(cap_h) * 4u;
     const auto* raw = static_cast<const std::uint8_t*>(bits);
     out_bgra.assign(raw, raw + byte_count);
-    out_w = w;
-    out_h = h;
+    out_w = cap_w;
+    out_h = cap_h;
     return true;
 }
 

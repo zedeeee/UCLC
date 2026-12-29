@@ -935,7 +935,7 @@ bool Win32ComSessionBackend::AcquireRotApp(ComPtr<IDispatch>& out_app, ComCallRe
     }
     ComPtr<IUnknown> unknown(raw_unknown);
     void* disp_void = nullptr;
-    hr = unknown->QueryInterface(IID_IDispatch, &disp_void);
+    hr = unknown.get()->QueryInterface(IID_IDispatch, &disp_void);
     if (FAILED(hr) || disp_void == nullptr) {
         out_err.ok = false;
         out_err.hresult = static_cast<std::uint32_t>(hr);

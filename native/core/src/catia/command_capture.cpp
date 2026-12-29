@@ -562,7 +562,7 @@ bool CommandCaptureEngine::IngestSignal(const CaptureSignal& sig) {
         FinalizePendingLocked();
     }
 
-    const bool same_pid = [&sig](std::uint32_t pending_pid) {
+    const auto same_pid = [&sig](std::uint32_t pending_pid) {
         return pending_pid == sig.pid || pending_pid == 0u || sig.pid == 0u;
     };
 

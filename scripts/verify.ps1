@@ -139,6 +139,8 @@ $validateTargets = @(
     'scripts\pe_factory_cli.ahk',
     'tests\probes\test_select_parallel_edges.ahk',
     'src\shell\RpcClient.ahk',
+    'src\shell\CoreBridge.ahk',
+    'src\shell\ShellBootstrap.ahk',
     'src\kernel\EventBus.ahk',
     'src\kernel\ModuleHost.ahk',
     'src\modules\desktop_extras\DesktopExtrasModule.ahk'

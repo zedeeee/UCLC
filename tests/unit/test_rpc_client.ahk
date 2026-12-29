@@ -5,7 +5,7 @@
 #Include "..\..\src\shell\RpcClient.ahk"
 
 ; Unit & live dual-process integration tests for UclcRpcClient.
-; Zero GUI, zero MsgBox. Live tests (4-8) auto-run when bin\uclc-core.exe exists
+; Zero GUI, zero MsgBox. Live tests (4-10) auto-run when bin\uclc-core.exe exists
 ; (or fail closed when UCLC_REQUIRE_LIVE_CORE=1).
 
 OnError(_TestOnError)
@@ -170,6 +170,12 @@ _RunAllTests() {
     AssertTrue(InStr(default_exe, "\bin\uclc-core.exe") > 0, "ResolveDefaultExePath targets bin\uclc-core.exe")
     AssertTrue(!InStr(default_exe, ".."), "ResolveDefaultExePath normalizes relative '..' segments")
 
+    ; Optional config_dir property from options (offline)
+    opt_client := UclcRpcClient({ config_dir: "C:\Temp\uclc_cfg_opt", pipe_name: "uclc-opt-check" })
+    AssertEq(opt_client.config_dir, "C:\Temp\uclc_cfg_opt", "Options object populates config_dir property")
+    plain_client := UclcRpcClient(default_exe, "uclc-plain-check")
+    AssertEq(plain_client.config_dir, "", "Default constructor leaves config_dir empty")
+
     ; Strict JSON-RPC 2.0 response version validation (offline)
     valid_resp := UclcRpcClient.ParseResponse('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}', 1)
     AssertTrue(valid_resp is Map && valid_resp["ok"], "ParseResponse accepts exact string jsonrpc '2.0'")
@@ -182,7 +188,7 @@ _RunAllTests() {
     AssertThrows(() => UclcRpcClient.ParseResponse('{"jsonrpc":null,"id":1,"result":{"ok":true}}', 1), "ParseResponse rejects null jsonrpc")
 
     ; =========================================================================
-    ; 4-8. Live dual-process integration tests (when bin\uclc-core.exe exists)
+    ; 4-10. Live dual-process integration tests (when bin\uclc-core.exe exists)
     ; =========================================================================
 
     if (!FileExist(default_exe)) {
@@ -190,17 +196,21 @@ _RunAllTests() {
             AssertTrue(false, "UCLC_REQUIRE_LIVE_CORE=1 but bin\uclc-core.exe not found at '" . default_exe . "'")
             return
         }
-        FileAppend("[SKIP] bin\uclc-core.exe not found at '" . default_exe . "'; skipping live dual-process tests (4-8)`n", "*", "UTF-8")
+        FileAppend("[SKIP] bin\uclc-core.exe not found at '" . default_exe . "'; skipping live dual-process tests (4-10)`n", "*", "UTF-8")
         return
     }
 
     cur_pid := DllCall("kernel32\GetCurrentProcessId", "UInt")
+
+    ; -------------------------------------------------------------------------
+    ; 4-8. Default-mode safety (NO config_dir / NO --enable-default-config)
+    ; -------------------------------------------------------------------------
     test_pipe := Format("uclc-rpc-test-{}-{}", cur_pid, DllCall("kernel32\GetTickCount64", "UInt64"))
     client := UclcRpcClient(default_exe, test_pipe)
     try {
         ; 4. Ping()
-        AssertTrue(client.Start(), "Live: client.Start() launches core and waits for pipe")
-        AssertTrue(client.pid > 0 && client.IsProcessAlive(), "Live: core process is alive with valid PID")
+        AssertTrue(client.Start(), "Live DefaultMode: client.Start() launches core and waits for pipe")
+        AssertTrue(client.pid > 0 && client.IsProcessAlive(), "Live DefaultMode: core process is alive with valid PID")
         ping_res := client.Ping()
         AssertTrue(ping_res is Map, "Live Ping: result is Map")
         AssertTrue(ping_res.Has("pong") && ping_res["pong"], "Live Ping: pong is truthy")
@@ -214,6 +224,21 @@ _RunAllTests() {
         AssertEq(info_res.Has("framing") ? info_res["framing"] : "", "uint32_le", "Live GetInfo: framing == uint32_le")
         AssertTrue(info_res.Has("fts5_enabled") && info_res["fts5_enabled"], "Live GetInfo: fts5_enabled is truthy")
         AssertEq(info_res.Has("parent_pid") ? Integer(info_res["parent_pid"]) : 0, cur_pid, "Live GetInfo: parent_pid == current PID")
+
+        ; 5b. Default-mode isolation: config.get is NOT registered (-32601) without --config-dir / --enable-default-config
+        pid_before_cfg := client.pid
+        cfg_disabled_err := ""
+        cfg_disabled_is_transport := false
+        try {
+            client.ConfigGet()
+        } catch Error as cfg_err {
+            cfg_disabled_err := cfg_err.Message
+            cfg_disabled_is_transport := (cfg_err is UclcRpcTransportError)
+        }
+        AssertTrue(cfg_disabled_err != "", "Live DefaultMode: config.get throws when ConfigStore is disabled")
+        AssertTrue(InStr(cfg_disabled_err, "-32601") > 0, "Live DefaultMode: config.get returns -32601 (actual: " . cfg_disabled_err . ")")
+        AssertTrue(!cfg_disabled_is_transport, "Live DefaultMode: config.get -32601 is not UclcRpcTransportError")
+        AssertEq(client.pid, pid_before_cfg, "Live DefaultMode: config.get -32601 does not trigger restart")
 
         ; 6. RPC application error (-32601) does NOT trigger spurious crash-restart
         pid_before := client.pid
@@ -251,6 +276,123 @@ _RunAllTests() {
             client.Stop(300)
         } catch Error as cleanup_err {
             FileAppend("[WARN] Live cleanup Stop() error: " . cleanup_err.Message . "`n", "*", "UTF-8")
+        }
+    }
+
+    ; -------------------------------------------------------------------------
+    ; 9-10. Live isolated ConfigStore E2E (legacy v3 migration + RPC wrappers)
+    ; -------------------------------------------------------------------------
+    tmp_cfg_dir := A_Temp . "\uclc_rpc_live_cfg_" . DllCall("GetCurrentProcessId", "UInt") . "_" . A_TickCount
+    cfg_client := ""
+    try {
+        DirCreate(tmp_cfg_dir)
+
+        legacy_cfg_json := '{"通用":{"DEBUG":1},"General":{"Startup":1},"Everything":{"Path":"C:\\Tools\\Everything.exe"}}'
+        legacy_state_json := '{"LastCheckTime":"20261229010000","AvailableUpdateVersion":"v3.3.0"}'
+        FileAppend(legacy_cfg_json, tmp_cfg_dir . "\config.json", "UTF-8-RAW")
+        FileAppend(legacy_state_json, tmp_cfg_dir . "\.state", "UTF-8-RAW")
+
+        cfg_pipe := Format("uclc-rpc-cfg-test-{}-{}", cur_pid, DllCall("kernel32\GetTickCount64", "UInt64"))
+        cfg_client := UclcRpcClient({
+            exe_path: default_exe,
+            pipe_name: cfg_pipe,
+            config_dir: tmp_cfg_dir
+        })
+        AssertTrue(cfg_client.Start(), "Live ConfigStore: cfg_client.Start() launches core with --config-dir")
+        AssertTrue(cfg_client.pid > 0 && cfg_client.IsProcessAlive(), "Live ConfigStore: core process is alive")
+
+        ; 9a. ConfigGet() verifies v3 -> v2 lossless migration and disk artifacts
+        cfg := cfg_client.ConfigGet()
+        AssertTrue(cfg is Map, "Live ConfigGet: result is Map")
+        AssertEq(cfg.Has("schema_version") ? Integer(cfg["schema_version"]) : 0, 2, "Live ConfigGet: schema_version == 2")
+        AssertTrue(cfg.Has("migrated_from_v3") && cfg["migrated_from_v3"], "Live ConfigGet: migrated_from_v3 is truthy")
+
+        AssertTrue(cfg.Has("local") && cfg["local"] is Map, "Live ConfigGet: local object present")
+        AssertEq(cfg["local"].Has("startup") ? Integer(cfg["local"]["startup"]) : -1, 1, "Live ConfigGet: local.startup == 1")
+        AssertEq(cfg["local"].Has("everything_path") ? cfg["local"]["everything_path"] : "", "C:\Tools\Everything.exe", "Live ConfigGet: local.everything_path migrated")
+
+        AssertTrue(cfg.Has("sync") && cfg["sync"] is Map, "Live ConfigGet: sync object present")
+        AssertTrue(cfg["sync"].Has("general") && cfg["sync"]["general"] is Map, "Live ConfigGet: sync.general object present")
+        AssertEq(cfg["sync"]["general"].Has("debug") ? Integer(cfg["sync"]["general"]["debug"]) : -1, 1, "Live ConfigGet: sync.general.debug == 1 (migrated from 通用.DEBUG)")
+        AssertTrue(!cfg["sync"].Has("通用"), "Live ConfigGet: legacy Chinese section 通用 removed from sync")
+
+        AssertTrue(cfg.Has("effective") && cfg["effective"] is Map, "Live ConfigGet: effective object present")
+        AssertEq(cfg["effective"]["general"].Has("debug") ? Integer(cfg["effective"]["general"]["debug"]) : -1, 1, "Live ConfigGet: effective.general.debug == 1")
+        AssertEq(cfg["effective"]["general"].Has("startup") ? Integer(cfg["effective"]["general"]["startup"]) : -1, 1, "Live ConfigGet: effective.general.startup == 1")
+        AssertEq(cfg["effective"]["Everything"].Has("Path") ? cfg["effective"]["Everything"]["Path"] : "", "C:\Tools\Everything.exe", "Live ConfigGet: effective.Everything.Path == C:\Tools\Everything.exe")
+
+        AssertTrue(!FileExist(tmp_cfg_dir . "\.state"), "Live Migration: legacy .state removed")
+        AssertTrue(FileExist(tmp_cfg_dir . "\.state.migrated.bak") != "", "Live Migration: .state.migrated.bak exists")
+        AssertTrue(DirExist(tmp_cfg_dir . "\backups\v3-pre-migration") != "", "Live Migration: backups\v3-pre-migration exists")
+        AssertTrue(FileExist(tmp_cfg_dir . "\local.json") != "", "Live Migration: local.json exists")
+
+        ; 9b. ConfigGetUpdaterState()
+        st := cfg_client.ConfigGetUpdaterState()
+        AssertTrue(st is Map && st.Has("updater_state") && st["updater_state"] is Map, "Live UpdaterState: result contains updater_state Map")
+        AssertEq(st["updater_state"].Has("LastCheckTime") ? st["updater_state"]["LastCheckTime"] : "", "20261229010000", "Live UpdaterState: LastCheckTime migrated")
+        AssertEq(st["updater_state"].Has("AvailableUpdateVersion") ? st["updater_state"]["AvailableUpdateVersion"] : "", "v3.3.0", "Live UpdaterState: AvailableUpdateVersion migrated")
+
+        ; 9c. ConfigSetUpdaterState() deletion via empty value
+        set_st := cfg_client.ConfigSetUpdaterState("AvailableUpdateVersion", "")
+        AssertTrue(set_st is Map && set_st.Has("updater_state") && set_st["updater_state"] is Map, "Live SetUpdaterState: result contains updater_state Map")
+        AssertTrue(!set_st["updater_state"].Has("AvailableUpdateVersion"), "Live SetUpdaterState: AvailableUpdateVersion deleted in response")
+        st2 := cfg_client.ConfigGetUpdaterState()
+        AssertTrue(!st2["updater_state"].Has("AvailableUpdateVersion"), "Live SetUpdaterState: re-query confirms AvailableUpdateVersion deleted")
+        AssertEq(st2["updater_state"].Has("LastCheckTime") ? st2["updater_state"]["LastCheckTime"] : "", "20261229010000", "Live SetUpdaterState: LastCheckTime preserved")
+
+        ; 9d. ConfigPatch() updates both sync and local layers and persists to disk
+        patch_res := cfg_client.ConfigPatch(Map("general", Map("debug", 0)), Map("startup", 0))
+        AssertTrue(patch_res is Map, "Live ConfigPatch: result is Map")
+        AssertEq(Integer(patch_res["sync"]["general"]["debug"]), 0, "Live ConfigPatch: response sync.general.debug == 0")
+        AssertEq(Integer(patch_res["local"]["startup"]), 0, "Live ConfigPatch: response local.startup == 0")
+
+        cfg2 := cfg_client.ConfigGet()
+        AssertEq(Integer(cfg2["sync"]["general"]["debug"]), 0, "Live ConfigPatch: re-query sync.general.debug == 0")
+        AssertEq(Integer(cfg2["local"]["startup"]), 0, "Live ConfigPatch: re-query local.startup == 0")
+        AssertEq(Integer(cfg2["effective"]["general"]["debug"]), 0, "Live ConfigPatch: re-query effective.general.debug == 0")
+        AssertEq(Integer(cfg2["effective"]["general"]["startup"]), 0, "Live ConfigPatch: re-query effective.general.startup == 0")
+        AssertEq(cfg2["local"]["everything_path"], "C:\Tools\Everything.exe", "Live ConfigPatch: unmodified local.everything_path preserved")
+
+        disk_cfg := JSON.parse(FileRead(tmp_cfg_dir . "\config.json", "UTF-8"))
+        disk_local := JSON.parse(FileRead(tmp_cfg_dir . "\local.json", "UTF-8"))
+        AssertEq(Integer(disk_cfg["general"]["debug"]), 0, "Live ConfigPatch: config.json on disk persisted general.debug == 0")
+        AssertEq(Integer(disk_local["startup"]), 0, "Live ConfigPatch: local.json on disk persisted startup == 0")
+        AssertTrue(!disk_local["updater_state"].Has("AvailableUpdateVersion"), "Live SetUpdaterState: local.json on disk persisted deletion")
+
+        ; 10. CommandsGet() & CommandsSave() cross-process round-trip
+        cmds0 := cfg_client.CommandsGet()
+        AssertTrue(cmds0 is Map && cmds0.Has("commands") && cmds0["commands"] is Map, "Live CommandsGet: initial result contains commands Map")
+        AssertEq(cmds0["commands"].Count, 0, "Live CommandsGet: initial commands map is empty")
+
+        save_cmds_res := cfg_client.CommandsSave(Map("Part", [Map("cmd", "Pad", "aliases", ["凸台"], "hotkeys", [], "desc", "   ")]))
+        AssertTrue(save_cmds_res is Map && save_cmds_res.Has("ok") && save_cmds_res["ok"], "Live CommandsSave: ok is truthy")
+
+        cmds1 := cfg_client.CommandsGet()
+        AssertTrue(cmds1["commands"].Has("Part") && cmds1["commands"]["Part"] is Array && cmds1["commands"]["Part"].Length == 1, "Live CommandsSave: re-query has Part command entry")
+        first_cmd := cmds1["commands"]["Part"][1]
+        AssertEq(first_cmd["cmd"], "Pad", "Live CommandsSave: cmd == Pad")
+        AssertEq(first_cmd["aliases"][1], "凸台", "Live CommandsSave: UTF-8 Chinese alias preserved")
+        AssertTrue(!first_cmd.Has("hotkeys"), "Live CommandsSave: empty hotkeys stripped")
+        AssertTrue(!first_cmd.Has("desc"), "Live CommandsSave: blank desc stripped")
+
+        cfg_shutdown_pid := cfg_client.pid
+        cfg_shut_res := cfg_client.Shutdown()
+        AssertTrue(cfg_shut_res is Map && cfg_shut_res.Has("shutting_down") && cfg_shut_res["shutting_down"], "Live ConfigStore Shutdown: shutting_down is truthy")
+        AssertTrue(_WaitPidDead(cfg_shutdown_pid, 2000), "Live ConfigStore Shutdown: core process exits within 2000ms")
+    } finally {
+        if (IsObject(cfg_client)) {
+            try {
+                cfg_client.Stop(300)
+            } catch Error as cfg_cleanup_err {
+                FileAppend("[WARN] Live ConfigStore cleanup Stop() error: " . cfg_cleanup_err.Message . "`n", "*", "UTF-8")
+            }
+        }
+        if (DirExist(tmp_cfg_dir)) {
+            try {
+                DirDelete(tmp_cfg_dir, true)
+            } catch Error as dir_cleanup_err {
+                FileAppend("[WARN] Live ConfigStore cleanup DirDelete() error: " . dir_cleanup_err.Message . "`n", "*", "UTF-8")
+            }
         }
     }
 }

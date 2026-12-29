@@ -3,11 +3,13 @@
 #include <chrono>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 
 #include <windows.h>
 
+#include "config_store.hpp"
 #include "json_rpc.hpp"
 #include "parent_watchdog.hpp"
 #include "pipe_server.hpp"
@@ -43,7 +45,7 @@ void PrintVersion() {
 }
 
 void PrintUsage(std::ostream& os) {
-    os << "Usage: uclc-core --pipe <name> [--parent-pid <pid>] | --version\n";
+    os << "Usage: uclc-core --pipe <name> [--parent-pid <pid>] [--config-dir <path>] [--enable-default-config] | --version\n";
 }
 
 bool ParseUint32Strict(std::string_view text, std::uint32_t& out) noexcept {
@@ -65,7 +67,9 @@ bool ParseUint32Strict(std::string_view text, std::uint32_t& out) noexcept {
 
 int main(int argc, char* argv[]) {
     std::string pipe_name;
+    std::string config_dir;
     std::uint32_t parent_pid = 0;
+    bool enable_default_config = false;
     bool show_version = false;
     bool show_help = false;
 
@@ -93,6 +97,20 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Error: invalid --parent-pid value '" << pid_arg << "'\n";
                 return 2;
             }
+        } else if (arg == "--config-dir") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --config-dir requires a value\n";
+                PrintUsage(std::cerr);
+                return 2;
+            }
+            config_dir = argv[++i];
+            if (config_dir.empty()) {
+                std::cerr << "Error: --config-dir requires a non-empty path\n";
+                PrintUsage(std::cerr);
+                return 2;
+            }
+        } else if (arg == "--enable-default-config") {
+            enable_default_config = true;
         } else {
             std::cerr << "Error: unknown argument '" << arg << "'\n";
             PrintUsage(std::cerr);
@@ -116,6 +134,21 @@ int main(int argc, char* argv[]) {
         return 2;
     }
 
+    const bool load_config_store = !config_dir.empty() || enable_default_config;
+    std::unique_ptr<uclc::config::ConfigStore> config_store;
+    if (load_config_store) {
+        const std::string resolved_config_dir =
+            config_dir.empty() ? uclc::config::GetDefaultAppDataConfigDir() : config_dir;
+
+        config_store = std::make_unique<uclc::config::ConfigStore>(resolved_config_dir);
+        std::string config_err;
+        if (!config_store->Load(&config_err)) {
+            std::cerr << "Error: failed to load ConfigStore from '" << resolved_config_dir
+                      << "': " << config_err << '\n';
+            return 1;
+        }
+    }
+
     uclc::rpc::RuntimeInfo info;
     info.version = uclc::rpc::kCoreVersion;
     info.pid = static_cast<std::uint32_t>(GetCurrentProcessId());
@@ -123,6 +156,9 @@ int main(int argc, char* argv[]) {
     info.start_time = std::chrono::steady_clock::now();
 
     uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+    if (config_store) {
+        uclc::config::RegisterConfigRpcMethods(dispatcher, *config_store);
+    }
 
     uclc::ipc::PipeServer server(
         pipe_name,

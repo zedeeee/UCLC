@@ -41,6 +41,7 @@ class UclcRpcClient {
     static STILL_ACTIVE := 259
 
     exe_path := ""
+    config_dir := ""
     pipe_token := ""
     pipe_path := ""
     pid := 0
@@ -233,12 +234,15 @@ class UclcRpcClient {
         this.pipe_token := UclcRpcClient.ExtractPipeToken(pipe_name)
         this.pipe_path := UclcRpcClient.NormalizePipePath(this.pipe_token)
         this.exe_path := (exe_path != "") ? String(exe_path) : UclcRpcClient.ResolveDefaultExePath()
+        this.config_dir := ""
         this.pid := 0
         this._pid_ctime := 0
         this._next_id := 0
         this._last_error := ""
 
         if (IsObject(options)) {
+            cfg_dir := UclcRpcClient._OptGet(options, "config_dir", "")
+            this.config_dir := (cfg_dir != "") ? String(cfg_dir) : ""
             this.connect_timeout_ms := Integer(UclcRpcClient._OptGet(options, "connect_timeout_ms", this.connect_timeout_ms))
             this.io_timeout_ms := Integer(UclcRpcClient._OptGet(options, "io_timeout_ms", this.io_timeout_ms))
             this.auto_restart := UclcRpcClient._OptGet(options, "auto_restart", this.auto_restart) ? true : false
@@ -302,6 +306,12 @@ class UclcRpcClient {
 
         parent_pid := DllCall("kernel32\GetCurrentProcessId", "UInt")
         cmd := Format('"{1}" --pipe "{2}" --parent-pid {3}', this.exe_path, this.pipe_token, parent_pid)
+        if (this.config_dir != "") {
+            if (InStr(this.config_dir, '"') || InStr(this.config_dir, "`n") || InStr(this.config_dir, "`r"))
+                throw ValueError("Invalid config_dir path: contains illegal quote or newline", -1)
+            escaped_cfg_dir := RegExReplace(this.config_dir, "(\\+)$", "$1$1")
+            cmd .= Format(' --config-dir "{1}"', escaped_cfg_dir)
+        }
         SplitPath(this.exe_path, , &work_dir)
 
         spawned_pid := 0
@@ -456,6 +466,35 @@ class UclcRpcClient {
             }
         }
         return res
+    }
+
+    ConfigGet(timeout_ms := 0) {
+        return this.Call("config.get", "", timeout_ms)
+    }
+
+    ConfigPatch(sync_patch := "", local_patch := "", timeout_ms := 0) {
+        params := Map()
+        if (IsObject(sync_patch) || sync_patch != "")
+            params["sync"] := sync_patch
+        if (IsObject(local_patch) || local_patch != "")
+            params["local"] := local_patch
+        return this.Call("config.patch", params, timeout_ms)
+    }
+
+    ConfigGetUpdaterState(timeout_ms := 0) {
+        return this.Call("config.get_updater_state", "", timeout_ms)
+    }
+
+    ConfigSetUpdaterState(key, value := "", timeout_ms := 0) {
+        return this.Call("config.set_updater_state", Map("key", String(key), "value", String(value)), timeout_ms)
+    }
+
+    CommandsGet(timeout_ms := 0) {
+        return this.Call("commands.get", "", timeout_ms)
+    }
+
+    CommandsSave(commands_map, timeout_ms := 0) {
+        return this.Call("commands.save", Map("commands", commands_map), timeout_ms)
     }
 
     ; -------------------------------------------------------------------------

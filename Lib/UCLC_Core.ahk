@@ -8,6 +8,23 @@ class StateManager {
     static StateFile => AppSettings.DefaultConfigDir "\.state"
     static _state_obj := Map()
     static _loaded := false
+    static _core_bridge := ""
+
+    static AttachCoreBridge(bridge := "") {
+        this._core_bridge := IsObject(bridge) ? bridge : ""
+    }
+
+    static _HasLiveCoreBridge() {
+        if !IsObject(this._core_bridge)
+            return false
+        if !HasMethod(this._core_bridge, "IsAvailable")
+            return false
+        try {
+            return this._core_bridge.IsAvailable() ? true : false
+        } catch Error as e {
+            return false
+        }
+    }
 
     static Init() {
         if (this._loaded)
@@ -25,11 +42,38 @@ class StateManager {
     }
 
     static Get(key, defaultVal := "") {
+        if this._HasLiveCoreBridge() && HasMethod(this._core_bridge, "GetUpdaterState") {
+            try {
+                res := this._core_bridge.GetUpdaterState(key, defaultVal)
+                if IsObject(res) && HasProp(res, "ok") && res.ok {
+                    val := HasProp(res, "value") ? res.value : defaultVal
+                    return (val != "") ? val : defaultVal
+                }
+            } catch Error as e {
+                ; fall through to legacy .state
+            }
+        }
         this.Init()
         return (this._state_obj.Has(key) && this._state_obj[key] != "") ? this._state_obj[key] : defaultVal
     }
 
     static Set(key, value) {
+        if this._HasLiveCoreBridge() && HasMethod(this._core_bridge, "SetUpdaterState") {
+            try {
+                res := this._core_bridge.SetUpdaterState(key, value)
+                if IsObject(res) && HasProp(res, "ok") && res.ok {
+                    if (value == "") {
+                        if this._state_obj.Has(key)
+                            this._state_obj.Delete(key)
+                    } else {
+                        this._state_obj[key] := value
+                    }
+                    return
+                }
+            } catch Error as e {
+                ; fall through to legacy .state
+            }
+        }
         this.Init()
         if (value == "") {
             if this._state_obj.Has(key)

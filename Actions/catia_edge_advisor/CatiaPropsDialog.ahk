@@ -1,5 +1,5 @@
 #Requires AutoHotkey v2.0
-#Include "..\..\Lib\HUD\GdipLayeredRenderer.ahk"
+#Include "..\..\src\shell\overlay\GdipRuntime.ahk"
 #Include "CatiaPathProbe.ahk"
 
 ; CATIA V5「属性 / Properties」像素风配置对话框

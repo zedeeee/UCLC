@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -38,7 +39,7 @@ public:
     // Creates the initial listening pipe instance synchronously before starting the accept thread.
     bool Start(std::string* err = nullptr);
 
-    // Thread-safe, async-signal-friendly stop trigger: sets stop_event_ and cancels active I/O.
+    // Thread-safe stop trigger: sets stop state, wakes waiters, and cancels active I/O.
     void RequestStop() noexcept;
 
     // Blocks until stop is requested (or returns immediately if not running).
@@ -56,7 +57,7 @@ private:
         std::thread thread;
     };
 
-    HANDLE CreatePipeInstance() const noexcept;
+    HANDLE CreatePipeInstance(bool first_instance) const noexcept;
     void RegisterHandle(HANDLE handle);
     void UnregisterHandle(HANDLE handle);
     void ReapFinishedWorkers();
@@ -68,6 +69,7 @@ private:
     RequestHandler handler_;
 
     mutable std::mutex state_mutex_;
+    mutable std::condition_variable stop_cv_;
     HANDLE stop_event_ = nullptr;
     std::unordered_set<HANDLE> active_handles_;
 

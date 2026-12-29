@@ -14,6 +14,7 @@ namespace {
 
 constexpr std::size_t kMaxShortPipeNameLen = 200u;
 constexpr std::uint32_t kShutdownWriteTimeoutMs = 5000u;
+constexpr std::uint32_t kShutdownDrainTimeoutMs = 500u;
 
 class ScopedHandle {
 public:
@@ -104,9 +105,13 @@ bool ReadExactServerOverlapped(
 
         const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(len - total, kPipeBufferBytes));
         DWORD bytes_read = 0;
-        const BOOL ok = ReadFile(pipe, dst + total, chunk, &bytes_read, &ov);
+        const BOOL ok = ReadFile(pipe, dst + total, chunk, nullptr, &ov);
 
-        if (!ok) {
+        if (ok) {
+            if (!GetOverlappedResult(pipe, &ov, &bytes_read, FALSE)) {
+                return false;
+            }
+        } else {
             const DWORD gle = GetLastError();
             if (gle == ERROR_IO_PENDING) {
                 HANDLE waits[2] = {stop_event, io_event};
@@ -117,7 +122,7 @@ bool ReadExactServerOverlapped(
                     GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                     return false;
                 }
-                if (!GetOverlappedResult(pipe, &ov, &bytes_read, FALSE)) {
+                if (!GetOverlappedResult(pipe, &ov, &bytes_read, TRUE)) {
                     return false;
                 }
             } else {
@@ -150,9 +155,13 @@ bool WriteAllServerOverlapped(
 
         const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(len - total, kPipeBufferBytes));
         DWORD bytes_written = 0;
-        const BOOL ok = WriteFile(pipe, src + total, chunk, &bytes_written, &ov);
+        const BOOL ok = WriteFile(pipe, src + total, chunk, nullptr, &ov);
 
-        if (!ok) {
+        if (ok) {
+            if (!GetOverlappedResult(pipe, &ov, &bytes_written, FALSE)) {
+                return false;
+            }
+        } else {
             const DWORD gle = GetLastError();
             if (gle == ERROR_IO_PENDING) {
                 DWORD wr = WAIT_FAILED;
@@ -174,7 +183,7 @@ bool WriteAllServerOverlapped(
                         return false;
                     }
                 }
-                if (!GetOverlappedResult(pipe, &ov, &bytes_written, FALSE)) {
+                if (!GetOverlappedResult(pipe, &ov, &bytes_written, TRUE)) {
                     return false;
                 }
             } else {
@@ -188,6 +197,43 @@ bool WriteAllServerOverlapped(
         total += bytes_written;
     }
     return true;
+}
+
+void WaitClientShutdownDrain(
+    HANDLE pipe,
+    HANDLE io_event,
+    HANDLE stop_event,
+    DWORD timeout_ms
+) noexcept {
+    ResetEvent(io_event);
+    OVERLAPPED ov{};
+    ov.hEvent = io_event;
+
+    std::uint8_t drain_probe = 0;
+    const BOOL ok = ReadFile(pipe, &drain_probe, 1u, nullptr, &ov);
+    if (ok) {
+        DWORD bytes_read = 0;
+        GetOverlappedResult(pipe, &ov, &bytes_read, FALSE);
+        return;
+    }
+
+    const DWORD gle = GetLastError();
+    if (gle != ERROR_IO_PENDING) {
+        // Expected ERROR_BROKEN_PIPE when client has already read response and closed handle.
+        return;
+    }
+
+    HANDLE waits[2] = {stop_event, io_event};
+    const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, timeout_ms);
+    if (wr == WAIT_OBJECT_0 + 1) {
+        DWORD bytes_read = 0;
+        GetOverlappedResult(pipe, &ov, &bytes_read, TRUE);
+        return;
+    }
+
+    CancelIoEx(pipe, &ov);
+    DWORD dummy = 0;
+    GetOverlappedResult(pipe, &ov, &dummy, TRUE);
 }
 
 bool WriteAllClientOverlapped(
@@ -215,24 +261,32 @@ bool WriteAllClientOverlapped(
 
         const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(len - total, kPipeBufferBytes));
         DWORD bytes_written = 0;
-        const BOOL ok = WriteFile(pipe, src + total, chunk, &bytes_written, &ov);
+        const BOOL ok = WriteFile(pipe, src + total, chunk, nullptr, &ov);
 
-        if (!ok) {
+        if (ok) {
+            if (!GetOverlappedResult(pipe, &ov, &bytes_written, FALSE)) {
+                if (err != nullptr) {
+                    *err = FormatWin32Error("GetOverlappedResult(write)", GetLastError());
+                }
+                return false;
+            }
+        } else {
             const DWORD gle = GetLastError();
             if (gle == ERROR_IO_PENDING) {
                 const DWORD wr = WaitForSingleObject(io_event, rem);
                 if (wr != WAIT_OBJECT_0) {
+                    const DWORD wait_err = (wr == WAIT_FAILED) ? GetLastError() : 0u;
                     CancelIoEx(pipe, &ov);
                     DWORD dummy = 0;
                     GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                     if (err != nullptr) {
                         *err = (wr == WAIT_TIMEOUT)
                             ? "Timed out waiting for named pipe write completion"
-                            : FormatWin32Error("WaitForSingleObject(write)", GetLastError());
+                            : FormatWin32Error("WaitForSingleObject(write)", wait_err);
                     }
                     return false;
                 }
-                if (!GetOverlappedResult(pipe, &ov, &bytes_written, FALSE)) {
+                if (!GetOverlappedResult(pipe, &ov, &bytes_written, TRUE)) {
                     if (err != nullptr) {
                         *err = FormatWin32Error("GetOverlappedResult(write)", GetLastError());
                     }
@@ -282,24 +336,32 @@ bool ReadExactClientOverlapped(
 
         const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(len - total, kPipeBufferBytes));
         DWORD bytes_read = 0;
-        const BOOL ok = ReadFile(pipe, dst + total, chunk, &bytes_read, &ov);
+        const BOOL ok = ReadFile(pipe, dst + total, chunk, nullptr, &ov);
 
-        if (!ok) {
+        if (ok) {
+            if (!GetOverlappedResult(pipe, &ov, &bytes_read, FALSE)) {
+                if (err != nullptr) {
+                    *err = FormatWin32Error("GetOverlappedResult(read)", GetLastError());
+                }
+                return false;
+            }
+        } else {
             const DWORD gle = GetLastError();
             if (gle == ERROR_IO_PENDING) {
                 const DWORD wr = WaitForSingleObject(io_event, rem);
                 if (wr != WAIT_OBJECT_0) {
+                    const DWORD wait_err = (wr == WAIT_FAILED) ? GetLastError() : 0u;
                     CancelIoEx(pipe, &ov);
                     DWORD dummy = 0;
                     GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                     if (err != nullptr) {
                         *err = (wr == WAIT_TIMEOUT)
                             ? "Timed out waiting for named pipe read completion"
-                            : FormatWin32Error("WaitForSingleObject(read)", GetLastError());
+                            : FormatWin32Error("WaitForSingleObject(read)", wait_err);
                     }
                     return false;
                 }
-                if (!GetOverlappedResult(pipe, &ov, &bytes_read, FALSE)) {
+                if (!GetOverlappedResult(pipe, &ov, &bytes_read, TRUE)) {
                     if (err != nullptr) {
                         *err = FormatWin32Error("GetOverlappedResult(read)", GetLastError());
                     }
@@ -401,10 +463,14 @@ PipeServer::~PipeServer() {
     Stop();
 }
 
-HANDLE PipeServer::CreatePipeInstance() const noexcept {
+HANDLE PipeServer::CreatePipeInstance(bool first_instance) const noexcept {
+    DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    if (first_instance) {
+        open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
     return CreateNamedPipeW(
         full_pipe_name_.c_str(),
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+        open_mode,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_UNLIMITED_INSTANCES,
         kPipeBufferBytes,
@@ -478,7 +544,7 @@ bool PipeServer::Start(std::string* err) {
         return false;
     }
 
-    HANDLE initial_pipe = CreatePipeInstance();
+    HANDLE initial_pipe = CreatePipeInstance(true);
     if (initial_pipe == INVALID_HANDLE_VALUE) {
         const DWORD gle = GetLastError();
         CloseHandle(ev);
@@ -488,39 +554,37 @@ bool PipeServer::Start(std::string* err) {
         return false;
     }
 
-    stop_requested_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         stop_event_ = ev;
         active_handles_.clear();
         active_handles_.insert(initial_pipe);
+        stop_requested_.store(false, std::memory_order_release);
+        running_.store(true, std::memory_order_release);
     }
 
-    running_.store(true, std::memory_order_release);
     accept_thread_ = std::thread(&PipeServer::AcceptLoop, this, initial_pipe);
     return true;
 }
 
 void PipeServer::RequestStop() noexcept {
-    stop_requested_.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lock(state_mutex_);
+    stop_requested_.store(true, std::memory_order_release);
     if (stop_event_ != nullptr) {
         SetEvent(stop_event_);
     }
     for (HANDLE h : active_handles_) {
         CancelIoEx(h, nullptr);
     }
+    stop_cv_.notify_all();
 }
 
 void PipeServer::Wait() const {
-    HANDLE ev = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        ev = stop_event_;
-    }
-    if (ev != nullptr) {
-        WaitForSingleObject(ev, INFINITE);
-    }
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    stop_cv_.wait(lock, [this]() {
+        return !running_.load(std::memory_order_acquire) ||
+               stop_requested_.load(std::memory_order_acquire);
+    });
 }
 
 void PipeServer::Stop() {
@@ -548,11 +612,12 @@ void PipeServer::Stop() {
         ev_to_close = stop_event_;
         stop_event_ = nullptr;
         active_handles_.clear();
+        running_.store(false, std::memory_order_release);
+        stop_cv_.notify_all();
     }
     if (ev_to_close != nullptr) {
         CloseHandle(ev_to_close);
     }
-    running_.store(false, std::memory_order_release);
 }
 
 void PipeServer::AcceptLoop(HANDLE initial_pipe) {
@@ -570,7 +635,7 @@ void PipeServer::AcceptLoop(HANDLE initial_pipe) {
 
     while (!stop_requested_.load(std::memory_order_acquire)) {
         if (listen_pipe == INVALID_HANDLE_VALUE) {
-            listen_pipe = CreatePipeInstance();
+            listen_pipe = CreatePipeInstance(false);
             if (listen_pipe == INVALID_HANDLE_VALUE) {
                 WaitForSingleObject(stop_event_, 20);
                 continue;
@@ -604,7 +669,7 @@ void PipeServer::AcceptLoop(HANDLE initial_pipe) {
                 }
                 if (wr == WAIT_OBJECT_0 + 1) {
                     DWORD dummy = 0;
-                    if (GetOverlappedResult(listen_pipe, &ov, &dummy, FALSE)) {
+                    if (GetOverlappedResult(listen_pipe, &ov, &dummy, TRUE)) {
                         connected = true;
                     } else {
                         const DWORD ov_err = GetLastError();
@@ -638,7 +703,7 @@ void PipeServer::AcceptLoop(HANDLE initial_pipe) {
         // Pre-create the next listening instance immediately so concurrent clients
         // always see an available pipe instance.
         if (!stop_requested_.load(std::memory_order_acquire)) {
-            listen_pipe = CreatePipeInstance();
+            listen_pipe = CreatePipeInstance(false);
             if (listen_pipe != INVALID_HANDLE_VALUE) {
                 RegisterHandle(listen_pipe);
             }
@@ -693,6 +758,9 @@ void PipeServer::HandleClient(HANDLE pipe, ClientWorker* worker) {
 
             if (result.response_json.has_value()) {
                 if (!EncodeFrame(*result.response_json, out_frame)) {
+                    if (result.request_shutdown) {
+                        RequestStop();
+                    }
                     break;
                 }
                 if (!WriteAllServerOverlapped(
@@ -708,9 +776,10 @@ void PipeServer::HandleClient(HANDLE pipe, ClientWorker* worker) {
                     break;
                 }
                 if (result.request_shutdown) {
-                    // Ensure the client has consumed the complete shutdown response
-                    // before signaling server stop and disconnecting the pipe.
-                    FlushFileBuffers(pipe);
+                    // Wait with a bounded timeout for the client to finish reading the
+                    // shutdown response and close its pipe handle without hanging on a
+                    // stalled client.
+                    WaitClientShutdownDrain(pipe, io_event.Get(), stop_event_, kShutdownDrainTimeoutMs);
                 }
             }
 

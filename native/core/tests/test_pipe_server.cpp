@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include "framing.hpp"
 #include "json_rpc.hpp"
 #include "parent_watchdog.hpp"
 #include "pipe_server.hpp"
@@ -211,6 +212,206 @@ TEST_CASE("pipe_server: sys.shutdown flushes full response before stopping serve
 
     server.Stop();
     CHECK_FALSE(server.IsRunning());
+}
+
+TEST_CASE("pipe_server: duplicate pipe preemption is rejected") {
+    uclc::rpc::RuntimeInfo info;
+    info.pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+
+    const std::string pipe_name = MakeUniquePipeName("dup");
+    auto handler = [&dispatcher](std::string_view req) { return dispatcher.Dispatch(req); };
+
+    uclc::ipc::PipeServer s1(pipe_name, handler);
+    uclc::ipc::PipeServer s2(pipe_name, handler);
+
+    std::string err1;
+    REQUIRE(s1.Start(&err1));
+    CHECK(s1.IsRunning());
+
+    std::string err2;
+    CHECK_FALSE(s2.Start(&err2));
+    CHECK_FALSE(s2.IsRunning());
+    CHECK(err2.find("Win32 error 5") != std::string::npos);
+
+    // Original server remains healthy after rejected duplicate bind.
+    std::string resp;
+    std::string req_err;
+    REQUIRE(uclc::ipc::SendFramedRequest(
+        pipe_name,
+        R"({"jsonrpc":"2.0","method":"sys.ping","id":11})",
+        resp,
+        5000u,
+        &req_err
+    ));
+    const auto doc = ParseJson(resp);
+    REQUIRE(doc != nullptr);
+    CHECK(yyjson_get_uint(yyjson_obj_get(yyjson_doc_get_root(doc.get()), "id")) == 11u);
+
+    s1.Stop();
+    CHECK_FALSE(s1.IsRunning());
+
+    // After s1 stops and releases all pipe handles, a new server can bind the same name.
+    uclc::ipc::PipeServer s3(pipe_name, handler);
+    std::string err3;
+    REQUIRE(s3.Start(&err3));
+    CHECK(s3.IsRunning());
+    s3.Stop();
+}
+
+TEST_CASE("pipe_server: large >64 KiB chunked frame round-trip") {
+    uclc::rpc::RuntimeInfo info;
+    info.pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+
+    dispatcher.RegisterMethod("test.echo_large", [](yyjson_val* params, yyjson_mut_doc* out_doc) -> uclc::rpc::MethodResponse {
+        uclc::rpc::MethodResponse resp;
+        if (params == nullptr || !yyjson_is_obj(params)) {
+            resp.error = uclc::rpc::RpcError{uclc::rpc::kInvalidParams, "expected object"};
+            return resp;
+        }
+        yyjson_val* payload_v = yyjson_obj_get(params, "payload");
+        if (payload_v == nullptr || !yyjson_is_str(payload_v)) {
+            resp.error = uclc::rpc::RpcError{uclc::rpc::kInvalidParams, "missing string payload"};
+            return resp;
+        }
+        const char* str = yyjson_get_str(payload_v);
+        const std::size_t len = yyjson_get_len(payload_v);
+        yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+        yyjson_mut_obj_add_strncpy(out_doc, obj, "payload", str, len);
+        yyjson_mut_obj_add_uint(out_doc, obj, "bytes", static_cast<std::uint64_t>(len));
+        resp.result = obj;
+        return resp;
+    });
+
+    const std::string pipe_name = MakeUniquePipeName("large");
+    uclc::ipc::PipeServer server(
+        pipe_name,
+        [&dispatcher](std::string_view req) { return dispatcher.Dispatch(req); }
+    );
+
+    std::string err;
+    REQUIRE(server.Start(&err));
+
+    constexpr std::size_t kPayloadBytes = 96u * 1024u; // 96 KiB (> 64 KiB pipe buffer, > 80 KiB)
+    std::string large_payload;
+    large_payload.reserve(kPayloadBytes);
+    for (std::size_t i = 0; i < kPayloadBytes; ++i) {
+        large_payload.push_back(static_cast<char>('A' + (i % 26u)));
+    }
+
+    std::string req;
+    req.reserve(kPayloadBytes + 128u);
+    req += R"({"jsonrpc":"2.0","method":"test.echo_large","params":{"payload":")";
+    req += large_payload;
+    req += R"("},"id":99})";
+
+    std::string resp;
+    REQUIRE(uclc::ipc::SendFramedRequest(pipe_name, req, resp, 5000u, &err));
+
+    const auto doc = ParseJson(resp);
+    REQUIRE(doc != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(doc.get());
+    CHECK(yyjson_get_uint(yyjson_obj_get(root, "id")) == 99u);
+    yyjson_val* res_v = yyjson_obj_get(root, "result");
+    REQUIRE(res_v != nullptr);
+    CHECK(yyjson_get_uint(yyjson_obj_get(res_v, "bytes")) == kPayloadBytes);
+    yyjson_val* echoed_v = yyjson_obj_get(res_v, "payload");
+    REQUIRE(echoed_v != nullptr);
+    REQUIRE(yyjson_is_str(echoed_v));
+    CHECK(std::string_view(yyjson_get_str(echoed_v), yyjson_get_len(echoed_v)) == large_payload);
+
+    server.Stop();
+    CHECK_FALSE(server.IsRunning());
+}
+
+TEST_CASE("pipe_server: sys.shutdown stops promptly when stalled client holds pipe unread") {
+    uclc::rpc::RuntimeInfo info;
+    info.pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+
+    const std::string pipe_name = MakeUniquePipeName("shutdown-stalled");
+    uclc::ipc::PipeServer server(
+        pipe_name,
+        [&dispatcher](std::string_view req) { return dispatcher.Dispatch(req); }
+    );
+
+    std::string err;
+    REQUIRE(server.Start(&err));
+
+    HANDLE client_pipe = CreateFileW(
+        server.FullPipeName().c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        0,
+        nullptr,
+        OPEN_EXISTING,
+        0,
+        nullptr
+    );
+    REQUIRE(client_pipe != INVALID_HANDLE_VALUE);
+
+    std::vector<std::uint8_t> frame;
+    REQUIRE(uclc::ipc::EncodeFrame(
+        R"({"jsonrpc":"2.0","method":"sys.shutdown","id":"stalled-bye"})",
+        frame,
+        &err
+    ));
+
+    std::size_t total_written = 0;
+    while (total_written < frame.size()) {
+        DWORD written = 0;
+        const DWORD chunk = static_cast<DWORD>(frame.size() - total_written);
+        REQUIRE(WriteFile(client_pipe, frame.data() + total_written, chunk, &written, nullptr) != FALSE);
+        REQUIRE(written > 0u);
+        total_written += written;
+    }
+
+    // Intentionally keep client_pipe open WITHOUT reading the shutdown response.
+    const auto t0 = std::chrono::steady_clock::now();
+    server.Wait();
+    server.Stop();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+
+    CHECK(elapsed_ms < 2500);
+    CHECK_FALSE(server.IsRunning());
+
+    CloseHandle(client_pipe);
+}
+
+TEST_CASE("pipe_server: Wait returns immediately when idle and races safely with Stop") {
+    uclc::rpc::RuntimeInfo info;
+    info.pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+    auto handler = [&dispatcher](std::string_view req) { return dispatcher.Dispatch(req); };
+
+    const std::string pipe_name = MakeUniquePipeName("wait-race");
+    uclc::ipc::PipeServer server(pipe_name, handler);
+
+    // Unstarted server must not block in Wait().
+    const auto idle_t0 = std::chrono::steady_clock::now();
+    server.Wait();
+    const auto idle_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - idle_t0
+    ).count();
+    CHECK(idle_ms < 500);
+
+    for (int iter = 0; iter < 8; ++iter) {
+        std::string err;
+        REQUIRE(server.Start(&err));
+        std::atomic<bool> entered{false};
+        std::thread waiter([&]() {
+            entered.store(true, std::memory_order_release);
+            server.Wait();
+        });
+        while (!entered.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        server.Stop();
+        waiter.join();
+        CHECK_FALSE(server.IsRunning());
+    }
 }
 
 TEST_CASE("parent_watchdog: fires callback on parent exit and unopenable pid") {

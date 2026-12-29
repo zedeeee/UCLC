@@ -254,6 +254,62 @@ TEST_CASE("command_capture: #32768 menu retention fuses within 1500ms and expire
     }
 }
 
+TEST_CASE("command_capture: menu and status bar labels do not cross-fuse across PIDs") {
+    SUBCASE("PID 2002 click does not inherit PID 1001 menu label") {
+        CommandCaptureEngine engine;
+        engine.SetCommandLookup(LookupPad);
+        engine.Start();
+
+        CaptureSignal open = MakeSignal(SignalKind::MenuOpen, 1000, 1001);
+        open.control_class = "#32768";
+        CHECK(engine.IngestSignal(open));
+
+        CaptureSignal item = MakeSignal(SignalKind::MenuItem, 1010, 1001, "凸台...");
+        item.control_class = "#32768";
+        CHECK(engine.IngestSignal(item));
+
+        CaptureSignal close = MakeSignal(SignalKind::MenuClose, 1020, 1001);
+        close.control_class = "#32768";
+        CHECK(engine.IngestSignal(close));
+
+        CHECK(engine.IngestSignal(MakeSignal(SignalKind::Click, 1500, 2002)));
+        CHECK(engine.Tick(1680) == 0u);
+        CHECK(engine.Poll(0, 64, 1680).empty());
+        CHECK(engine.GetStatus().events_emitted == 0u);
+        CHECK(engine.GetStatus().events_suppressed_noise == 1u);
+    }
+
+    SUBCASE("PID 2002 click does not fuse PID 1001 status bar prompt") {
+        CommandCaptureEngine engine;
+        engine.Start();
+
+        CHECK(engine.IngestSignal(MakeSignal(SignalKind::StatusBar, 1000, 1001, "Select a face")));
+        CHECK(engine.IngestSignal(MakeSignal(SignalKind::Click, 1050, 2002)));
+        CHECK(engine.IngestSignal(MakeSignal(SignalKind::ToolbarDiff, 1060, 2002, "Pad")));
+        CHECK(engine.Tick(1230) == 1u);
+
+        const auto events = engine.Poll(0, 64, 1230);
+        REQUIRE(events.size() == 1u);
+        CHECK(events[0].primary_source == "toolbar_diff");
+        CHECK_FALSE(ContainsSource(events[0], "status_bar"));
+    }
+
+    SUBCASE("PID 2002 toolbar diff does not inherit PID 1001 menu label") {
+        CommandCaptureEngine engine;
+        engine.Start();
+
+        CHECK(engine.IngestSignal(MakeSignal(SignalKind::MenuItem, 1000, 1001, "凸台")));
+        CHECK(engine.IngestSignal(MakeSignal(SignalKind::ToolbarDiff, 1100, 2002, "Pad")));
+        CHECK(engine.Tick(1280) == 1u);
+
+        const auto events = engine.Poll(0, 64, 1280);
+        REQUIRE(events.size() == 1u);
+        CHECK(events[0].primary_source == "toolbar_diff");
+        CHECK(events[0].raw_label == "Pad");
+        CHECK_FALSE(ContainsSource(events[0], "menu_item"));
+    }
+}
+
 TEST_CASE("command_capture: power input emits immediately at 0.99 and cancels stale pending click") {
     CommandCaptureEngine engine;
     engine.SetCommandLookup(LookupPad);

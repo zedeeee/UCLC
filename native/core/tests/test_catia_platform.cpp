@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -391,6 +392,23 @@ TEST_CASE("catia: legacy mode always routes to Power-Input") {
     CHECK(instances[0].channel == "Power-Input");
     CHECK(instances[1].pid == 2002u);
     CHECK(instances[1].channel == "Power-Input");
+}
+
+TEST_CASE("catia: use_com_workbench=false disables COM workbench query without invoking backend") {
+    for (const auto mode : {catia::EngineMode::ComBifrost, catia::EngineMode::ComStandard}) {
+        auto harness = MakeHarness();
+        catia::CatiaConfig cfg = MakeConfig(mode);
+        cfg.use_com_workbench = false;
+        REQUIRE(harness.platform->Configure(cfg));
+
+        const auto wb = harness.platform->GetWorkbenchId(1001u);
+        CHECK_FALSE(wb.ok);
+        CHECK(wb.channel == "Power-Input");
+        CHECK(wb.pid == 1001u);
+        CHECK(wb.error == "COM workbench query disabled by config");
+        CHECK(harness.backend->get_wb_rot_calls == 0);
+        CHECK(harness.backend->get_wb_bifrost_calls == 0);
+    }
 }
 
 TEST_CASE("catia: com_standard routes oldest instance to ROT and secondary to Power-Input") {

@@ -311,6 +311,14 @@ void CommandCaptureEngine::Start() {
 void CommandCaptureEngine::Stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     active_ = false;
+    menu_open_ = false;
+    last_menu_label_.clear();
+    last_menu_ts_ = 0;
+    last_menu_pid_ = 0;
+    menu_close_ts_ = 0;
+    last_status_bar_.clear();
+    last_status_bar_ts_ = 0;
+    last_status_bar_pid_ = 0;
     if (pending_.active) {
         ++pending_cancelled_;
         ResetPendingLocked();
@@ -323,9 +331,11 @@ void CommandCaptureEngine::Clear() {
     menu_open_ = false;
     last_menu_label_.clear();
     last_menu_ts_ = 0;
+    last_menu_pid_ = 0;
     menu_close_ts_ = 0;
     last_status_bar_.clear();
     last_status_bar_ts_ = 0;
+    last_status_bar_pid_ = 0;
     last_emitted_ = LastEmittedKey{};
     history_.clear();
     latest_seq_ = 0;
@@ -530,10 +540,12 @@ std::size_t CommandCaptureEngine::FinalizePendingLocked() {
     const bool consumed_status = candidate.has_status;
     if (consumed_menu) {
         last_menu_label_.clear();
+        last_menu_pid_ = 0;
     }
     if (consumed_status) {
         last_status_bar_.clear();
         last_status_bar_ts_ = 0;
+        last_status_bar_pid_ = 0;
     }
 
     if (IsDuplicateLocked(event.header_id, event.raw_label, event.pid, event.timestamp_ms)) {
@@ -578,12 +590,20 @@ bool CommandCaptureEngine::IngestSignal(const CaptureSignal& sig) {
     }
     case SignalKind::MenuOpen: {
         menu_open_ = true;
+        if (sig.pid != 0u) {
+            if (last_menu_pid_ != 0u && last_menu_pid_ != sig.pid) {
+                last_menu_label_.clear();
+                last_menu_ts_ = 0;
+            }
+            last_menu_pid_ = sig.pid;
+        }
         return true;
     }
     case SignalKind::MenuItem: {
         menu_open_ = true;
         last_menu_label_ = sig.text;
         last_menu_ts_ = ts;
+        last_menu_pid_ = sig.pid;
         if (pending_.active && same_pid(pending_.pid)) {
             pending_.has_menu = true;
             pending_.menu_label = sig.text;
@@ -593,7 +613,8 @@ bool CommandCaptureEngine::IngestSignal(const CaptureSignal& sig) {
     case SignalKind::MenuClose: {
         menu_open_ = false;
         menu_close_ts_ = ts;
-        if (pending_.active && same_pid(pending_.pid) && MenuLabelRetainedAt(ts)) {
+        if (pending_.active && same_pid(pending_.pid) && same_pid(last_menu_pid_) &&
+            MenuLabelRetainedAt(ts)) {
             pending_.has_menu = true;
             pending_.menu_label = last_menu_label_;
         }
@@ -610,11 +631,11 @@ bool CommandCaptureEngine::IngestSignal(const CaptureSignal& sig) {
         pending_.pid = sig.pid;
         pending_.workbench_id = sig.workbench_id;
         pending_.has_click = true;
-        if (MenuLabelRetainedAt(ts)) {
+        if (same_pid(last_menu_pid_) && MenuLabelRetainedAt(ts)) {
             pending_.has_menu = true;
             pending_.menu_label = last_menu_label_;
         }
-        if (!last_status_bar_.empty() && last_status_bar_ts_ != 0 &&
+        if (same_pid(last_status_bar_pid_) && !last_status_bar_.empty() && last_status_bar_ts_ != 0 &&
             ts >= last_status_bar_ts_ && ts - last_status_bar_ts_ <= opts_.click_delay_ms) {
             pending_.has_status = true;
             pending_.status_label = last_status_bar_;
@@ -630,7 +651,7 @@ bool CommandCaptureEngine::IngestSignal(const CaptureSignal& sig) {
             pending_.deadline_ms = ts + opts_.click_delay_ms;
             pending_.pid = sig.pid;
             pending_.workbench_id = sig.workbench_id;
-            if (MenuLabelRetainedAt(ts)) {
+            if (same_pid(last_menu_pid_) && MenuLabelRetainedAt(ts)) {
                 pending_.has_menu = true;
                 pending_.menu_label = last_menu_label_;
             }
@@ -662,6 +683,7 @@ bool CommandCaptureEngine::IngestSignal(const CaptureSignal& sig) {
         }
         last_status_bar_ = sig.text;
         last_status_bar_ts_ = ts;
+        last_status_bar_pid_ = sig.pid;
         return true;
     }
     case SignalKind::Cancel: {

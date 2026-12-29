@@ -373,6 +373,14 @@ bool IsShortcutToken(std::string_view token) {
     return false;
 }
 
+std::string_view StripCatalogPrefix(std::string_view raw) {
+    const std::size_t dot = raw.rfind('.');
+    if (dot != std::string_view::npos && dot + 1u < raw.size()) {
+        return raw.substr(dot + 1u);
+    }
+    return raw;
+}
+
 bool StripKeySuffix(std::string_view key, std::string_view suffix, std::string& out_header) {
     if (key.size() <= suffix.size()) {
         return false;
@@ -380,7 +388,8 @@ bool StripKeySuffix(std::string_view key, std::string_view suffix, std::string& 
     if (!key.ends_with(suffix)) {
         return false;
     }
-    out_header.assign(key.substr(0, key.size() - suffix.size()));
+    const std::string_view stripped = StripCatalogPrefix(key.substr(0, key.size() - suffix.size()));
+    out_header.assign(stripped.data(), stripped.size());
     return !out_header.empty();
 }
 
@@ -782,12 +791,24 @@ void ApplyCatalogEntries(
                 AggregatedCommand& item = TouchCommand(agg, header, layer, confidence, source_file, workbench_id, priority, prev);
                 item.aliases.insert(alias);
             }
-        } else if (is_alias_file && LooksLikeCatiaHeader(entry.key)) {
-            const std::string alias = TrimCopy(entry.value);
-            if (!alias.empty()) {
-                int prev = 0;
-                AggregatedCommand& item = TouchCommand(agg, entry.key, layer, confidence, source_file, workbench_id, priority, prev);
-                item.aliases.insert(alias);
+        } else if (is_alias_file) {
+            const std::string_view stripped_key = StripCatalogPrefix(entry.key);
+            if (LooksLikeCatiaHeader(stripped_key)) {
+                const std::string alias = TrimCopy(entry.value);
+                if (!alias.empty()) {
+                    int prev = 0;
+                    AggregatedCommand& item = TouchCommand(
+                        agg,
+                        std::string(stripped_key),
+                        layer,
+                        confidence,
+                        source_file,
+                        workbench_id,
+                        priority,
+                        prev
+                    );
+                    item.aliases.insert(alias);
+                }
             }
         }
     }

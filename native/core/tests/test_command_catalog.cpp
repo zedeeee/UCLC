@@ -687,6 +687,72 @@ TEST_CASE("command_catalog: synthetic CATIA tree scan persists and searches") {
     }
 }
 
+TEST_CASE("command_catalog: prefixed CATNls and alias CATRsc entries strip catalog prefix") {
+    TempDir temp;
+    const std::filesystem::path install = temp.path / L"install";
+    const std::filesystem::path msg = install / L"win_b64" / L"resources" / L"msgcatalog";
+    const std::filesystem::path zh = msg / L"Simplified_Chinese";
+    const std::filesystem::path en = msg / L"English";
+
+    std::error_code ec;
+    std::filesystem::create_directories(zh, ec);
+    std::filesystem::create_directories(en, ec);
+
+    WriteBytes(
+        en / L"CATPartHeader.CATNls",
+        "CATPartHeader.CATPrtPadHdr.Title = \"Pad\";\n"
+        "CATFileHeader.OpenInNewWnd.Title = \"Open in New Window\";\n"
+        "CATPadHdr.Title = \"Unprefixed Pad\";\n"
+    );
+    WriteBytes(
+        zh / L"CATPartHeader.CATNls",
+        EncodeWithCodePage(936u, L"CATPartHeader.CATPrtPadHdr.Title = \"凸台\";\n")
+    );
+    WriteBytes(
+        en / L"CATPartHeaderAlias.CATRsc",
+        "CATPartHeader.CATPrtPadHdr.Alias = \"PAD_ALIAS\";\n"
+        "CATPartHeader.CATPrtPadHdr = \"PAD_FALLBACK\";\n"
+    );
+
+    const std::string install_root_utf8 = WideToUtf8Test(install.wstring());
+    const std::string db_path_utf8 = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+
+    uclc::catia::CommandCatalog catalog(db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+    CHECK(error.empty());
+
+    uclc::catia::ScanOptions opts;
+    opts.install_roots = {install_root_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+
+    uclc::catia::ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.warnings.empty());
+
+    const auto pad = catalog.GetByHeaderId("CATPrtPadHdr");
+    REQUIRE(pad.has_value());
+    CHECK(pad->header_id == "CATPrtPadHdr");
+    CHECK(pad->title_en == "Pad");
+    CHECK(pad->title_zh == "凸台");
+    CHECK(HasString(pad->aliases, "PAD_ALIAS"));
+    CHECK(HasString(pad->aliases, "PAD_FALLBACK"));
+    CHECK_FALSE(catalog.GetByHeaderId("CATPartHeader.CATPrtPadHdr").has_value());
+
+    const auto open_in_new = catalog.GetByHeaderId("OpenInNewWnd");
+    REQUIRE(open_in_new.has_value());
+    CHECK(open_in_new->header_id == "OpenInNewWnd");
+    CHECK(open_in_new->title_en == "Open in New Window");
+    CHECK_FALSE(catalog.GetByHeaderId("CATFileHeader.OpenInNewWnd").has_value());
+
+    const auto plain_pad = catalog.GetByHeaderId("CATPadHdr");
+    REQUIRE(plain_pad.has_value());
+    CHECK(plain_pad->header_id == "CATPadHdr");
+    CHECK(plain_pad->title_en == "Unprefixed Pad");
+}
+
 TEST_CASE("command_catalog: JSON-RPC catalog.status/scan/search/get") {
     TempDir temp;
     const SyntheticTree tree = BuildSyntheticTree(temp.path);

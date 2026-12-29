@@ -134,6 +134,15 @@ _RunOfflineClientTests() {
     res := intel.ToolbarDiff(Map("buttons", before_buttons), Map("buttons", after_buttons))
     AssertTrue(res.ok && mock.LastParams()["before"]["buttons"].Length == 1, "Client: ToolbarDiff accepts snapshot maps")
 
+    plain_before := [{ hwnd: 1, control_id: 2, label: "Pad", active: false }]
+    plain_after := [{ hwnd: 1, control_id: 2, label: "Pad", active: true }]
+    res := intel.ToolbarDiff(plain_before, plain_after)
+    AssertTrue(res.ok, "Client: ToolbarDiff accepts plain Object buttons")
+    plain_params := mock.LastParams()
+    AssertTrue(plain_params["before"]["buttons"][1] is Map, "Client: ToolbarDiff converts plain Object button to Map")
+    AssertTrue(plain_params["before"]["buttons"][1]["active"] == JSON.false, "Client: ToolbarDiff encodes plain Object active=false as JSON.false")
+    AssertTrue(plain_params["after"]["buttons"][1]["active"] == JSON.true, "Client: ToolbarDiff encodes plain Object active=true as JSON.true")
+
     res := intel.ToolbarClearCache(0x4321)
     AssertTrue(res.ok, "Client: ToolbarClearCache success")
     AssertEq(mock.LastMethod(), "toolbar.clear_cache", "Client: ToolbarClearCache method")
@@ -386,6 +395,14 @@ _RunOfflineSamplerTests() {
     r4 := poll_sampler.PollNewEvents(10, 300)
     AssertEq(r4.ok, false, "Sampler poll: failed poll returns ok false")
     AssertEq(poll_sampler._last_seq, 3, "Sampler poll: failed poll keeps cursor unchanged")
+
+    ; --- unavailable intel client returns structured fallback without throwing ---
+    unavailable_sampler := CommandCaptureSampler("")
+    fallback_res := unavailable_sampler.PollNewEvents()
+    AssertEq(fallback_res.ok, false, "Sampler unavailable: PollNewEvents ok false")
+    AssertEq(fallback_res.fallback, true, "Sampler unavailable: PollNewEvents fallback true")
+    AssertEq(fallback_res.data, "", "Sampler unavailable: PollNewEvents data empty")
+    AssertEq(fallback_res.error, "intel client unavailable", "Sampler unavailable: PollNewEvents error message")
 }
 
 ; =============================================================================
@@ -473,6 +490,12 @@ _RunLiveTests() {
         AssertTrue(activated is Array && activated.Length == 1, "Live: toolbar.diff activated has one button")
         if (activated is Array && activated.Length >= 1)
             AssertEq(_Get(activated[1], "label", ""), "Pad", "Live: toolbar.diff activated button label == Pad")
+
+        plain_before_live := [{ hwnd: 0x2001, control_id: 7, class_name: "Button", label: "Pad", active: false, confidence: 0.0 }]
+        plain_after_live := [{ hwnd: 0x2001, control_id: 7, class_name: "Button", label: "Pad", active: true, confidence: 1.0 }]
+        plain_diff_res := intel.ToolbarDiff(plain_before_live, plain_after_live)
+        AssertTrue(plain_diff_res.ok && !plain_diff_res.fallback, "Live: toolbar.diff accepts plain Object buttons")
+        AssertTrue(_Get(plain_diff_res.data, "ok", false), "Live: plain Object toolbar.diff reports ok")
 
         ; --- capture.start + #32768 menu + click -> capture.poll with catalog enrichment ---
         tick := Map("now", 1000)

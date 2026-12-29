@@ -1823,6 +1823,14 @@ CatiaPlatform::WorkbenchResult CatiaPlatform::GetWorkbenchId(
         res.error = "COM disabled in legacy mode";
         return res;
     }
+    if (!cfg.use_com_workbench) {
+        WorkbenchResult res;
+        res.ok = false;
+        res.channel = "Power-Input";
+        res.pid = pid;
+        res.error = "COM workbench query disabled by config";
+        return res;
+    }
     std::vector<CatiaInstanceInfo> all;
     CatiaInstanceInfo target;
     std::string resolve_error;

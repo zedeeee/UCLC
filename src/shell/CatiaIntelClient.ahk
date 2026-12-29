@@ -156,8 +156,11 @@ class CatiaIntelClient {
     }
 
     _NormalizeButton(button) {
-        if !(button is Map)
-            return button
+        if !(button is Map) {
+            if !IsObject(button)
+                return button
+            button := CatiaIntelClient._ToMap(button)
+        }
         out := Map()
         for k, v in button
             out[k] := v
@@ -365,6 +368,8 @@ class CommandCaptureSampler {
     }
 
     PollNewEvents(limit := 64, now_ms := 0) {
+        if !IsObject(this._intel)
+            return { ok: false, fallback: true, data: "", error: "intel client unavailable" }
         res := this._intel.CapturePoll(this._last_seq, limit, now_ms)
         if !CommandCaptureSampler._ResultOk(res)
             return res

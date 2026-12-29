@@ -152,9 +152,11 @@ private:
     bool menu_open_ = false;
     std::string last_menu_label_;
     std::uint64_t last_menu_ts_ = 0;
+    std::uint32_t last_menu_pid_ = 0;
     std::uint64_t menu_close_ts_ = 0;
     std::string last_status_bar_;
     std::uint64_t last_status_bar_ts_ = 0;
+    std::uint32_t last_status_bar_pid_ = 0;
 
     LastEmittedKey last_emitted_;
     std::deque<CapturedCommandEvent> history_;

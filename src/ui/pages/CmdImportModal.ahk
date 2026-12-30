@@ -673,6 +673,39 @@ class CmdImportModal {
                 this.ShowModalMsgBox("扫描本机命令库未返回成功状态。", "扫描失败", "Iconx")
                 return
             }
+            total := 0
+            try total := Integer(this._GetField(scan_data, "commands_total", 0))
+            catch
+                total := 0
+            if (total <= 0) {
+                diag := this._FormatScanDiagnostics(scan_data)
+                prompt := "扫描完成但未发现任何 CATIA 命令。`n是否手动指定 CATEnv 环境文件 (.txt) 或 CATIA 安装目录后重新扫描？"
+                if (diag != "")
+                    prompt := diag . "`n`n" . prompt
+                choice := this.ShowModalMsgBox(prompt, "本机命令库扫描", "YesNo Icon?")
+                empty_msg := "未发现本机 CATIA 命令。`n`n您仍可使用「读取导出文件(.txt)」导入 CATIA Workshop Exposition 导出文件（.txt）来导入命令。"
+                if (choice == "Yes") {
+                    manual_data := this._ManualCatalogRescan(intel)
+                    if !IsObject(manual_data) {
+                        this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
+                        return
+                    }
+                    scan_data := manual_data
+                    try total := Integer(this._GetField(scan_data, "commands_total", 0))
+                    catch
+                        total := 0
+                    if (total <= 0) {
+                        diag2 := this._FormatScanDiagnostics(scan_data)
+                        if (diag2 != "")
+                            empty_msg := diag2 . "`n`n" . empty_msg
+                        this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
+                        return
+                    }
+                } else {
+                    this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
+                    return
+                }
+            }
         }
 
         parsed := Map()
@@ -744,6 +777,86 @@ class CmdImportModal {
         this.render_import_lv()
         if (IsObject(this.shell) && HasMethod(this.shell, "SetStatus"))
             this.shell.SetStatus("已从本机命令库加载 " . parsed.Count . " 条命令")
+    }
+
+    _FormatScanDiagnostics(scan_data) {
+        max_items := 8
+        text := ""
+        roots := this._GetField(scan_data, "scanned_roots", "")
+        if !(roots is Array)
+            roots := []
+        text .= "已扫描目录（" . String(roots.Length) . "）："
+        shown := 0
+        for root_path in roots {
+            if (shown >= max_items)
+                break
+            text .= "`n  • " . String(root_path)
+            shown++
+        }
+        if (roots.Length > max_items)
+            text .= "`n  … 另有 " . String(roots.Length - max_items) . " 个"
+
+        warnings := this._GetField(scan_data, "warnings", "")
+        if !(warnings is Array)
+            warnings := []
+        if (warnings.Length > 0) {
+            text .= "`n告警（" . String(warnings.Length) . "）："
+            shown := 0
+            for warn in warnings {
+                if (shown >= max_items)
+                    break
+                text .= "`n  • " . String(warn)
+                shown++
+            }
+            if (warnings.Length > max_items)
+                text .= "`n  … 另有 " . String(warnings.Length - max_items) . " 个"
+        }
+        return text
+    }
+
+    _ManualCatalogRescan(intel) {
+        choice := this.ShowModalMsgBox("请选择手动指定的 CATIA 命令库来源：`n`n是：选择 CATEnv 环境文件 (.txt)；否：选择 CATIA 安装目录（如 ...\B28\win_b64）", "手动指定命令库来源", "YesNo Icon?")
+        params := ""
+        if (choice == "Yes") {
+            owner_win := this.dlg
+            if IsObject(owner_win)
+                try owner_win.Opt("+OwnDialogs")
+            selected_file := FileSelect("", , "选择 CATEnv 环境文件", "CATEnv (*.txt)")
+            if (selected_file == "")
+                return ""
+            params := Map("full_rebuild", false, "scan_dlls", false, "auto_discover", false, "env_files", [selected_file])
+        } else if (choice == "No") {
+            owner_win := this.dlg
+            if IsObject(owner_win)
+                try owner_win.Opt("+OwnDialogs")
+            selected_dir := DirSelect(, 3, "选择 CATIA 安装目录（如 ...\B28\win_b64）")
+            if (selected_dir == "")
+                return ""
+            params := Map("full_rebuild", false, "scan_dlls", false, "auto_discover", false, "install_roots", [selected_dir])
+        } else {
+            return ""
+        }
+        if !IsObject(intel)
+            return ""
+        scan_res := ""
+        try scan_res := intel.CatalogScan(params)
+        catch Error as e {
+            this.ShowModalMsgBox("扫描本机命令库失败：" . e.Message, "扫描失败", "Iconx")
+            return ""
+        }
+        if (!IsObject(scan_res) || !(this._GetField(scan_res, "ok", false))) {
+            scan_err := IsObject(scan_res) ? String(this._GetField(scan_res, "error", "")) : ""
+            if (scan_err == "")
+                scan_err := "未知错误"
+            this.ShowModalMsgBox("扫描本机命令库失败：" . scan_err, "扫描失败", "Iconx")
+            return ""
+        }
+        scan_data := this._GetField(scan_res, "data", "")
+        if !(this._GetField(scan_data, "ok", true)) {
+            this.ShowModalMsgBox("扫描本机命令库未返回成功状态。", "扫描失败", "Iconx")
+            return ""
+        }
+        return scan_data
     }
 
     _BuildImportRowKey(title, old_id, new_id, action) {

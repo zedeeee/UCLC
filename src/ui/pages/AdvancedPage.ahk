@@ -157,22 +157,24 @@ class AdvancedPage extends ISettingsPage {
             this._ShowModal("本机命令库扫描不可用：uclc-core 未就绪（已优雅降级）。", "扫描本机命令库", "Icon! 16")
             return
         }
-        res := ""
-        try {
-            res := intel.CatalogScan(Map("full_rebuild", false, "scan_dlls", false))
-        } catch Error as err {
+        res := this._RunCatalogScan(Map("full_rebuild", false, "scan_dlls", false))
+        if !IsObject(res) {
             this.RefreshCoreStatus()
-            this._ShowModal("扫描本机命令库失败：" . err.Message, "扫描失败", "Icon! 16")
             return
         }
         ok := this._ReadField(res, "ok", false) ? true : false
         if (ok) {
             data := this._ReadField(res, "data", "")
             total := this._ReadField(data, "commands_total", 0)
-            files_scanned := this._ReadField(data, "files_scanned", 0)
-            elapsed := this._ReadField(data, "elapsed_ms", 0)
             this.RefreshCoreStatus()
-            this._ShowModal("扫描完成：共发现 " . String(total) . " 条命令，扫描 " . String(files_scanned) . " 个文件，耗时 " . String(elapsed) . " ms。", "扫描本机命令库", "Iconi")
+            summary := this._FormatScanSummary(data)
+            if (total == 0) {
+                ans := this._ShowModal(summary . "`n`n未发现任何 CATIA 命令。是否手动指定 CATIA 安装目录或 CATEnv 环境文件后重新扫描？", "扫描本机命令库", "YesNo Icon?")
+                if (ans == "Yes")
+                    this._PromptManualCatalogSource()
+                return
+            }
+            this._ShowModal(summary, "扫描本机命令库", "Iconi")
             return
         }
         err_msg := String(this._ReadField(res, "error", ""))
@@ -180,6 +182,101 @@ class AdvancedPage extends ISettingsPage {
             err_msg := "未知错误"
         this.RefreshCoreStatus()
         this._ShowModal("扫描本机命令库失败：" . err_msg, "扫描失败", "Icon! 16")
+    }
+
+    _RunCatalogScan(params_map) {
+        intel := this._GetIntelClient()
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogScan"))
+            return ""
+        try {
+            return intel.CatalogScan(params_map)
+        } catch Error as err {
+            this._ShowModal("扫描本机命令库失败：" . err.Message, "扫描失败", "Icon! 16")
+            return ""
+        }
+    }
+
+    _PromptManualCatalogSource() {
+        choice := this._ShowModal("请选择手动指定的 CATIA 命令库来源：`n`n是：选择 CATEnv 环境文件 (.txt)；否：选择 CATIA 安装目录（如 ...\B28\win_b64）", "手动指定命令库来源", "YesNo Icon?")
+        params := ""
+        if (choice == "Yes") {
+            owner_win := this.gui
+            if IsObject(owner_win)
+                try owner_win.Opt("+OwnDialogs")
+            selected_file := FileSelect("", , "选择 CATEnv 环境文件", "CATEnv (*.txt)")
+            if (selected_file == "")
+                return ""
+            params := Map("full_rebuild", false, "scan_dlls", false, "auto_discover", false, "env_files", [selected_file])
+        } else if (choice == "No") {
+            owner_win := this.gui
+            if IsObject(owner_win)
+                try owner_win.Opt("+OwnDialogs")
+            selected_dir := DirSelect(, 3, "选择 CATIA 安装目录（如 ...\B28\win_b64）")
+            if (selected_dir == "")
+                return ""
+            params := Map("full_rebuild", false, "scan_dlls", false, "auto_discover", false, "install_roots", [selected_dir])
+        } else {
+            return ""
+        }
+        res := this._RunCatalogScan(params)
+        if !IsObject(res) {
+            this.RefreshCoreStatus()
+            return ""
+        }
+        ok := this._ReadField(res, "ok", false) ? true : false
+        if (!ok) {
+            err_msg := String(this._ReadField(res, "error", ""))
+            if (err_msg == "")
+                err_msg := "未知错误"
+            this.RefreshCoreStatus()
+            this._ShowModal("扫描本机命令库失败：" . err_msg, "扫描失败", "Icon! 16")
+            return ""
+        }
+        data := this._ReadField(res, "data", "")
+        this.RefreshCoreStatus()
+        this._ShowModal(this._FormatScanSummary(data), "扫描本机命令库", "Iconi")
+        return data
+    }
+
+    _FormatScanSummary(data) {
+        total := this._ReadField(data, "commands_total", 0)
+        files_scanned := this._ReadField(data, "files_scanned", 0)
+        elapsed := this._ReadField(data, "elapsed_ms", 0)
+        auto_discovered := this._ReadField(data, "auto_discovered", false) ? true : false
+        text := "扫描完成：共发现 " . String(total) . " 条命令，扫描 " . String(files_scanned) . " 个文件，耗时 " . String(elapsed) . " ms。"
+        text .= "`n自动发现：" . (auto_discovered ? "是" : "否")
+
+        max_items := 8
+        roots := this._ReadField(data, "scanned_roots", "")
+        if !(roots is Array)
+            roots := []
+        text .= "`n已扫描目录（" . String(roots.Length) . "）："
+        shown := 0
+        for root_path in roots {
+            if (shown >= max_items)
+                break
+            text .= "`n  • " . String(root_path)
+            shown++
+        }
+        if (roots.Length > max_items)
+            text .= "`n  … 另有 " . String(roots.Length - max_items) . " 个"
+
+        warnings := this._ReadField(data, "warnings", "")
+        if !(warnings is Array)
+            warnings := []
+        if (warnings.Length > 0) {
+            text .= "`n告警（" . String(warnings.Length) . "）："
+            shown := 0
+            for warn in warnings {
+                if (shown >= max_items)
+                    break
+                text .= "`n  • " . String(warn)
+                shown++
+            }
+            if (warnings.Length > max_items)
+                text .= "`n  … 另有 " . String(warnings.Length - max_items) . " 个"
+        }
+        return text
     }
 
     _SyncDebugControl() {

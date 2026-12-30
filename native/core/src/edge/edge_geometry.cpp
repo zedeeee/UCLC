@@ -1,4 +1,5 @@
 #include "edge/edge_geometry.hpp"
+#include "edge/edge_brep.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -28,13 +29,6 @@ char AsciiLower(char ch) noexcept {
 
 bool IsAsciiSpace(char ch) noexcept {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f';
-}
-
-bool IsAsciiIdentChar(char ch) noexcept {
-    return (ch >= 'A' && ch <= 'Z') ||
-           (ch >= 'a' && ch <= 'z') ||
-           (ch >= '0' && ch <= '9') ||
-           ch == '_';
 }
 
 std::string LowerTrimmed(std::string_view sv) {
@@ -77,132 +71,6 @@ bool ContainsInsensitive(std::string_view haystack, std::string_view needle) noe
     return false;
 }
 
-std::size_t FindInsensitive(std::string_view haystack, std::string_view needle, std::size_t start = 0u) noexcept {
-    if (needle.empty()) {
-        return start <= haystack.size() ? start : std::string_view::npos;
-    }
-    if (start > haystack.size() || needle.size() > haystack.size() - start) {
-        return std::string_view::npos;
-    }
-    const std::size_t last = haystack.size() - needle.size();
-    for (std::size_t i = start; i <= last; ++i) {
-        bool match = true;
-        for (std::size_t j = 0u; j < needle.size(); ++j) {
-            if (AsciiLower(haystack[i + j]) != AsciiLower(needle[j])) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            return i;
-        }
-    }
-    return std::string_view::npos;
-}
-
-std::size_t FindMatchingParen(std::string_view s, std::size_t open_pos) noexcept {
-    if (open_pos >= s.size() || s[open_pos] != '(') {
-        return std::string_view::npos;
-    }
-    int depth = 0;
-    for (std::size_t i = open_pos; i < s.size(); ++i) {
-        if (s[i] == '(') {
-            ++depth;
-        } else if (s[i] == ')') {
-            --depth;
-            if (depth == 0) {
-                return i;
-            }
-        }
-    }
-    return std::string_view::npos;
-}
-
-std::string StripWhitespace(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char ch : s) {
-        if (!IsAsciiSpace(ch)) {
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
-
-std::string ExtractFaceKeyFromFragment(std::string_view frag) {
-    const std::size_t bp = FindInsensitive(frag, "Brp:(");
-    if (bp != std::string_view::npos) {
-        const std::size_t open_pos = bp + 4u;
-        const std::size_t close_pos = FindMatchingParen(frag, open_pos);
-        if (close_pos != std::string_view::npos) {
-            return StripWhitespace(frag.substr(bp, close_pos - bp + 1u));
-        }
-    }
-    return StripWhitespace(frag);
-}
-
-// Private fallback parser matching EdgeGeometry.ParseBRepDisplayName (Edge:( -> Face:( -> Brp:().
-std::vector<std::string> ExtractFaceKeysFromDisplayName(std::string_view display_name) {
-    std::vector<std::string> keys;
-    if (display_name.empty()) {
-        return keys;
-    }
-
-    // Match standalone Edge:( token, avoiding Selection_REdge:( or BorderREdge:(.
-    std::size_t edge_pos = std::string_view::npos;
-    std::size_t search_from = 0u;
-    while (search_from < display_name.size()) {
-        const std::size_t pos = FindInsensitive(display_name, "Edge:(", search_from);
-        if (pos == std::string_view::npos) {
-            break;
-        }
-        if (pos == 0u || !IsAsciiIdentChar(display_name[pos - 1u])) {
-            edge_pos = pos;
-            break;
-        }
-        search_from = pos + 1u;
-    }
-    if (edge_pos == std::string_view::npos) {
-        return keys;
-    }
-
-    const std::size_t open_pos = edge_pos + 5u;
-    const std::size_t close_pos = FindMatchingParen(display_name, open_pos);
-    const std::string_view content =
-        (close_pos == std::string_view::npos)
-            ? display_name.substr(open_pos + 1u)
-            : display_name.substr(open_pos + 1u, close_pos - open_pos - 1u);
-
-    std::size_t i = 0u;
-    int depth = 0;
-    while (i < content.size()) {
-        const char ch = content[i];
-        if (ch == '(') {
-            ++depth;
-            ++i;
-            continue;
-        }
-        if (ch == ')') {
-            --depth;
-            ++i;
-            continue;
-        }
-        if (depth == 0 && content.substr(i, 6u) == "Face:(") {
-            const std::size_t f_open = i + 5u;
-            const std::size_t f_close = FindMatchingParen(content, f_open);
-            if (f_close == std::string_view::npos) {
-                break;
-            }
-            const std::string_view frag = content.substr(i, f_close - i + 1u);
-            keys.push_back(ExtractFaceKeyFromFragment(frag));
-            i = f_close + 1u;
-            continue;
-        }
-        ++i;
-    }
-    return keys;
-}
-
 std::vector<std::string> EnsureFaceKeys(const EdgeRecord& edge_rec) {
     if (!edge_rec.face_keys.empty()) {
         return edge_rec.face_keys;
@@ -210,7 +78,7 @@ std::vector<std::string> EnsureFaceKeys(const EdgeRecord& edge_rec) {
     if (edge_rec.display_name.empty()) {
         return {};
     }
-    return ExtractFaceKeysFromDisplayName(edge_rec.display_name);
+    return ParseBRepDisplayName(edge_rec.display_name).face_keys;
 }
 
 bool HasValidEndpoints(const EdgeRecord& edge_rec) noexcept {
@@ -917,6 +785,8 @@ MatchResult MatchRing(
 
     std::vector<int> extras;
     int unknown_count = 0;
+    bool any_excluded_stop = false;
+    bool any_dead_end = false;
     std::string stop_reason;
     std::string message;
 
@@ -955,11 +825,16 @@ MatchResult MatchRing(
 
         std::vector<int> cands;
         bool saw_excluded = false;
+        bool saw_already_selected = false;
         for (int eidx : loop_list) {
             if (eidx < 1 || eidx > n) {
                 continue;
             }
-            if (eidx == item.cur_idx || selected[static_cast<std::size_t>(eidx)]) {
+            if (eidx == item.cur_idx) {
+                continue;
+            }
+            if (selected[static_cast<std::size_t>(eidx)]) {
+                saw_already_selected = true;
                 continue;
             }
             const EdgeRecord& e = all_edges[static_cast<std::size_t>(eidx - 1)];
@@ -981,14 +856,12 @@ MatchResult MatchRing(
         }
 
         if (cands.empty()) {
-            if (saw_excluded) {
-                stop_reason = "tangent_or_border";
-                message = "对面平行边为相切/边界边，已停止";
-            } else {
-                stop_reason = "no_candidate";
-                message = "未找到对面平行边，已停止";
+            if (saw_excluded && !saw_already_selected) {
+                any_excluded_stop = true;
+            } else if (!saw_excluded && !saw_already_selected) {
+                any_dead_end = true;
             }
-            break;
+            continue;
         }
         if (cands.size() >= 2u) {
             stop_reason = "ambiguous";
@@ -1014,6 +887,12 @@ MatchResult MatchRing(
             stop_reason = "max_faces";
             message = "达到最大面数上限，Ring 已停止（共 " +
                       std::to_string(extras.size() + 1u) + " 条边）";
+        } else if (extras.empty() && any_excluded_stop) {
+            stop_reason = "tangent_or_border";
+            message = "对面平行边为相切/边界边，已停止";
+        } else if (extras.empty() && any_dead_end) {
+            stop_reason = "no_candidate";
+            message = "未找到对面平行边，已停止";
         } else {
             stop_reason = "completed";
             message = "Ring 匹配完成（共 " + std::to_string(extras.size() + 1u) + " 条边）";

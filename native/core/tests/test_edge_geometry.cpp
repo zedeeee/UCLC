@@ -1081,6 +1081,28 @@ TEST_CASE("edge_geometry: ring mode and error guards") {
         CHECK(res.mode == "ring");
         CHECK(res.matched_indices.size() == 4u);
         CHECK(SortedCopy(res.matched_indices) == std::vector<int>{1, 2, 3, 4});
+        CHECK(res.stop_reason == "completed");
+    }
+
+    SUBCASE("open branch: dead-end first face still explores second queued face") {
+        FaceGeomMap fmap_open = fmap_ring;
+        fmap_open["F1"] = MakePlane({0.0, -1.0, 0.0});
+        fmap_open["F2"] = MakePlane({1.0, 0.0, 0.0});
+        fmap_open["F3"] = MakePlane({0.0, 1.0, 0.0});
+
+        // Seed shares F1 (no opposite parallel edge) and F2 (opposite sharp parallel E2).
+        const std::vector<EdgeRecord> cand = {
+            MakeLineSeg(1, 10.0, {0, 0, 0}, {0, 0, 10}, {"F1", "F2"}),
+            MakeLineSeg(2, 10.0, {10, 0, 0}, {10, 0, 10}, {"F2", "F3"}),
+            MakeLineSeg(3, 10.0, {0, 0, 0}, {10, 0, 0}, {"F1", "F2"}),
+            MakeLineSeg(4, 10.0, {0, 0, 10}, {10, 0, 10}, {"F2"})
+        };
+        const MatchResult res = MatchEdges(cand[0], cand, "ring", cfg_ring, fmap_open);
+        CHECK(res.ok);
+        CHECK(res.stop_reason == "completed");
+        CHECK(ContainsInt(res.matched_indices, 1));
+        CHECK(ContainsInt(res.matched_indices, 2));
+        CHECK(SortedCopy(res.matched_indices) == std::vector<int>{1, 2});
     }
 
     SUBCASE("non-line seed stops with not_line") {
@@ -1159,4 +1181,43 @@ TEST_CASE("edge_geometry: ring mode and error guards") {
         CHECK(no_seed.matched_indices.empty());
         CHECK(no_seed.message == "seed edge not found");
     }
+}
+
+TEST_CASE("edge_geometry: case-insensitive B-Rep face keys with empty face_keys") {
+    FaceGeomMap fmap_brep;
+    fmap_brep["Brp:(Pad.1;1)"] = MakePlane({0.0, -1.0, 0.0});
+    fmap_brep["Brp:(Pad.1;2)"] = MakePlane({1.0, 0.0, 0.0});
+    fmap_brep["Brp:(Pad.1;3)"] = MakePlane({0.0, 1.0, 0.0});
+
+    MatchConfig cfg_brep;
+    cfg_brep.ring_dir_tol_deg = 1.0;
+    cfg_brep.vertex_eps = 0.01;
+    cfg_brep.sharp_angle_tol_deg = 5.0;
+    cfg_brep.keep_unknown_sharp = true;
+    cfg_brep.max_faces = 100;
+
+    std::vector<EdgeRecord> edges;
+    edges.push_back(MakeLineSeg(1, 10.0, {0, 0, 0}, {0, 0, 10}, {},
+                                true,
+                                "Selection_REdge:(edge:(face:(Brp:(Pad.1;1));face:(Brp:(Pad.1;2))))"));
+    edges.push_back(MakeLineSeg(2, 10.0, {10, 0, 0}, {10, 0, 10}, {},
+                                true,
+                                "Selection_REdge:(EDGE:(FACE:(Brp:(Pad.1;2));FACE:(Brp:(Pad.1;3))))"));
+    edges.push_back(MakeLineSeg(3, 10.0, {0, 0, 0}, {10, 0, 0}, {},
+                                true,
+                                "Selection_REdge:(edge:(face:(Brp:(Pad.1;1));face:(Brp:(Pad.1;2))))"));
+    edges.push_back(MakeLineSeg(4, 10.0, {0, 0, 10}, {10, 0, 10}, {},
+                                true,
+                                "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;2))))"));
+
+    const BfsResult bfs = BuildFaceGraphBfsIndices(edges, 1, 5, 320);
+    CHECK(bfs.indices.size() == 4u);
+    for (int idx : {1, 2, 3, 4}) {
+        CHECK(ContainsInt(bfs.indices, idx));
+    }
+
+    const MatchResult res = MatchEdges(edges[0], edges, "ring", cfg_brep, fmap_brep);
+    CHECK(res.ok);
+    CHECK(res.stop_reason == "completed");
+    CHECK(SortedCopy(res.matched_indices) == std::vector<int>{1, 2});
 }

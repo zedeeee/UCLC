@@ -1,6 +1,8 @@
 #include "edge/edge_com_scanner.hpp"
 
 #include "catia/catia_platform.hpp"
+#include "edge/edge_brep.hpp"
+#include "edge/edge_geometry.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -39,10 +41,8 @@ namespace uclc::edge {
 
 namespace {
 
-constexpr double kEps = 1.0e-12;
-
 // ============================================================================
-// String / vector math helpers (standalone, no dependency on edge_brep.hpp)
+// String helpers
 // ============================================================================
 
 char LowerAscii(char ch) noexcept {
@@ -54,11 +54,6 @@ char LowerAscii(char ch) noexcept {
 
 bool IsAsciiSpace(char ch) noexcept {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
-}
-
-bool IsIdentChar(char ch) noexcept {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-           (ch >= '0' && ch <= '9') || ch == '_';
 }
 
 std::string_view TrimAscii(std::string_view s) noexcept {
@@ -119,306 +114,6 @@ bool EndsWithIgnoreCaseAscii(std::string_view s, std::string_view suffix) noexce
         return false;
     }
     return EqualsIgnoreCaseAscii(s.substr(s.size() - suffix.size()), suffix);
-}
-
-std::string StripWhitespace(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char ch : s) {
-        if (!IsAsciiSpace(ch)) {
-            out.push_back(ch);
-        }
-    }
-    return out;
-}
-
-double VecLen(const Vec3& v) noexcept {
-    return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-}
-
-Vec3 VecSub(const Vec3& a, const Vec3& b) noexcept {
-    return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
-}
-
-Vec3 VecCross(const Vec3& a, const Vec3& b) noexcept {
-    return Vec3{
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x
-    };
-}
-
-Vec3 VecNormalize(const Vec3& v) noexcept {
-    const double l = VecLen(v);
-    if (!std::isfinite(l) || l <= kEps) {
-        return Vec3{0.0, 0.0, 0.0};
-    }
-    return Vec3{v.x / l, v.y / l, v.z / l};
-}
-
-double VecDist(const Vec3& a, const Vec3& b) noexcept {
-    return VecLen(VecSub(a, b));
-}
-
-// ============================================================================
-// Minimal B-Rep parse helpers (standalone parity with EdgeGeometry.ahk)
-// ============================================================================
-
-std::size_t FindMatchingParen(std::string_view s, std::size_t open_pos) noexcept {
-    if (open_pos >= s.size() || s[open_pos] != '(') {
-        return std::string_view::npos;
-    }
-    int depth = 0;
-    for (std::size_t i = open_pos; i < s.size(); ++i) {
-        if (s[i] == '(') {
-            ++depth;
-        } else if (s[i] == ')') {
-            --depth;
-            if (depth == 0) {
-                return i;
-            }
-        }
-    }
-    return std::string_view::npos;
-}
-
-std::size_t FindTokenPrefixBoundaryIgnoreCase(
-    std::string_view s,
-    std::string_view token,
-    std::size_t start = 0u
-) noexcept {
-    if (token.empty() || token.size() > s.size()) {
-        return std::string_view::npos;
-    }
-    for (std::size_t i = start; i + token.size() <= s.size(); ++i) {
-        if (i > 0u && IsIdentChar(s[i - 1u])) {
-            continue;
-        }
-        if (EqualsIgnoreCaseAscii(s.substr(i, token.size()), token)) {
-            return i;
-        }
-    }
-    return std::string_view::npos;
-}
-
-std::size_t FindIgnoreCaseAscii(
-    std::string_view s,
-    std::string_view needle,
-    std::size_t start = 0u
-) noexcept {
-    if (needle.empty() || needle.size() > s.size()) {
-        return std::string_view::npos;
-    }
-    for (std::size_t i = start; i + needle.size() <= s.size(); ++i) {
-        if (EqualsIgnoreCaseAscii(s.substr(i, needle.size()), needle)) {
-            return i;
-        }
-    }
-    return std::string_view::npos;
-}
-
-std::string ExtractFaceKeyLocal(std::string_view fragment) {
-    const std::size_t bp = FindIgnoreCaseAscii(fragment, "Brp:(");
-    if (bp != std::string_view::npos) {
-        const std::size_t open_pos = bp + 4u;
-        const std::size_t close_pos = FindMatchingParen(fragment, open_pos);
-        if (close_pos != std::string_view::npos) {
-            return StripWhitespace(fragment.substr(bp, close_pos - bp + 1u));
-        }
-    }
-    return StripWhitespace(fragment);
-}
-
-BRepParseResult ParseBRepDisplayNameLocal(std::string_view display_name) {
-    BRepParseResult res;
-
-    // 1) edge_kind: Selection_(REdge|RSur)\s*: or standalone (REdge|RSur):(
-    auto match_selection_kind = [&](std::string_view tok) -> bool {
-        std::size_t pos = 0u;
-        while ((pos = FindTokenPrefixBoundaryIgnoreCase(display_name, tok, pos)) !=
-               std::string_view::npos) {
-            std::size_t after = pos + tok.size();
-            while (after < display_name.size() && IsAsciiSpace(display_name[after])) {
-                ++after;
-            }
-            if (after < display_name.size() && display_name[after] == ':') {
-                return true;
-            }
-            pos += 1u;
-        }
-        return false;
-    };
-
-    if (match_selection_kind("Selection_REdge")) {
-        res.edge_kind = "REdge";
-    } else if (match_selection_kind("Selection_RSur")) {
-        res.edge_kind = "RSur";
-    } else if (FindTokenPrefixBoundaryIgnoreCase(display_name, "REdge:(") !=
-               std::string_view::npos) {
-        res.edge_kind = "REdge";
-    } else if (FindTokenPrefixBoundaryIgnoreCase(display_name, "RSur:(") !=
-               std::string_view::npos) {
-        res.edge_kind = "RSur";
-    }
-
-    // 2) Independent Edge:( token (do not match Selection_REdge:()
-    const std::size_t edge_pos = FindTokenPrefixBoundaryIgnoreCase(display_name, "Edge:(");
-    if (edge_pos == std::string_view::npos) {
-        return res;
-    }
-    const std::size_t open_pos = edge_pos + 5u;
-    const std::size_t close_pos = FindMatchingParen(display_name, open_pos);
-    const std::string_view content = (close_pos == std::string_view::npos)
-        ? display_name.substr(open_pos + 1u)
-        : display_name.substr(open_pos + 1u, close_pos - open_pos - 1u);
-
-    int depth = 0;
-    std::size_t i = 0u;
-    while (i < content.size()) {
-        const char ch = content[i];
-        if (ch == '(') {
-            ++depth;
-            ++i;
-            continue;
-        }
-        if (ch == ')') {
-            --depth;
-            ++i;
-            continue;
-        }
-        if (depth == 0 && i + 6u <= content.size() && content.substr(i, 6u) == "Face:(") {
-            const std::size_t f_open = i + 5u;
-            const std::size_t f_close = FindMatchingParen(content, f_open);
-            if (f_close == std::string_view::npos) {
-                break;
-            }
-            const std::string_view frag = content.substr(i, f_close - i + 1u);
-            res.faces.emplace_back(frag);
-            res.face_keys.push_back(ExtractFaceKeyLocal(frag));
-            i = f_close + 1u;
-            continue;
-        }
-        ++i;
-    }
-    return res;
-}
-
-bool IsSketchLikeFeatureName(std::string_view name) noexcept {
-    static constexpr std::string_view kPrefixes[] = {
-        "Sketch", "Profile", "Axis", "Plane", "Point", "Line"
-    };
-    for (std::string_view p : kPrefixes) {
-        if (name.size() >= p.size() && EqualsIgnoreCaseAscii(name.substr(0u, p.size()), p)) {
-            if (name.size() == p.size() || !IsIdentChar(name[p.size()])) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-BRepFeatureCandidates ExtractBRepFeatureCandidatesLocal(std::string_view display_name) {
-    BRepFeatureCandidates res;
-    if (display_name.empty()) {
-        return res;
-    }
-
-    std::string_view tail;
-    if (const std::size_t edge_pos = FindTokenPrefixBoundaryIgnoreCase(display_name, "Edge:(");
-        edge_pos != std::string_view::npos) {
-        const std::size_t close_pos = FindMatchingParen(display_name, edge_pos + 5u);
-        if (close_pos != std::string_view::npos) {
-            tail = display_name.substr(close_pos + 1u);
-        }
-    }
-    if (tail.empty()) {
-        if (const std::size_t face_pos = FindTokenPrefixBoundaryIgnoreCase(display_name, "Face:(");
-            face_pos != std::string_view::npos) {
-            const std::size_t close_pos = FindMatchingParen(display_name, face_pos + 5u);
-            if (close_pos != std::string_view::npos) {
-                tail = display_name.substr(close_pos + 1u);
-            }
-        }
-    }
-
-    // Match ;([^;()\s]+)_ResultOUT(?=;|\)|$)
-    if (!tail.empty()) {
-        constexpr std::string_view kResultSuffix = "_ResultOUT";
-        std::size_t pos = 0u;
-        while ((pos = tail.find(';', pos)) != std::string_view::npos) {
-            std::size_t tok_start = pos + 1u;
-            std::size_t tok_end = tok_start;
-            while (tok_end < tail.size() &&
-                   tail[tok_end] != ';' &&
-                   tail[tok_end] != '(' &&
-                   tail[tok_end] != ')' &&
-                   !IsAsciiSpace(tail[tok_end])) {
-                ++tok_end;
-            }
-            const bool valid_after =
-                (tok_end == tail.size() || tail[tok_end] == ';' || tail[tok_end] == ')');
-            const std::string_view tok = tail.substr(tok_start, tok_end - tok_start);
-            if (valid_after && tok.size() > kResultSuffix.size() &&
-                EndsWithIgnoreCaseAscii(tok, kResultSuffix)) {
-                const std::string_view feat =
-                    TrimAscii(tok.substr(0u, tok.size() - kResultSuffix.size()));
-                if (!feat.empty()) {
-                    res.result_feat.assign(feat);
-                    res.result_tag = res.result_feat + "_ResultOUT";
-                    break;
-                }
-            }
-            pos = tok_start;
-        }
-    }
-
-    // Scan Brp:(\s*([^;()\s]+)
-    std::vector<std::string> non_sketch;
-    std::vector<std::string> sketch_like;
-    std::unordered_set<std::string> seen;
-    constexpr std::string_view kBrpPrefix = "Brp:(";
-    constexpr std::string_view kResultSuffix = "_ResultOUT";
-    std::size_t pos = 0u;
-    while ((pos = FindIgnoreCaseAscii(display_name, kBrpPrefix, pos)) != std::string_view::npos) {
-        std::size_t i = pos + kBrpPrefix.size();
-        pos += 1u;
-        while (i < display_name.size() && IsAsciiSpace(display_name[i])) {
-            ++i;
-        }
-        std::size_t end = i;
-        while (end < display_name.size() &&
-               display_name[end] != ';' &&
-               display_name[end] != '(' &&
-               display_name[end] != ')' &&
-               !IsAsciiSpace(display_name[end])) {
-            ++end;
-        }
-        std::string_view fname = TrimAscii(display_name.substr(i, end - i));
-        if (fname.size() >= kResultSuffix.size() &&
-            EndsWithIgnoreCaseAscii(fname, kResultSuffix)) {
-            fname = fname.substr(0u, fname.size() - kResultSuffix.size());
-        }
-        if (fname.empty()) {
-            continue;
-        }
-        std::string fname_str(fname);
-        if (!seen.insert(fname_str).second) {
-            continue;
-        }
-        if (IsSketchLikeFeatureName(fname_str)) {
-            sketch_like.push_back(std::move(fname_str));
-        } else {
-            non_sketch.push_back(std::move(fname_str));
-        }
-    }
-    res.brp_features.reserve(non_sketch.size() + sketch_like.size());
-    for (auto& f : non_sketch) {
-        res.brp_features.push_back(std::move(f));
-    }
-    for (auto& f : sketch_like) {
-        res.brp_features.push_back(std::move(f));
-    }
-    return res;
 }
 
 // ============================================================================
@@ -1497,7 +1192,7 @@ ResolvedSolidBody ResolveOwningSolidBody(
     if (d.empty()) {
         d = ReadDisplayName(nullptr, val, ref);
     }
-    const BRepFeatureCandidates cand = ExtractBRepFeatureCandidatesLocal(d);
+    const BRepFeatureCandidates cand = ExtractBRepFeatureCandidates(d);
     const std::vector<SolidBodyEntry> bodies = CollectSolidBodies(part);
     const std::uint64_t part_id = GetComIdentity(part);
 
@@ -1665,7 +1360,7 @@ EdgeRecord BuildBasicEdgeRecord(
     std::string_view result_tag,
     std::uint64_t ref_token
 ) {
-    const BRepParseResult parsed = ParseBRepDisplayNameLocal(dn);
+    const BRepParseResult parsed = ParseBRepDisplayName(dn);
     EdgeRecord rec;
     rec.index = idx;
     rec.display_name.assign(dn);
@@ -1717,7 +1412,7 @@ EdgeRecord MeasureEdgeRecord(
                 rec.dir = u;
                 rec.has_dir = true;
             }
-            const double d = VecDist(rec.start, rec.end);
+            const double d = Dist(rec.start, rec.end);
             if (d > 0.0) {
                 rec.len = d;
             }
@@ -1738,7 +1433,7 @@ EdgeRecord MeasureEdgeRecord(
                 }
             }
             if (rec.len <= 0.0 && rec.points_ok) {
-                const double dd = VecDist(rec.start, rec.end);
+                const double dd = Dist(rec.start, rec.end);
                 if (dd > 0.0) {
                     rec.len = dd;
                 }
@@ -2089,7 +1784,7 @@ bool PointsLookValid(const std::vector<double>& arr) noexcept {
     if (VecLen(s) <= kEps && VecLen(m) <= kEps && VecLen(e) <= kEps) {
         return false;
     }
-    if (VecDist(s, m) <= kEps && VecDist(m, e) <= kEps) {
+    if (Dist(s, m) <= kEps && Dist(m, e) <= kEps) {
         return false;
     }
     return true;
@@ -2796,7 +2491,7 @@ PortScanOutput Win32CatiaEdgeComPort::ScanBodyEdges(
                     ContainsIgnoreCaseAscii(dn, "BEdge:")) {
                     continue;
                 }
-                const BRepFeatureCandidates item_cand = ExtractBRepFeatureCandidatesLocal(dn);
+                const BRepFeatureCandidates item_cand = ExtractBRepFeatureCandidates(dn);
                 if (!seed_result_tag.empty() && !item_cand.result_tag.empty() &&
                     item_cand.result_tag != seed_result_tag) {
                     continue;
@@ -2990,7 +2685,7 @@ PortFaceOutput Win32CatiaEdgeComPort::EnsureFaceGeoms(
         const std::vector<std::string>* faces_ptr = &e.faces;
         const std::vector<std::string>* keys_ptr = &e.face_keys;
         if ((faces_ptr->empty() || keys_ptr->empty()) && !e.display_name.empty()) {
-            parsed = ParseBRepDisplayNameLocal(e.display_name);
+            parsed = ParseBRepDisplayName(e.display_name);
             if (faces_ptr->empty()) {
                 faces_ptr = &parsed.faces;
             }
@@ -3173,7 +2868,7 @@ PortFaceOutput Win32CatiaEdgeComPort::EnsureFaceGeoms(
                                 ref = val ? val : item;
                             }
                             const std::string dn = ReadDisplayName(item.Get(), val.Get(), ref.Get());
-                            const std::string fk = ExtractFaceKeyLocal(dn);
+                            const std::string fk = ExtractFaceKey(dn);
                             if (fk.empty() || missing.count(fk) == 0u ||
                                 out.resolved.count(fk) != 0u) {
                                 continue;

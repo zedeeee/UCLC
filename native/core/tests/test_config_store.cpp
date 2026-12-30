@@ -1087,6 +1087,53 @@ TEST_CASE("config_store: updater_state RPC, commands.save stripping, and transac
     }
 }
 
+TEST_CASE("config_store: rollback restores pre-existing 0-byte config.json when local.json write fails") {
+    TempDirGuard tmp("rollback_zero_byte_cfg");
+    const std::string def_dir = tmp.SubPath("default");
+    const std::string target_dir = tmp.SubPath("custom_target");
+    fs::create_directories(Utf8Path(def_dir));
+    fs::create_directories(Utf8Path(target_dir));
+
+    std::string escaped_target;
+    for (char c : target_dir) {
+        if (c == '\\') escaped_target += "\\\\";
+        else escaped_target += c;
+    }
+    WriteRawBytes(
+        def_dir + R"(\local.json)",
+        std::string(R"({"schema_version":2,"config_dir":")") + escaped_target + R"("})"
+    );
+    WriteRawBytes(target_dir + R"(\config.json)", R"({"schema_version":2,"general":{"debug":1}})");
+
+    uclc::config::ConfigStore store(def_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    CHECK(uclc::config::PathsEqual(store.ActiveConfigDir(), target_dir));
+
+    // Truncate the custom target's config.json to 0 bytes before the patch.
+    WriteRawBytes(store.ConfigJsonPath(), "");
+
+    {
+        ExclusiveFileLock lock(store.LocalJsonPath());
+        REQUIRE(lock.Locked());
+        auto dispatcher = MakeDispatcherWithStore(store);
+        const auto res = dispatcher->Dispatch(R"({
+            "jsonrpc":"2.0",
+            "method":"config.patch",
+            "params":{"sync":{"general":{"debug":0}},"local":{"startup":1}},
+            "id":40
+        })");
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        CHECK(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(yyjson_doc_get_root(doc.get()), "error"), "code")) ==
+              uclc::rpc::kInternalError);
+    }
+
+    CHECK(store.GetLocalConfigSnapshot().startup == 0);
+    CHECK(PathExists(store.ConfigJsonPath()));
+    CHECK(ReadRawBytes(store.ConfigJsonPath()).empty());
+}
+
 TEST_CASE("config_store: end-to-end JSON-RPC over real PipeServer with concurrent clients") {
     TempDirGuard tmp("pipe_e2e");
     const std::string cfg_dir = tmp.SubPath("pipe_store");

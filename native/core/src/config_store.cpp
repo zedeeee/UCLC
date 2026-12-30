@@ -2597,7 +2597,10 @@ bool ConfigStore::PatchConfig(
     const bool had_cfg_before = FileExistsUtf8(next_cfg_path);
     std::string prev_cfg_bytes;
     if (need_write_sync && has_local_patch && had_cfg_before) {
-        ReadFileBytesUtf8(next_cfg_path, prev_cfg_bytes, nullptr);
+        std::string backup_err;
+        if (!ReadFileBytesUtf8(next_cfg_path, prev_cfg_bytes, &backup_err)) {
+            return fail(rpc::kInternalError, "Failed to snapshot existing config.json before write: " + backup_err);
+        }
     }
 
     if (need_write_sync) {
@@ -2611,9 +2614,12 @@ bool ConfigStore::PatchConfig(
         std::string io_err;
         if (!AtomicWriteUtf8NoBom(local_json_path_, local_json_text, &io_err)) {
             if (need_write_sync) {
-                if (had_cfg_before && !prev_cfg_bytes.empty()) {
-                    AtomicWriteUtf8NoBom(next_cfg_path, prev_cfg_bytes, nullptr);
-                } else if (!had_cfg_before) {
+                if (had_cfg_before) {
+                    std::string restore_err;
+                    if (!AtomicWriteUtf8NoBom(next_cfg_path, prev_cfg_bytes, &restore_err)) {
+                        io_err += " (rollback restore failed: " + restore_err + ")";
+                    }
+                } else {
                     DeleteFileBestEffortUtf8(next_cfg_path);
                 }
             }

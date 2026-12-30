@@ -21,6 +21,8 @@ try ProcessSetPriority("High")
 #Include Lib\UCLC_UI.ahk
 #Include Lib\UCLC_Updater.ahk
 #Include src\shell\CoreBridge.ahk
+#Include src\shell\CatiaIntelClient.ahk
+#Include src\shell\EdgeAdvisorClient.ahk
 #Include src\shell\ShellBootstrap.ahk
 #Include Lib\HUD\DpiMonitorHelper.ahk
 #Include Lib\HUD\GdipLayeredRenderer.ahk
@@ -36,6 +38,8 @@ class UCLCApp {
         UCLCApp._instance := this
         this.shell_bootstrap := ""
         this.core_bridge := ""
+        this.intel_client := ""
+        this.edge_client := ""
     }
 
     Run() {
@@ -93,10 +97,15 @@ class UCLCApp {
         if (started) {
             core_status := this.core_bridge.GetStatus()
             Logger.info("UCLC Core 桥接已启动 (PID=" . core_status.pid . ")")
+            this.intel_client := CatiaIntelClient(this.core_bridge)
+            this.edge_client := EdgeAdvisorClient(this.core_bridge)
+            CatiaEdgeAdvisor.SetIntelClient(this.intel_client)
+            CatiaEdgeAdvisor.SetClient(this.edge_client)
+            CatiaEdgeAdvisor._SyncNativeCatiaConfig()
         } else {
             Logger.info("UCLC Core 桥接未启动（优雅降级）：" . this.core_bridge.GetLastError())
         }
-        OnExit((*) => (this.core_bridge.Shutdown(), 0))
+        OnExit((*) => (CatiaEdgeAdvisor.SetClient(""), CatiaEdgeAdvisor.SetIntelClient(""), this.core_bridge.Shutdown(), 0))
 
         ; 启动版本更新检查 (延时3秒执行首次检查，之后每 1 小时循环检查一次)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), -3000)

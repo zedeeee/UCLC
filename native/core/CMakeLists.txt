@@ -119,6 +119,11 @@ add_library(uclc_core_lib STATIC
     src/catia/command_capture.cpp
     src/catia/command_catalog.cpp
     src/catia/toolbar_state.cpp
+    src/edge/edge_advisor_engine.cpp
+    src/edge/edge_brep.cpp
+    src/edge/edge_cache.cpp
+    src/edge/edge_com_scanner.cpp
+    src/edge/edge_geometry.cpp
 )
 
 target_include_directories(uclc_core_lib PUBLIC
@@ -143,6 +148,7 @@ target_link_libraries(uclc_core_lib PUBLIC
     ole32
     oleaut32
     oleacc
+    uuid
     psapi
 )
 
@@ -177,6 +183,10 @@ if(BUILD_TESTING)
         tests/test_command_capture.cpp
         tests/test_command_catalog.cpp
         tests/test_toolbar_state.cpp
+        tests/test_edge_brep.cpp
+        tests/test_edge_com_scanner.cpp
+        tests/test_edge_geometry.cpp
+        tests/test_edge_advisor_engine.cpp
     )
 
     target_include_directories(uclc_core_tests SYSTEM PRIVATE

@@ -162,7 +162,8 @@ $forbiddenEntries = @(
     'bin/uclc_core_tests.exe',
     'uclc_core_tests.exe',
     'licenses/doctest',
-    'licenses/doctest/LICENSE.txt'
+    'licenses/doctest/LICENSE.txt',
+    'Actions/catia_edge_advisor/vbs'
 )
 
 # --- A. Script Edition (UCLC-<version>-win-x64-ahk.zip) ---
@@ -208,10 +209,6 @@ $ahkRequiredFiles = @(
     'Lib/Bifrost/Bifrost64.dll',
     'Lib/Bifrost/Bifrost.ahk',
     'bin/uclc-core.exe',
-    'Actions/catia_edge_advisor/vbs/common.vbs',
-    'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
-    'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
-    'Actions/catia_edge_advisor/vbs/apply_selection.vbs',
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'licenses/bifrost/LICENSE.txt',
@@ -219,8 +216,11 @@ $ahkRequiredFiles = @(
     'licenses/yyjson/LICENSE.txt',
     'src/shell/RpcClient.ahk',
     'src/shell/CoreBridge.ahk',
+    'src/shell/EdgeAdvisorClient.ahk',
     'src/shell/ShellBootstrap.ahk',
     'src/shell/CatiaIntelClient.ahk',
+    'src/shell/overlay/GdipRuntime.ahk',
+    'src/shell/overlay/LayeredOverlayHost.ahk',
     'src/kernel/EventBus.ahk',
     'src/kernel/ModuleHost.ahk',
     'src/modules/desktop_extras/DesktopExtrasModule.ahk'
@@ -338,22 +338,10 @@ foreach ($item in $exeCopyItems) {
 
 Copy-WhitelistedLicenses -RepoRoot $repoRoot -StageDir $exeStage
 
-$exeVbsSrc = Join-Path $repoRoot 'Actions/catia_edge_advisor/vbs'
-if (-not (Test-Path -LiteralPath $exeVbsSrc -PathType Container)) {
-    throw "Required release source item missing for exe edition: 'Actions/catia_edge_advisor/vbs'."
-}
-$exeVbsParent = Join-Path $exeStage 'Actions/catia_edge_advisor'
-New-Item -ItemType Directory -Path $exeVbsParent -Force | Out-Null
-Copy-Item -LiteralPath $exeVbsSrc -Destination (Join-Path $exeVbsParent 'vbs') -Recurse -Force
-
 $exeRequiredFiles = @(
     'UCLC.exe',
     'Lib/Bifrost/Bifrost64.dll',
     'bin/uclc-core.exe',
-    'Actions/catia_edge_advisor/vbs/common.vbs',
-    'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
-    'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
-    'Actions/catia_edge_advisor/vbs/apply_selection.vbs',
     'data/commands.example.json',
     'icon/UCLC.ico',
     'icon/UCLC_gray.ico',

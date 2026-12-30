@@ -142,6 +142,7 @@ $validateTargets = @(
     'src\shell\CoreBridge.ahk',
     'src\shell\ShellBootstrap.ahk',
     'src\shell\CatiaIntelClient.ahk',
+    'src\shell\EdgeAdvisorClient.ahk',
     'src\kernel\EventBus.ahk',
     'src\kernel\ModuleHost.ahk',
     'src\modules\desktop_extras\DesktopExtrasModule.ahk',

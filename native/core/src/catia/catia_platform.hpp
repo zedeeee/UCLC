@@ -138,6 +138,8 @@ struct ComCallResult {
     std::string error;
 };
 
+using RawComCallback = std::function<ComCallResult(void* app_idispatch)>;
+
 class IComSessionBackend {
 public:
     virtual ~IComSessionBackend() = default;
@@ -147,6 +149,19 @@ public:
     virtual ComCallResult StartCommandRot(std::uint32_t pid, std::string_view header_id) = 0;
     virtual ComCallResult GetWorkbenchIdBifrost(std::uint32_t pid, std::uint64_t hwnd) = 0;
     virtual ComCallResult StartCommandBifrost(std::uint32_t pid, std::uint64_t hwnd, std::string_view header_id) = 0;
+    virtual ComCallResult InvokeBifrostRaw(
+        std::uint32_t pid,
+        std::uint64_t hwnd,
+        const RawComCallback& callback
+    ) {
+        (void)pid;
+        (void)hwnd;
+        (void)callback;
+        ComCallResult r;
+        r.ok = false;
+        r.error = "InvokeBifrostRaw not supported by this backend";
+        return r;
+    }
     virtual void InvalidatePid(std::uint32_t pid) = 0;
     virtual void ClearAll() = 0;
 };
@@ -191,6 +206,13 @@ public:
 
     WorkbenchResult GetWorkbenchId(std::uint32_t pid = 0, std::uint64_t hwnd = 0);
     CommandExecResult StartCommand(std::string_view header_id, std::uint32_t pid = 0, std::uint64_t hwnd = 0);
+    ComCallResult InvokeWithBifrostApp(
+        std::uint32_t pid,
+        std::uint64_t hwnd,
+        const RawComCallback& callback
+    );
+    std::uint64_t GetProcessCreationTime(std::uint32_t pid) const;
+    std::uint32_t ResolvePidFromHwnd(std::uint64_t hwnd) const;
 
     struct PlatformStatus {
         EngineMode mode = EngineMode::Legacy;

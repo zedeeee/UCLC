@@ -13,14 +13,12 @@ class AppSettings {
 #Include ..\..\Actions\catia_edge_advisor\CatiaEdgeAdvisor.ahk
 
 ; Offline unit tests for multi-instance isolation contracts in
-; CatiaEdgeService and CatiaEdgeAdvisor (solution D).
+; CatiaEdgeAdvisor (solution D).
 ; Zero GUI, zero MsgBox, zero live CATIA dependency.
 ; Exit code: 0 = all pass, 1 = one or more failures.
 
 failures := []
 total := 0
-_getapp_calls := 0
-_start_cmd_calls := 0
 _mock_window_pids := Map()
 
 AssertTrue(cond, msg) {
@@ -38,66 +36,11 @@ AssertEq(actual, expected, msg) {
 }
 
 ; =========================================================================
-; 1. CatiaEdgeService
+; Multi-instance isolation contracts
 ; =========================================================================
 
-; --- MakeCacheKey: instance isolation ---
-k_inst_a := CatiaEdgeService.MakeCacheKey("100|111", "Part1.CATPart", "body", "PartBody", "S1|B1")
-k_inst_b := CatiaEdgeService.MakeCacheKey("200|222", "Part1.CATPart", "body", "PartBody", "S1|B1")
-AssertTrue(k_inst_a !== k_inst_b, "MakeCacheKey differs across inst_key values")
-AssertEq(CatiaEdgeService.MakeCacheKey("", "Part1.CATPart", "body", "PartBody", "S1|B1"), "", "MakeCacheKey returns empty when inst_key is empty")
-
-; --- ClearCacheForInstance ---
-CatiaEdgeService.ClearCache()
-CatiaEdgeService._CacheStore("100|111", { inst_key: "100|111", pid: 100, ctime: 111, edges: [], truncated: false, total_seen: 0 })
-CatiaEdgeService._CacheStore("200|222", { inst_key: "200|222", pid: 200, ctime: 222, edges: [], truncated: false, total_seen: 0 })
-removed_for_inst := CatiaEdgeService.ClearCacheForInstance("100|111")
-AssertEq(removed_for_inst, 1, "ClearCacheForInstance returns removed entry count")
-AssertTrue(CatiaEdgeService._cache.Has("200|222"), "ClearCacheForInstance keeps other instance entry")
-AssertTrue(!CatiaEdgeService._cache.Has("100|111"), "ClearCacheForInstance removes target instance entry")
-AssertEq(CatiaEdgeService._cache.Count, 1, "ClearCacheForInstance leaves one entry")
-
-; --- EvictDeadCache ---
-CatiaEdgeService.ClearCache()
-cur_pid := DllCall("GetCurrentProcessId", "UInt")
-cur_ct := BifrostBridge.get_process_creation_time(cur_pid)
-alive_inst_key := String(cur_pid) . "|" . String(cur_ct)
-wrong_ct_inst_key := String(cur_pid) . "|" . String(cur_ct + 1)
-dead_inst_key := String(0xFFFFFFFE) . "|123"
-alive_cache_key := "alive|" . cur_pid
-wrong_ct_cache_key := "wrong_ct|" . cur_pid
-dead_cache_key := "dead_pid"
-CatiaEdgeService._CacheStore(alive_cache_key, { inst_key: alive_inst_key, pid: cur_pid, ctime: cur_ct, edges: [], truncated: false, total_seen: 0 })
-CatiaEdgeService._CacheStore(wrong_ct_cache_key, { inst_key: wrong_ct_inst_key, pid: cur_pid, ctime: cur_ct + 1, edges: [], truncated: false, total_seen: 0 })
-CatiaEdgeService._CacheStore(dead_cache_key, { inst_key: dead_inst_key, pid: 0xFFFFFFFE, ctime: 123, edges: [], truncated: false, total_seen: 0 })
-evicted_cache_n := CatiaEdgeService.EvictDeadCache(Map(alive_inst_key, 1))
-AssertEq(evicted_cache_n, 2, "EvictDeadCache evicts wrong-ctime and dead-PID entries")
-AssertTrue(CatiaEdgeService._cache.Has(alive_cache_key), "EvictDeadCache keeps alive entry")
-AssertTrue(!CatiaEdgeService._cache.Has(wrong_ct_cache_key), "EvictDeadCache evicts same-PID wrong-ctime entry")
-AssertTrue(!CatiaEdgeService._cache.Has(dead_cache_key), "EvictDeadCache evicts dead-PID entry")
-AssertEq(CatiaEdgeService._cache.Count, 1, "EvictDeadCache leaves only alive entry")
-
-; --- TriggerPartCommand does not touch _GetApp ---
-orig_start_cmd_desc := CATIAConnector.GetOwnPropDesc("start_command")
-orig_getapp_desc := CatiaEdgeService.GetOwnPropDesc("_GetApp")
-_getapp_calls := 0
-_start_cmd_calls := 0
-try {
-    CATIAConnector.DefineProp("start_command", { Call: _MockStartCommand })
-    CatiaEdgeService.DefineProp("_GetApp", { Call: _MockGetApp })
-    tpc_res := CatiaEdgeService.TriggerPartCommand(12345, "fillet")
-    AssertEq(tpc_res, false, "TriggerPartCommand returns false when start_command returns 0")
-    AssertEq(_getapp_calls, 0, "TriggerPartCommand does not call _GetApp")
-    AssertEq(_start_cmd_calls, 1, "TriggerPartCommand invokes mocked start_command once")
-} finally {
-    CATIAConnector.DefineProp("start_command", orig_start_cmd_desc)
-    CatiaEdgeService.DefineProp("_GetApp", orig_getapp_desc)
-    CatiaEdgeService.ClearCache()
-}
-
-; =========================================================================
-; 2. CatiaEdgeAdvisor (solution D)
-; =========================================================================
+mock_client := MockEdgeAdvisorClient()
+CatiaEdgeAdvisor.SetClient(mock_client)
 
 hud := MockHud()
 orig_hud := CatiaEdgeAdvisor._hud
@@ -187,7 +130,6 @@ try {
     CatiaEdgeAdvisor._loop_plan := { side: "a" }
     CatiaEdgeAdvisor._loop_hwnd := 111
     CatiaEdgeAdvisor._loop_inst_key := "1001|10001"
-    CatiaEdgeAdvisor._loop_all_edges := [1]
     CatiaEdgeAdvisor._active_inst_key := "2002|20002"
     CatiaEdgeAdvisor._loop_count_a := 7
     CatiaEdgeAdvisor._loop_count_b := 3
@@ -300,7 +242,7 @@ try {
         AssertEq(hfg_live.reason, "NOT_CATIA", "HudFocusGuard.Evaluate reports NOT_CATIA for non-CNEXT window")
     }
 
-    ; --- _EvictDeadInstances and _ResetAllSessions ---
+    ; --- _EvictDeadInstances calls CacheEvictDead RPC and _ResetAllSessions ---
     cur_pid := DllCall("GetCurrentProcessId", "UInt")
     cur_ct := BifrostBridge.get_process_creation_time(cur_pid)
     CatiaEdgeAdvisor._ResetAllSessions()
@@ -308,13 +250,40 @@ try {
     wrong_ct_sess_key := String(cur_pid) . "|" . String(cur_ct + 1)
     CatiaEdgeAdvisor._sessions[dead_sess_key] := CatiaEdgeAdvisor._NewSession(dead_sess_key, 0xFFFFFFFE, 123)
     CatiaEdgeAdvisor._sessions[wrong_ct_sess_key] := CatiaEdgeAdvisor._NewSession(wrong_ct_sess_key, cur_pid, cur_ct + 1)
+    mock_client.evict_calls := 0
+    mock_client.last_evict_keys := ""
     CatiaEdgeAdvisor._EvictDeadInstances()
     AssertEq(CatiaEdgeAdvisor._GetSessionCount(), 0, "_EvictDeadInstances removes dead-PID and wrong-ctime sessions")
+    AssertEq(mock_client.evict_calls, 1, "_EvictDeadInstances invokes CacheEvictDead RPC")
+    AssertEq(IsObject(mock_client.last_evict_keys) ? mock_client.last_evict_keys.Length : -1, 0, "empty session set evicts with no alive keys")
 
     alive_sess_key := String(cur_pid) . "|" . String(cur_ct)
     CatiaEdgeAdvisor._sessions[alive_sess_key] := CatiaEdgeAdvisor._NewSession(alive_sess_key, cur_pid, cur_ct)
+    mock_client.evict_calls := 0
+    mock_client.last_evict_keys := ""
     CatiaEdgeAdvisor._EvictDeadInstances()
     AssertEq(CatiaEdgeAdvisor._GetSessionCount(), 1, "_EvictDeadInstances keeps alive current-process session")
+    AssertEq(mock_client.evict_calls, 1, "_EvictDeadInstances invokes CacheEvictDead RPC with alive session")
+    AssertTrue(IsObject(mock_client.last_evict_keys) && mock_client.last_evict_keys.Length == 1 && mock_client.last_evict_keys[1] == alive_sess_key, "_EvictDeadInstances passes alive inst keys")
+
+    ; --- _OnCommand delegates to TriggerCommand and hides HUD ---
+    CatiaEdgeAdvisor._active_hwnd := 4321
+    CatiaEdgeAdvisor._busy_com := false
+    CatiaEdgeAdvisor._last_sel_sig := "sigCmd"
+    hud.visible := true
+    hud.hide_calls := 0
+    mock_client.trigger_calls := 0
+    mock_client.last_trigger_hwnd := 0
+    mock_client.last_trigger_cmd := ""
+    mock_client.trigger_response := { ok: true, fallback: false, data: Map("ok", true, "cmd_kind", "fillet", "error", ""), error: "" }
+    CatiaEdgeAdvisor._OnCommand("fillet")
+    AssertEq(mock_client.trigger_calls, 1, "_OnCommand invokes client.TriggerCommand once")
+    AssertEq(mock_client.last_trigger_hwnd, 4321, "_OnCommand passes active hwnd")
+    AssertEq(mock_client.last_trigger_cmd, "fillet", "_OnCommand passes cmd_kind")
+    AssertEq(hud.visible, false, "_OnCommand hides visible HUD")
+    AssertTrue(hud.hide_calls >= 1, "_OnCommand calls HUD.Hide")
+    AssertEq(CatiaEdgeAdvisor._status_text, "已触发命令: fillet", "_OnCommand reports triggered status")
+    AssertEq(CatiaEdgeAdvisor._busy_com, false, "_OnCommand clears _busy_com")
 
     CatiaEdgeAdvisor._ResetAllSessions()
     AssertEq(CatiaEdgeAdvisor._GetSessionCount(), 0, "_ResetAllSessions clears all sessions")
@@ -322,6 +291,7 @@ try {
     CatiaEdgeAdvisor._running := false
     CatiaEdgeAdvisor._busy_com := false
     CatiaEdgeAdvisor._hud := orig_hud
+    CatiaEdgeAdvisor.SetClient("")
     CatiaEdgeAdvisor._ResetAllSessions()
     CatiaEdgeAdvisor._CancelDebounce()
     CatiaEdgeAdvisor._debounce_pending := false
@@ -347,18 +317,6 @@ if (failures.Length > 0) {
 FileAppend(Format("PASS: {1}/{1} assertions passed.`n", total), "*")
 ExitApp(0)
 
-_MockStartCommand(p*) {
-    global _start_cmd_calls
-    _start_cmd_calls += 1
-    return 0
-}
-
-_MockGetApp(p*) {
-    global _getapp_calls
-    _getapp_calls += 1
-    return ""
-}
-
 _MockGetWindowPid(args*) {
     global _mock_window_pids
     hwnd := 0
@@ -380,6 +338,77 @@ _MockInstKeyOther(p*) {
     return "2002|20002"
 }
 
+class MockEdgeAdvisorClient {
+    snapshot_calls := 0
+    dialog_calls := 0
+    cache_clear_calls := 0
+    evict_calls := 0
+    last_evict_keys := ""
+    match_calls := 0
+    slice_calls := 0
+    trigger_calls := 0
+    last_trigger_hwnd := 0
+    last_trigger_cmd := ""
+    trigger_response := ""
+    dialog_active := false
+    status_calls := 0
+
+    __New() {
+        this.trigger_response := { ok: true, fallback: false, data: Map("ok", true, "cmd_kind", "", "error", ""), error: "" }
+    }
+
+    Snapshot(hwnd, allow_dialog_mode := false, prev_raw_dn_sig := "") {
+        this.snapshot_calls += 1
+        return { ok: true, fallback: false, data: { ok: true, count: 0, all_edges: [], seed: "", is_single_edge: false }, error: "" }
+    }
+
+    Match(hwnd, mode, apply := true, append := false, config := "") {
+        this.match_calls += 1
+        return { ok: true, fallback: false, data: Map("ok", true, "matched_count", 1, "unknown_count", 0, "applied", true), error: "" }
+    }
+
+    SliceLoop(hwnd, count_a, count_b, apply := true, append := false) {
+        this.slice_calls += 1
+        return { ok: true, fallback: false, data: Map("ok", true, "applied", true, "applied_count", 1, "count_a", count_a, "count_b", count_b, "max_a", 5, "max_b", 5, "matched_indices", [1], "is_closed", false, "stop_a", "", "stop_b", ""), error: "" }
+    }
+
+    TriggerCommand(hwnd, cmd_kind) {
+        this.trigger_calls += 1
+        this.last_trigger_hwnd := hwnd
+        this.last_trigger_cmd := cmd_kind
+        return this.trigger_response
+    }
+
+    DialogActive(hwnd) {
+        this.dialog_calls += 1
+        return { ok: true, fallback: false, data: Map("active", this.dialog_active ? true : false), error: "" }
+    }
+
+    CacheClear(hwnd := 0, inst_key := "") {
+        this.cache_clear_calls += 1
+        return { ok: true, fallback: false, data: Map("ok", true, "removed", 1), error: "" }
+    }
+
+    CacheEvictDead(alive_keys := "") {
+        this.evict_calls += 1
+        arr := []
+        if (alive_keys is Map) {
+            for k, _ in alive_keys
+                arr.Push(String(k))
+        } else if (alive_keys is Array) {
+            for k in alive_keys
+                arr.Push(String(k))
+        }
+        this.last_evict_keys := arr
+        return { ok: true, fallback: false, data: Map("ok", true, "evicted", 0), error: "" }
+    }
+
+    Status() {
+        this.status_calls += 1
+        return { ok: true, fallback: false, data: Map("cache_size", 0, "active_sessions", 0, "total_scans", 0, "cache_hits", 0), error: "" }
+    }
+}
+
 class MockHud {
     __New() {
         this.visible := false
@@ -387,6 +416,10 @@ class MockHud {
         this.last_dir := ""
         this.params_calls := 0
         this.clear_visual_calls := 0
+        this.last_status := ""
+        this.status_calls := 0
+        this.last_loop_state := ""
+        this.loop_state_calls := 0
     }
 
     ClearSessionVisualState() {
@@ -411,9 +444,13 @@ class MockHud {
     }
 
     SetLoopState(state := "") {
+        this.last_loop_state := state
+        this.loop_state_calls += 1
     }
 
     SetStatus(text := "") {
+        this.last_status := text
+        this.status_calls += 1
     }
 
     IsSubmenuVisible() {

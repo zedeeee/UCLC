@@ -33,6 +33,7 @@ class CommandCaptureHook {
     _on_probe_timer_cb := ""
     _on_poll_timer_cb := ""
     _on_win_event_cb := ""
+    _hotif_cb := ""
 
     __New(intel_client, on_events_cb := "", opts := "") {
         this._intel := intel_client
@@ -77,6 +78,7 @@ class CommandCaptureHook {
         if IsObject(fn)
             this._get_window_info_fn := fn
 
+        this._hotif_cb := (*) => this._active
         this._on_lbutton_cb := ObjBindMethod(this, "_OnLButton")
         this._on_probe_timer_cb := ObjBindMethod(this, "_OnProbeTimer")
         this._on_poll_timer_cb := ObjBindMethod(this, "_OnPollTimer")
@@ -265,6 +267,8 @@ class CommandCaptureHook {
     }
 
     _OnWinEvent(hHook, event, hwnd, *) {
+        if (event != 0x0010)
+            return
         if !this._active || !hwnd
             return
         if !this._IsCatiaHwnd(hwnd)
@@ -323,7 +327,6 @@ class CommandCaptureHook {
         if !IsObject(data)
             return labels
 
-        added := false
         diff := this._Pick(data, "diff", "")
         if IsObject(diff) {
             for key in ["activated", "changed"] {
@@ -339,27 +342,25 @@ class CommandCaptureHook {
                         continue
                     seen[lk] := true
                     labels.Push(label)
-                    added := true
                 }
             }
+            return labels
         }
-        if !added {
-            buttons := this._Pick(data, "buttons", "")
-            if (buttons is Array) {
-                for btn in buttons {
-                    active := this._Pick(btn, "active", false)
-                    pressed := this._Pick(btn, "l1_pressed", false)
-                    if !(active ? true : false) && !(pressed ? true : false)
-                        continue
-                    label := Trim(String(this._Pick(btn, "label", "")))
-                    if (label == "")
-                        continue
-                    lk := StrLower(label)
-                    if seen.Has(lk)
-                        continue
-                    seen[lk] := true
-                    labels.Push(label)
-                }
+        buttons := this._Pick(data, "buttons", "")
+        if (buttons is Array) {
+            for btn in buttons {
+                active := this._Pick(btn, "active", false)
+                pressed := this._Pick(btn, "l1_pressed", false)
+                if !(active ? true : false) && !(pressed ? true : false)
+                    continue
+                label := Trim(String(this._Pick(btn, "label", "")))
+                if (label == "")
+                    continue
+                lk := StrLower(label)
+                if seen.Has(lk)
+                    continue
+                seen[lk] := true
+                labels.Push(label)
             }
         }
         return labels
@@ -426,7 +427,12 @@ class CommandCaptureHook {
     ; -------------------------------------------------------------------------
 
     _DefaultHotkey(key, fn, mode) {
-        return Hotkey(key, fn, mode)
+        try {
+            HotIf(this._hotif_cb)
+            return Hotkey(key, fn, mode)
+        } finally {
+            HotIf()
+        }
     }
 
     _DefaultTimer(cb, period) {
@@ -434,9 +440,10 @@ class CommandCaptureHook {
     }
 
     _DefaultWindowAtCursor() {
-        hwnd := 0
-        try MouseGetPos(, , &hwnd)
-        return hwnd
+        win_hwnd := 0
+        ctrl_hwnd := 0
+        try MouseGetPos(, , &win_hwnd, &ctrl_hwnd, 2)
+        return ctrl_hwnd ? ctrl_hwnd : win_hwnd
     }
 
     _DefaultIsCatia(hwnd) {
@@ -475,7 +482,7 @@ class CommandCaptureHook {
         hook_ptr := 0
         try {
             hook_ptr := DllCall("SetWinEventHook"
-                , "UInt", 0x0003
+                , "UInt", 0x0010
                 , "UInt", 0x0010
                 , "Ptr", 0
                 , "Ptr", cb_ptr

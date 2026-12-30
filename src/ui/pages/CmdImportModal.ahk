@@ -2,6 +2,7 @@
 #Include "..\UiCommon.ahk"
 #Include "..\SettingsModel.ahk"
 #Include "..\SettingsShell.ahk"
+#Include "..\..\shell\CommandCaptureHook.ahk"
 
 class CmdImportModal {
     static _ActiveInstance := ""
@@ -404,7 +405,7 @@ class CmdImportModal {
         }
     }
 
-    _MergeCaptureAdditions(target_wb) {
+    _MergeCaptureAdditionsIntoImportItems(target_wb) {
         if !IsObject(this.model)
             return
         if !(this._capture_additions is Array)
@@ -420,15 +421,39 @@ class CmdImportModal {
             if (lid != "")
                 existing[StrLower(lid)] := true
         }
-        local_desc := Map()
+
+        local_by_id := Map()
+        local_by_title := Map()
         if (IsObject(AppSettings.commands_obj) && AppSettings.commands_obj.Has(target_wb)) {
             for cmd in AppSettings.commands_obj[target_wb] {
-                cid := Trim(String(this._GetField(cmd, "command", "")))
-                if (cid == "")
+                if !IsObject(cmd)
                     continue
-                local_desc[StrLower(cid)] := Trim(String(this._GetField(cmd, "desc", "")))
+                is_composite := false
+                args_val := this._GetField(cmd, "args", "")
+                if IsObject(args_val) {
+                    try {
+                        if (args_val.Length > 0)
+                            is_composite := true
+                    }
+                }
+                cb_val := this._GetField(cmd, "callback", "")
+                if (cb_val != "")
+                    is_composite := true
+                if is_composite
+                    continue
+                cid := Trim(String(this._GetField(cmd, "command", "")))
+                desc := Trim(String(this._GetField(cmd, "desc", "")))
+                if (cid != "") {
+                    if !local_by_id.Has(cid)
+                        local_by_id[cid] := cmd
+                }
+                if (desc != "") {
+                    if !local_by_title.Has(desc)
+                        local_by_title[desc] := cmd
+                }
             }
         }
+
         for add in this._capture_additions {
             if !IsObject(add)
                 continue
@@ -441,17 +466,25 @@ class CmdImportModal {
             key := StrLower(hid)
             if existing.Has(key)
                 continue
-            title := String(this._GetField(add, "title", hid))
+            title := Trim(String(this._GetField(add, "title", hid)))
             if (title == "")
                 title := hid
             action := "+"
             local_id := ""
-            if local_desc.Has(key) {
+            if local_by_id.Has(hid) {
+                local_cmd := local_by_id[hid]
+                local_desc := Trim(String(this._GetField(local_cmd, "desc", "")))
+                if (local_desc == "")
+                    local_desc := Trim(String(this._GetField(local_cmd, "command", "")))
                 local_id := hid
-                if (local_desc[key] == title)
+                if (local_desc == title)
                     action := "="
                 else
                     action := "T"
+            } else if local_by_title.Has(title) {
+                local_cmd := local_by_title[title]
+                local_id := Trim(String(this._GetField(local_cmd, "command", "")))
+                action := "C"
             }
             this.model.import_items.Push({ title: title, local_id: local_id, action: action, imported_id: hid })
             existing[key] := true
@@ -523,7 +556,6 @@ class CmdImportModal {
         if IsObject(this.tab_main)
             try this.tab_main.Value := 1
         this.refresh_import_diff(wb_resolved)
-        this._MergeCaptureAdditions(wb_resolved)
         this.render_import_lv()
         if (IsObject(this.shell) && HasMethod(this.shell, "SetStatus"))
             try this.shell.SetStatus("已将捕获的命令 " header_id " 加入待导入列表")
@@ -594,6 +626,7 @@ class CmdImportModal {
         }
 
         this.model.calculate_import_diff(target_wb)
+        this._MergeCaptureAdditionsIntoImportItems(target_wb)
         this.render_import_lv()
     }
 

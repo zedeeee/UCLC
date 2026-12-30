@@ -185,6 +185,8 @@ _RunLifecycleTests() {
         "title", "Pad Definition",
         "class", "#32770"
     )
+    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0003), "WinEvent F1: callback available for event 0x0003")
+    AssertEq(intel.ingest_calls.Length, 2, "WinEvent F1: event 0x0003 ignored (no dialog_open)")
     AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0010), "WinEvent: callback available")
     AssertEq(intel.ingest_calls.Length, 3, "WinEvent: dialog_open emitted")
     sig_dialog := intel.ingest_calls[3]
@@ -207,6 +209,28 @@ _RunLifecycleTests() {
     )
     env.TriggerWinEvent(untitled_hwnd, 0x0010)
     AssertEq(intel.ingest_calls.Length, 3, "WinEvent: empty title ignored")
+
+    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0003), "WinEvent F1: non-dialog event callback available")
+    AssertEq(intel.ingest_calls.Length, 3, "WinEvent F1: non-dialog event ignored after dialog_open")
+
+    ; --- F6: present empty diff must not fall back to buttons ---
+    intel.probe_response := Map(
+        "ok", true,
+        "fallback", false,
+        "error", "",
+        "data", Map(
+            "ok", true,
+            "root_hwnd", catia_root,
+            "pid", 4242,
+            "buttons", [Map("label", "Pad", "active", true, "class_name", "Button", "control_id", 7)],
+            "diff", Map("activated", [], "changed", [], "deactivated", [])
+        )
+    )
+    env.cursor_hwnd := catia_child
+    AssertTrue(env.TriggerHotkey(), "F6 prep: CATIA click arms debounce")
+    AssertTrue(env.FireDebounce(), "F6: debounce fires")
+    AssertEq(intel.ingest_calls.Length, 4, "F6: empty diff suppresses buttons fallback; only click emitted")
+    AssertEq(intel.ingest_calls[4]["kind"], "click", "F6: emitted signal is click (no toolbar_diff)")
 
     ; --- poll timer delivers captured events to callback ---
     intel.poll_events := [Map("seq", 11, "header_id", "CATPrtPadHdr", "raw_label", "Pad", "primary_source", "toolbar_diff")]

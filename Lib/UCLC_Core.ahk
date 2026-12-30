@@ -1342,6 +1342,24 @@ class AppSettings {
         return { sync: sync, local_patch: local_map, canonical_section: canonical }
     }
 
+    static _BuildCoreSyncBundleFromLegacy(legacy_cfg) {
+        sync_map := Map()
+        replace_arr := []
+        seen := Map()
+        if (Type(legacy_cfg) != "Map")
+            return { sync: sync_map, replace: replace_arr }
+        for sec, val in legacy_cfg {
+            built := this._BuildCorePatchFromLegacy(sec, val)
+            for k, v in built.sync
+                sync_map[k] := v
+            if (built.canonical_section != "" && !seen.Has(built.canonical_section)) {
+                seen[built.canonical_section] := true
+                replace_arr.Push(built.canonical_section)
+            }
+        }
+        return { sync: sync_map, replace: replace_arr }
+    }
+
     static SaveConfigPatch(section, updates_map, replace_section := false) {
         if (Type(this.config_obj) != "Map")
             this.config_obj := Map()
@@ -1385,16 +1403,27 @@ class AppSettings {
             sync_arg := built.sync.Count > 0 ? built.sync : ""
             local_arg := built.local_patch.Count > 0 ? built.local_patch : ""
             res := ""
+            bridge_err_msg := ""
             try {
                 if (replace_section && built.sync.Count > 0)
                     res := this._core_bridge.PatchConfig(sync_arg, local_arg, [built.canonical_section])
                 else
                     res := this._core_bridge.PatchConfig(sync_arg, local_arg)
             } catch Error as bridge_err {
-                res := ""
+                bridge_err_msg := bridge_err.Message
             }
             if IsObject(res) && HasProp(res, "ok") && res.ok && !(HasProp(res, "fallback") && res.fallback)
                 return true
+            if (had_section)
+                this.config_obj[sec] := prev_section
+            else
+                this.config_obj.Delete(sec)
+            err_msg := bridge_err_msg
+            if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                err_msg := String(res.error)
+            if (err_msg == "")
+                err_msg := "CoreBridge PatchConfig failed"
+            throw Error("核心保存配置失败: " . err_msg)
         }
         try {
             this.FlushConfig()
@@ -1423,8 +1452,6 @@ class AppSettings {
     }
 
     static FlushPendingConfig() {
-        if (this._CoreBridgeReady())
-            return true
         if (Type(this._pending_flushes) != "Map")
             return
         keys := []
@@ -1884,8 +1911,11 @@ class AppSettings {
     }
 
     static Init() {
-        if (this._InitFromCoreBridge())
-            return
+        if (this._CoreBridgeReady()) {
+            if (this._InitFromCoreBridge())
+                return
+            this.DetachCoreBridge()
+        }
         if !DirExist(this.DefaultConfigDir)
             try DirCreate(this.DefaultConfigDir)
 
@@ -2340,16 +2370,23 @@ class AppSettings {
     static FlushCommands() {
         if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "SaveCommands")) {
             res := ""
+            bridge_err_msg := ""
             try {
                 res := this._core_bridge.SaveCommands(this.commands_obj)
             } catch Error as bridge_err {
-                res := ""
+                bridge_err_msg := bridge_err.Message
             }
             if IsObject(res) && HasProp(res, "ok") && res.ok && !(HasProp(res, "fallback") && res.fallback) {
                 this.StripEmptyCommandKeys(this.commands_obj)
                 this.RebuildCommandIndexes()
                 return true
             }
+            err_msg := bridge_err_msg
+            if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                err_msg := String(res.error)
+            if (err_msg == "")
+                err_msg := "CoreBridge SaveCommands failed"
+            throw Error("核心保存命令失败: " . err_msg)
         }
         payload := this._DeepClone(this.commands_obj)
         this.StripEmptyCommandKeys(payload)
@@ -2415,6 +2452,67 @@ class AppSettings {
             mode := StrLower(Trim(String(conflict_mode)))
             if (mode == "auto")
                 mode := (existing.has_config || existing.has_commands) ? "load" : "migrate"
+
+            if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "PatchConfig")) {
+                if (mode == "load") {
+                    res := ""
+                    bridge_err_msg := ""
+                    try {
+                        res := this._core_bridge.PatchConfig("", Map("config_dir", is_default ? "" : new_dir))
+                    } catch Error as bridge_err {
+                        bridge_err_msg := bridge_err.Message
+                    }
+                    if (!IsObject(res) || !(HasProp(res, "ok") && res.ok) || (HasProp(res, "fallback") && res.fallback)) {
+                        err_msg := bridge_err_msg
+                        if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                            err_msg := String(res.error)
+                        if (err_msg == "")
+                            err_msg := "CoreBridge PatchConfig failed"
+                        throw Error("核心切换配置目录失败: " . err_msg)
+                    }
+                    this.Init()
+                    if IsSet(FeatureMatcher)
+                        FeatureMatcher.InitFromConfig()
+                    return true
+                }
+                bundle := this._BuildCoreSyncBundleFromLegacy(this._ExtractSyncConfig(this.config_obj))
+                res := ""
+                bridge_err_msg := ""
+                try {
+                    res := this._core_bridge.PatchConfig(bundle.sync, Map("config_dir", is_default ? "" : new_dir), bundle.replace)
+                } catch Error as bridge_err {
+                    bridge_err_msg := bridge_err.Message
+                }
+                if (!IsObject(res) || !(HasProp(res, "ok") && res.ok) || (HasProp(res, "fallback") && res.fallback)) {
+                    err_msg := bridge_err_msg
+                    if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                        err_msg := String(res.error)
+                    if (err_msg == "")
+                        err_msg := "CoreBridge PatchConfig failed"
+                    throw Error("核心切换配置目录失败: " . err_msg)
+                }
+                if (Type(this.commands_obj) == "Map" && HasMethod(this._core_bridge, "SaveCommands")) {
+                    cmd_res := ""
+                    cmd_err_msg := ""
+                    try {
+                        cmd_res := this._core_bridge.SaveCommands(this.commands_obj)
+                    } catch Error as cmd_err {
+                        cmd_err_msg := cmd_err.Message
+                    }
+                    if (!IsObject(cmd_res) || !(HasProp(cmd_res, "ok") && cmd_res.ok) || (HasProp(cmd_res, "fallback") && cmd_res.fallback)) {
+                        err_msg := cmd_err_msg
+                        if (err_msg == "" && IsObject(cmd_res) && HasProp(cmd_res, "error"))
+                            err_msg := String(cmd_res.error)
+                        if (err_msg == "")
+                            err_msg := "CoreBridge SaveCommands failed"
+                        throw Error("核心切换配置目录失败: " . err_msg)
+                    }
+                }
+                this.Init()
+                if IsSet(FeatureMatcher)
+                    FeatureMatcher.InitFromConfig()
+                return true
+            }
 
             if (mode == "migrate" || mode == "overwrite") {
                 ; 写目标目录配置与命令（目标已存在时 _atomic_write 自动保留 .bak）
@@ -2528,10 +2626,58 @@ class AppSettings {
             throw Error("在目录 [" source_dir "] 中未发现 config.json 或 " cmd_file "！")
 
         ; 先全量严格校验再落盘，避免半覆盖或损坏现场
+        src_cfg := ""
+        src_cmds := ""
+        if (has_config)
+            src_cfg := this._LoadJsonFileStrict(src_cfg_path, "导入的 config.json", false, "Map")
+        if (has_commands)
+            src_cmds := this._LoadJsonFileStrict(src_cmd_path, "导入的 " cmd_file, false, "Map")
+
+        if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "PatchConfig")) {
+            if (has_config) {
+                bundle := this._BuildCoreSyncBundleFromLegacy(this._ExtractSyncConfig(src_cfg))
+                res := ""
+                bridge_err_msg := ""
+                try {
+                    res := this._core_bridge.PatchConfig(bundle.sync, "", bundle.replace)
+                } catch Error as bridge_err {
+                    bridge_err_msg := bridge_err.Message
+                }
+                if (!IsObject(res) || !(HasProp(res, "ok") && res.ok) || (HasProp(res, "fallback") && res.fallback)) {
+                    err_msg := bridge_err_msg
+                    if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                        err_msg := String(res.error)
+                    if (err_msg == "")
+                        err_msg := "CoreBridge PatchConfig failed"
+                    throw Error("导入配置写入核心失败: " . err_msg)
+                }
+            }
+            if (has_commands && HasMethod(this._core_bridge, "SaveCommands")) {
+                cmd_res := ""
+                cmd_err_msg := ""
+                try {
+                    cmd_res := this._core_bridge.SaveCommands(src_cmds)
+                } catch Error as cmd_err {
+                    cmd_err_msg := cmd_err.Message
+                }
+                if (!IsObject(cmd_res) || !(HasProp(cmd_res, "ok") && cmd_res.ok) || (HasProp(cmd_res, "fallback") && cmd_res.fallback)) {
+                    err_msg := cmd_err_msg
+                    if (err_msg == "" && IsObject(cmd_res) && HasProp(cmd_res, "error"))
+                        err_msg := String(cmd_res.error)
+                    if (err_msg == "")
+                        err_msg := "CoreBridge SaveCommands failed"
+                    throw Error("导入命令写入核心失败: " . err_msg)
+                }
+            }
+            this.Init()
+            if IsSet(FeatureMatcher)
+                FeatureMatcher.InitFromConfig()
+            return {ok: true, imported_config: has_config, imported_commands: has_commands, commands_file: cmd_file}
+        }
+
         merged_cfg_text := ""
         cmd_text := ""
         if (has_config) {
-            src_cfg := this._LoadJsonFileStrict(src_cfg_path, "导入的 config.json", false, "Map")
             if (this.IsUsingCustomConfigDir()) {
                 merged_cfg_text := JSON.stringify(this._ExtractSyncConfig(src_cfg))
             } else {
@@ -2540,10 +2686,8 @@ class AppSettings {
                 merged_cfg_text := JSON.stringify(merged_cfg)
             }
         }
-        if (has_commands) {
-            this._LoadJsonFileStrict(src_cmd_path, "导入的 " cmd_file, false, "Map")
+        if (has_commands)
             cmd_text := FileRead(src_cmd_path, "UTF-8")
-        }
 
         wrote_cfg := false
         try {

@@ -334,10 +334,119 @@ _RunAllTests() {
         AssertTrue(!FileExist(dir_app . "\my_commands.json"), "FlushCommands (bridge): zero commands file dual-write")
         AssertTrue(!FileExist(dir_app . "\config.json"), "AppSettings (bridge): zero config.json written by saves")
 
-        ; FlushConfig / FlushPendingConfig skip disk write when live
+        ; FlushConfig stays no-op on disk; FlushPendingConfig executes callbacks while live
         AppSettings.FlushConfig()
         AssertTrue(!FileExist(dir_app . "\config.json"), "FlushConfig (bridge): no direct config.json write")
-        AssertEq(AppSettings.FlushPendingConfig(), true, "FlushPendingConfig (bridge): returns true while live")
+        flush_probe := FlushProbe()
+        AppSettings.RegisterPendingFlush("f9_pending_flush", ObjBindMethod(flush_probe, "Mark"))
+        AppSettings.FlushPendingConfig()
+        AssertEq(flush_probe.called, 1, "FlushPendingConfig (bridge): registered callback executed while live")
+        AppSettings.UnregisterPendingFlush("f9_pending_flush")
+
+        ; F3: SaveConfigPatch rolls back config_obj and throws when live PatchConfig fails
+        mock_cfg.patch_fail := true
+        prev_debug := AppSettings.config_obj["通用"]["DEBUG"]
+        SaveConfigPatchThrew := false
+        try {
+            AppSettings.SaveConfigPatch("通用", Map("Debug", 0))
+        } catch Error as patch_err {
+            SaveConfigPatchThrew := true
+        }
+        AssertTrue(SaveConfigPatchThrew, "SaveConfigPatch (patch fail): throws when live PatchConfig fails")
+        AssertEq(AppSettings.config_obj["通用"]["DEBUG"], prev_debug, "SaveConfigPatch (patch fail): rolls back existing section")
+        AssertTrue(!AppSettings.config_obj.Has("F9Missing"), "SaveConfigPatch (patch fail): pre-condition new section absent")
+        SaveConfigPatchThrew := false
+        try {
+            AppSettings.SaveConfigPatch("F9Missing", Map("X", 1))
+        } catch Error as patch_err {
+            SaveConfigPatchThrew := true
+        }
+        AssertTrue(SaveConfigPatchThrew, "SaveConfigPatch (new section, patch fail): throws")
+        AssertTrue(!AppSettings.config_obj.Has("F9Missing"), "SaveConfigPatch (patch fail): deletes newly added section")
+        AssertTrue(!FileExist(dir_app . "\config.json"), "SaveConfigPatch (patch fail): no disk fallback write")
+        mock_cfg.patch_fail := false
+
+        ; F5: FlushCommands throws and skips local write when live SaveCommands fails
+        mock_cfg.save_commands_fail := true
+        FlushCommandsThrew := false
+        try {
+            AppSettings.FlushCommands()
+        } catch Error as cmd_flush_err {
+            FlushCommandsThrew := true
+        }
+        AssertTrue(FlushCommandsThrew, "FlushCommands (save fail): throws when live SaveCommands fails")
+        AssertTrue(!FileExist(dir_app . "\my_commands.json"), "FlushCommands (save fail): no local commands file write")
+        mock_cfg.save_commands_fail := false
+
+        ; F1: SaveConfigDir routes load mode through CoreBridge PatchConfig
+        dir_switch_load := temp_root . "\switch_load"
+        DirCreate(dir_switch_load)
+        patch_before := mock_cfg.patch_calls
+        AssertEq(AppSettings.SaveConfigDir(dir_switch_load, "load"), true, "SaveConfigDir(load, bridge): returns true")
+        AssertEq(mock_cfg.patch_calls, patch_before + 1, "SaveConfigDir(load, bridge): PatchConfig called once")
+        AssertEq(mock_cfg.last_sync, "", "SaveConfigDir(load, bridge): sync arg empty in load mode")
+        AssertTrue(Type(mock_cfg.last_local) == "Map" && mock_cfg.last_local.Has("config_dir") && mock_cfg.last_local["config_dir"] == dir_switch_load, "SaveConfigDir(load, bridge): local config_dir forwarded")
+        AssertTrue(!FileExist(dir_app . "\config.json"), "SaveConfigDir(load, bridge): zero default config.json write")
+        AssertTrue(!FileExist(dir_switch_load . "\config.json"), "SaveConfigDir(load, bridge): zero target config.json write")
+
+        ; F1: SaveConfigDir routes migrate mode through CoreBridge PatchConfig + SaveCommands
+        dir_switch_migrate := temp_root . "\switch_migrate"
+        DirCreate(dir_switch_migrate)
+        switch_cmd_file := AppSettings.GetCommandsFilename()
+        patch_before := mock_cfg.patch_calls
+        save_cmd_before := mock_cfg.save_commands_calls
+        AssertEq(AppSettings.SaveConfigDir(dir_switch_migrate, "migrate"), true, "SaveConfigDir(migrate, bridge): returns true")
+        AssertEq(mock_cfg.patch_calls, patch_before + 1, "SaveConfigDir(migrate, bridge): PatchConfig called once")
+        AssertTrue(Type(mock_cfg.last_sync) == "Map" && mock_cfg.last_sync.Has("general"), "SaveConfigDir(migrate, bridge): sync bundle includes general")
+        AssertTrue(mock_cfg.last_sync.Has("user_conf"), "SaveConfigDir(migrate, bridge): sync bundle includes user_conf")
+        AssertTrue(Type(mock_cfg.last_replace) == "Array" && mock_cfg.last_replace.Length > 0, "SaveConfigDir(migrate, bridge): replace sections provided")
+        AssertTrue(Type(mock_cfg.last_local) == "Map" && mock_cfg.last_local.Has("config_dir") && mock_cfg.last_local["config_dir"] == dir_switch_migrate, "SaveConfigDir(migrate, bridge): local config_dir forwarded")
+        AssertEq(mock_cfg.save_commands_calls, save_cmd_before + 1, "SaveConfigDir(migrate, bridge): SaveCommands called once")
+        AssertTrue(!FileExist(dir_app . "\config.json"), "SaveConfigDir(migrate, bridge): zero default config.json write")
+        AssertTrue(!FileExist(dir_switch_migrate . "\config.json"), "SaveConfigDir(migrate, bridge): zero target config.json write")
+        AssertTrue(!FileExist(dir_switch_migrate . "\" switch_cmd_file), "SaveConfigDir(migrate, bridge): zero target commands write")
+
+        ; F2: ImportConfig validates then routes sync config + commands through CoreBridge
+        import_src_dir := temp_root . "\import_src"
+        DirCreate(import_src_dir)
+        import_cmd_file := AppSettings.GetCommandsFilename()
+        import_src_cfg := Map(
+            "通用", Map("DEBUG", 0, "EmptySpaceMode", 4),
+            "UserConf", Map("命令配置", import_cmd_file, "配置目录", "D:\Ignored\LocalDir"),
+            "General", Map("Startup", 1, "Theme", "imported_theme"),
+            "Actions", Map("States", Map("x", 1), "Disabled", [])
+        )
+        import_src_cmds := Map("CATPcfPartWkb", [Map("command", "ImportedCmd", "hotkeys", ["F9"])])
+        FileAppend(JSON.stringify(import_src_cfg), import_src_dir . "\config.json", "UTF-8")
+        FileAppend(JSON.stringify(import_src_cmds), import_src_dir . "\" import_cmd_file, "UTF-8")
+        patch_before := mock_cfg.patch_calls
+        save_cmd_before := mock_cfg.save_commands_calls
+        import_res := AppSettings.ImportConfig(import_src_dir)
+        AssertEq(import_res.ok, true, "ImportConfig (bridge): returns ok")
+        AssertEq(import_res.imported_config, true, "ImportConfig (bridge): imported_config true")
+        AssertEq(import_res.imported_commands, true, "ImportConfig (bridge): imported_commands true")
+        AssertEq(import_res.commands_file, import_cmd_file, "ImportConfig (bridge): commands_file preserved")
+        AssertEq(mock_cfg.patch_calls, patch_before + 1, "ImportConfig (bridge): PatchConfig called once")
+        AssertEq(mock_cfg.last_local, "", "ImportConfig (bridge): local arg empty string")
+        AssertTrue(Type(mock_cfg.last_replace) == "Array" && mock_cfg.last_replace.Length >= 4, "ImportConfig (bridge): replace sections provided")
+        AssertEq(mock_cfg.last_sync["general"]["debug"], 0, "ImportConfig (bridge): general.debug imported")
+        AssertEq(mock_cfg.last_sync["general"]["empty_space_mode"], 4, "ImportConfig (bridge): general.empty_space_mode imported")
+        AssertEq(mock_cfg.last_sync["user_conf"]["commands_file"], import_cmd_file, "ImportConfig (bridge): user_conf.commands_file imported")
+        AssertEq(mock_cfg.last_sync["General"]["Theme"], "imported_theme", "ImportConfig (bridge): General.Theme imported")
+        AssertEq(mock_cfg.last_sync["Actions"]["States"]["x"], 1, "ImportConfig (bridge): Actions.States imported")
+        AssertEq(mock_cfg.save_commands_calls, save_cmd_before + 1, "ImportConfig (bridge): SaveCommands called once")
+        AssertTrue(mock_cfg.last_saved_commands.Has("CATPcfPartWkb"), "ImportConfig (bridge): imported commands forwarded")
+        AssertTrue(!FileExist(dir_app . "\config.json"), "ImportConfig (bridge): no direct config.json write")
+        AssertTrue(!FileExist(dir_app . "\my_commands.json"), "ImportConfig (bridge): no direct commands write")
+
+        ; F7: Init auto-detaches when GetConfig fails and falls back to offline config
+        mock_cfg.get_config_fail := true
+        AppSettings.Init()
+        AssertEq(AppSettings.HasCoreBridge(), false, "Init (GetConfig fail): auto-detaches CoreBridge")
+        AssertTrue(!AppSettings._CoreBridgeReady(), "Init (GetConfig fail): _CoreBridgeReady() false after detach")
+        AssertTrue(FileExist(dir_app . "\config.json"), "Init (GetConfig fail): offline config.json exists")
+        AssertTrue(Type(AppSettings.config_obj) == "Map" && AppSettings.config_obj.Has("通用"), "Init (GetConfig fail): offline config loaded cleanly")
+        mock_cfg.get_config_fail := false
 
         AppSettings.DetachCoreBridge()
         AssertTrue(!AppSettings.HasCoreBridge(), "AppSettings: DetachCoreBridge clears bridge")
@@ -431,6 +540,14 @@ _RunAllTests() {
     }
 }
 
+class FlushProbe {
+    called := 0
+
+    Mark() {
+        this.called += 1
+    }
+}
+
 class MockStateBridge {
     available := true
     fallback_mode := false
@@ -480,6 +597,9 @@ class MockStateBridge {
 class MockConfigBridge {
     available := true
     fallback_mode := false
+    get_config_fail := false
+    patch_fail := false
+    save_commands_fail := false
     config_data := ""
     commands_data := ""
     patch_calls := 0
@@ -499,7 +619,7 @@ class MockConfigBridge {
     }
 
     GetConfig() {
-        if (!this.available || this.fallback_mode)
+        if (!this.available || this.fallback_mode || this.get_config_fail)
             return { ok: false, fallback: true, data: "", error: "mock fallback" }
         return { ok: true, fallback: false, data: this.config_data, error: "" }
     }
@@ -509,6 +629,8 @@ class MockConfigBridge {
         this.last_sync := sync_patch
         this.last_local := local_patch
         this.last_replace := replace_sections
+        if (this.patch_fail)
+            return { ok: false, fallback: true, data: "", error: "core down" }
         if (!this.available || this.fallback_mode)
             return { ok: false, fallback: true, data: "", error: "mock fallback" }
         return { ok: true, fallback: false, data: Map(), error: "" }
@@ -523,6 +645,8 @@ class MockConfigBridge {
     SaveCommands(commands_map) {
         this.save_commands_calls += 1
         this.last_saved_commands := commands_map
+        if (this.save_commands_fail)
+            return { ok: false, fallback: true, data: "", error: "core down" }
         if (!this.available || this.fallback_mode)
             return { ok: false, fallback: true, data: "", error: "mock fallback" }
         return { ok: true, fallback: false, data: Map(), error: "" }

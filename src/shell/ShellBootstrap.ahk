@@ -191,6 +191,12 @@ class ActionModuleAdapter extends IModule {
         return ActionModuleAdapter._NormalizeResult(res, "已打开配置：" . this._manifest.id)
     }
 
+    GetSettingsPage() {
+        if IsObject(this._target) && HasMethod(this._target, "GetSettingsPage")
+            return this._target.GetSettingsPage()
+        return ""
+    }
+
     _SubscribeForeground() {
         if (this._sub_token != 0)
             return

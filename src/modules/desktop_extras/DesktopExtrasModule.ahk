@@ -85,7 +85,8 @@ class DesktopExtrasModule {
             handle_win_wheel: this._resolve_dep(deps, "handle_win_wheel", ObjBindMethod(this, "_default_handle_win_wheel")),
             get_tick: this._resolve_dep(deps, "get_tick", ObjBindMethod(this, "_default_get_tick")),
             key_wait: this._resolve_dep(deps, "key_wait", ObjBindMethod(this, "_default_key_wait")),
-            log: this._resolve_dep(deps, "log", "")
+            log: this._resolve_dep(deps, "log", ""),
+            settings_pages: this._resolve_dep(deps, "settings_pages", "")
         }
     }
 
@@ -181,6 +182,23 @@ class DesktopExtrasModule {
             active_features: features_copy,
             message: msg
         }
+    }
+
+    static _settings_page_specs := []
+
+    static SetSettingsPageSpecs(specs) {
+        DesktopExtrasModule._settings_page_specs := IsObject(specs) ? specs : []
+    }
+
+    ; 设置页描述（IModule 契约 · Blueprint §3.2）：零 GUI / 零 IsSet 依赖，由 UI 装配层注入页面规格
+    GetSettingsPage() {
+        if (IsObject(this._deps) && HasProp(this._deps, "settings_pages") && IsObject(this._deps.settings_pages)) {
+            if !(this._deps.settings_pages is Array) || this._deps.settings_pages.Length > 0
+                return this._deps.settings_pages
+        }
+        if (DesktopExtrasModule._settings_page_specs.Length > 0)
+            return DesktopExtrasModule._settings_page_specs
+        return ""
     }
 
     ; =========================================================================

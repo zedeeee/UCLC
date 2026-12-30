@@ -6,7 +6,9 @@ class IntegrationHostPage extends ISettingsPage {
     gui := ""
     shell := ""
     lb_integration := ""
+    lbl_intTitle := ""
     sub_pages := []
+    sub_titles := []
     sub_page_map := Map()
     active_sub_idx := 0
     _tab_active := false
@@ -19,6 +21,7 @@ class IntegrationHostPage extends ISettingsPage {
         this.gui := gui_obj
         this.shell := shell
         this.sub_pages := []
+        this.sub_titles := []
         this.sub_page_map := Map()
         this.active_sub_idx := 0
         this._tab_active := false
@@ -30,9 +33,14 @@ class IntegrationHostPage extends ISettingsPage {
         if (titles.Length == 0)
             titles := ["暂无扩展"]
 
-        this.lb_integration := gui_obj.Add("ListBox", "x25 y45 w135 h405 Choose1", titles)
+        this.lb_integration := gui_obj.Add("ListBox", "x20 y45 w180 h330 Choose1", titles)
         this.lb_integration.ToolTip := "点击左侧类别，右侧切换显示对应的配置面板"
-        gui_obj.Add("Text", "x168 y45 w1 h405 0x11")
+        ; 增大列表项行高（LB_SETITEMHEIGHT），避免中文与英文混排时行距过紧
+        SendMessage(0x01A0, 0, 19, this.lb_integration.Hwnd)
+
+        this.lbl_intTitle := gui_obj.Add("Text", "x220 y45 w300 h20 c0055AA", "")
+        UIFont.Apply(this.lbl_intTitle, "s9 w700")
+        gui_obj.Add("Text", "x220 y67 w300 h1 0x10")
 
         for spec in specs {
             sub := SettingsShell._InvokeFactory(spec.factory)
@@ -43,6 +51,7 @@ class IntegrationHostPage extends ISettingsPage {
             if HasMethod(sub, "SetVisible")
                 sub.SetVisible(false)
             this.sub_pages.Push(sub)
+            this.sub_titles.Push(spec.title)
             this.sub_page_map[spec.id] := sub
         }
     }
@@ -90,10 +99,34 @@ class IntegrationHostPage extends ISettingsPage {
         if IsObject(this.lb_integration)
             this.lb_integration.Value := idx
         next := this.sub_pages[idx]
+        if IsObject(this.lbl_intTitle) {
+            heading := this._ResolveHeading(idx)
+            if (heading != "")
+                this.lbl_intTitle.Value := "■ " . heading
+        }
         if (IsObject(next) && HasMethod(next, "SetVisible"))
             next.SetVisible(true)
         if (notify_activate && this._tab_active && IsObject(next) && HasMethod(next, "OnActivate"))
             next.OnActivate(this.shell)
+    }
+
+    _ResolveHeading(idx) {
+        if (idx < 1 || idx > this.sub_pages.Length)
+            return ""
+        next := this.sub_pages[idx]
+        if (IsObject(next) && HasMethod(next, "Meta")) {
+            try {
+                meta := next.Meta()
+                if (IsObject(meta) && HasProp(meta, "heading") && meta.heading != "")
+                    return meta.heading
+            } catch {
+            }
+        }
+        title := (idx <= this.sub_titles.Length) ? this.sub_titles[idx] : ""
+        if (title == "")
+            return ""
+        stripped := RegExReplace(title, "^\s*\d+\.\s*", "")
+        return (stripped != "" ? stripped : title) . "设置"
     }
 
     OnIntegrationSelect(*) {

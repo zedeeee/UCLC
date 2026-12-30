@@ -205,11 +205,14 @@ class UclcCoreBridge {
         }
     }
 
-    PatchConfig(sync_patch := "", local_patch := "") {
+    PatchConfig(sync_patch := "", local_patch := "", replace_sections := "") {
         if !this.IsAvailable()
             return { ok: false, fallback: true, data: "", error: this._last_error }
         try {
-            data := this._client.ConfigPatch(sync_patch, local_patch)
+            if (IsObject(replace_sections) && replace_sections.Length > 0)
+                data := this._client.ConfigPatch(sync_patch, local_patch, 0, replace_sections)
+            else
+                data := this._client.ConfigPatch(sync_patch, local_patch)
             this._last_error := ""
             return { ok: true, fallback: false, data: data, error: "" }
         } catch Error as e {

@@ -482,12 +482,14 @@ class UclcRpcClient {
         return this.Call("config.get", "", timeout_ms)
     }
 
-    ConfigPatch(sync_patch := "", local_patch := "", timeout_ms := 0) {
+    ConfigPatch(sync_patch := "", local_patch := "", timeout_ms := 0, replace_sections := "") {
         params := Map()
         if (IsObject(sync_patch) || sync_patch != "")
             params["sync"] := sync_patch
         if (IsObject(local_patch) || local_patch != "")
             params["local"] := local_patch
+        if (IsObject(replace_sections) && replace_sections.Length > 0)
+            params["replace"] := replace_sections
         return this.Call("config.patch", params, timeout_ms)
     }
 

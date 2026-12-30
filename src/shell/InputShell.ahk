@@ -13,6 +13,21 @@ class UCLCApp {
 
     Run() {
         DpiMonitorHelper.EnablePerMonitorV2()
+
+        ; 先启动 uclc-core.exe 并挂接 CoreBridge，再执行 AppSettings.Init()；
+        ; 固定传递 DefaultConfigDir，由 ConfigStore 解析 local.config_dir 并自动打开 catalog.db
+        this.core_bridge := UclcCoreBridge({ config_dir: AppSettings.DefaultConfigDir })
+        OnExit((*) => this._ShutdownCoreBridge())
+        started := this.core_bridge.Start()
+        if (started) {
+            StateManager.AttachCoreBridge(this.core_bridge)
+            AppSettings.AttachCoreBridge(this.core_bridge)
+            core_status := this.core_bridge.GetStatus()
+            Logger.info("UCLC Core 桥接已启动 (PID=" . core_status.pid . ")")
+        } else {
+            Logger.info("UCLC Core 桥接未启动（优雅降级）：" . this.core_bridge.GetLastError())
+        }
+
         AppSettings.Init()
         FeatureMatcher.InitFromConfig()
         add_coustom_tray_menu()
@@ -63,15 +78,7 @@ class UCLCApp {
         OnExit((*) => HudRuntime.Shutdown())
         OnExit((*) => WinEventHook.Stop())
 
-        ; sidecar 模式：不传 config_dir / enable_default_config，避免 uclc-core.exe 改写旧版 config.json；
-        ; 通过 catalog_db 将 catalog.db 持久化到磁盘（Blueprint §4.2）
-        cat_dir := (HasProp(AppSettings, "config_dir") && AppSettings.config_dir != "") ? AppSettings.config_dir : (A_AppData . "\UCLC")
-        catalog_db_path := RTrim(cat_dir, "\/") . "\catalog.db"
-        this.core_bridge := UclcCoreBridge({ catalog_db: catalog_db_path })
-        started := this.core_bridge.Start()
         if (started) {
-            core_status := this.core_bridge.GetStatus()
-            Logger.info("UCLC Core 桥接已启动 (PID=" . core_status.pid . ")")
             this.intel_client := CatiaIntelClient(this.core_bridge)
             this.edge_client := EdgeAdvisorClient(this.core_bridge)
             CatiaEdgeAdvisor.SetIntelClient(this.intel_client)
@@ -80,14 +87,26 @@ class UCLCApp {
             SettingsShell.SetIntelClient(this.intel_client)
             SettingsShell.SetEdgeClient(this.edge_client)
             CatiaEdgeAdvisor._SyncNativeCatiaConfig()
-        } else {
-            Logger.info("UCLC Core 桥接未启动（优雅降级）：" . this.core_bridge.GetLastError())
         }
-        OnExit((*) => (CatiaEdgeAdvisor.SetClient(""), CatiaEdgeAdvisor.SetIntelClient(""), SettingsShell.SetCoreBridge(""), SettingsShell.SetIntelClient(""), SettingsShell.SetEdgeClient(""), SettingsShell.SetModuleHost(""), this.core_bridge.Shutdown(), 0))
 
         ; 启动版本更新检查 (延时3秒执行首次检查，之后每 1 小时循环检查一次)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), -3000)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), 3600000)
+    }
+
+    _ShutdownCoreBridge() {
+        try CatiaEdgeAdvisor.SetClient("")
+        try CatiaEdgeAdvisor.SetIntelClient("")
+        try SettingsShell.SetCoreBridge("")
+        try SettingsShell.SetIntelClient("")
+        try SettingsShell.SetEdgeClient("")
+        try SettingsShell.SetModuleHost("")
+        try AppSettings.DetachCoreBridge()
+        try StateManager.DetachCoreBridge()
+        if (IsObject(this.core_bridge)) {
+            try this.core_bridge.Shutdown()
+        }
+        return 0
     }
 
     start_tips_timer() {

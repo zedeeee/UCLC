@@ -87,7 +87,7 @@ class CatiaIntelClient {
 
     CatalogScan(opts := "") {
         p := CatiaIntelClient._ToMap(opts)
-        for key in ["full_rebuild", "scan_dlls"] {
+        for key in ["full_rebuild", "scan_dlls", "auto_discover"] {
             if (p.Has(key))
                 p[key] := CatiaIntelClient._JsonBool(p[key])
         }

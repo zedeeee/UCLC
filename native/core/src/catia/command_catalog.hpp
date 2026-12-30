@@ -41,13 +41,23 @@ struct CatalogListResult {
     std::vector<CommandRecord> items;
 };
 
+// Candidate local sources for CATIA discovery, collected from the OS or injected by tests.
+struct DiscoverySources {
+    std::vector<std::string> catia_exe_paths;
+    std::vector<std::string> catenv_dirs;
+    std::vector<std::string> program_files_dirs;
+};
+
 struct ScanOptions {
     std::vector<std::string> install_roots;
     std::vector<std::string> env_files;
     std::vector<std::string> settings_dirs;
+    bool auto_discover = true;
     bool full_rebuild = false;
     bool scan_dlls = true;
     std::size_t max_dll_bytes = 32u * 1024u * 1024u;
+    // When set, Scan uses these sources instead of CollectDefaultDiscoverySources().
+    std::optional<DiscoverySources> discovery_override;
 };
 
 struct ScanStats {
@@ -56,6 +66,7 @@ struct ScanStats {
     std::size_t aliases_total = 0;
     std::size_t shortcuts_total = 0;
     std::uint64_t elapsed_ms = 0;
+    bool auto_discovered = false;
     std::vector<std::string> scanned_roots;
     std::vector<std::string> warnings;
 };
@@ -111,6 +122,21 @@ std::vector<std::string> ExtractDllAsciiHeaders(std::span<const std::uint8_t> by
 
 std::size_t CountUtf8Codepoints(std::string_view s);
 std::string QuoteFts5Term(std::string_view s);
+
+// True when any path component looks like a CATIA documentation dir (e.g. B27doc).
+bool IsCatiaDocumentationPath(std::string_view path);
+
+// Real system query for local CATIA sources: running CNEXT.exe processes,
+// user/program CATEnv directories, and Dassault Systemes Program Files dirs.
+DiscoverySources CollectDefaultDiscoverySources();
+
+// Populates out.install_roots / out.env_files from src without throwing;
+// missing directories are skipped silently, failures are reported in warnings.
+void DiscoverLocalCatiaSources(
+    const DiscoverySources& src,
+    ScanOptions& out,
+    std::vector<std::string>& warnings
+);
 
 // ---------------------------------------------------------------------------
 // CommandCatalog: pure-local SQLite FTS5 scanner & search engine

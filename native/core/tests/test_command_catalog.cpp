@@ -177,6 +177,24 @@ bool HasString(const std::vector<std::string>& values, std::string_view target) 
     return false;
 }
 
+bool HasWarningContaining(const std::vector<std::string>& warnings, std::string_view needle) {
+    for (const std::string& warning : warnings) {
+        if (warning.find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void WriteMinimalMsgCatalog(const std::filesystem::path& arch_dir, const std::wstring& header_id) {
+    const std::filesystem::path msg = arch_dir / L"resources" / L"msgcatalog";
+    std::error_code ec;
+    std::filesystem::create_directories(msg, ec);
+    const std::wstring content =
+        header_id + L".Title = \"Pad\";\n" + header_id + L".ShortHelp = \"Create a pad\";\n";
+    WriteBytes(msg / L"PartDesign.CATNls", WideToUtf8Test(content));
+}
+
 bool HasShortcut(
     const std::vector<uclc::catia::ExtractedShortcut>& list,
     std::string_view header,
@@ -786,6 +804,7 @@ TEST_CASE("command_catalog: JSON-RPC catalog.status/scan/search/get") {
         CHECK(yyjson_get_uint(yyjson_obj_get(result, "commands_total")) == 7u);
         CHECK(yyjson_get_uint(yyjson_obj_get(result, "aliases_total")) == 2u);
         CHECK(yyjson_get_uint(yyjson_obj_get(result, "shortcuts_total")) == 2u);
+        CHECK(yyjson_is_false(yyjson_obj_get(result, "auto_discovered")));
         yyjson_val* roots = yyjson_obj_get(result, "scanned_roots");
         REQUIRE(yyjson_is_arr(roots));
         CHECK(yyjson_arr_size(roots) == 2u);
@@ -1102,4 +1121,389 @@ TEST_CASE("command_catalog: List pagination and JSON-RPC catalog.list") {
         REQUIRE(yyjson_is_arr(items));
         CHECK(yyjson_arr_size(items) == 7u);
     }
+}
+
+TEST_CASE("command_catalog: auto_discover=false with empty lists keeps scan empty") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.auto_discover = false;
+    opts.full_rebuild = true;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.commands_total == 0u);
+    CHECK_FALSE(stats.auto_discovered);
+    CHECK(stats.scanned_roots.empty());
+    CHECK_FALSE(HasWarningContaining(stats.warnings, "Auto-discovery"));
+    CHECK(stats.warnings.empty());
+}
+
+TEST_CASE("command_catalog: auto-discovery finds msgcatalog under Program Files root") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path ds = temp.path / L"DS";
+    const std::filesystem::path arch = ds / L"B28" / L"win_b64";
+    WriteMinimalMsgCatalog(arch, L"CATPadHdr");
+
+    DiscoverySources sources;
+    sources.program_files_dirs = {WideToUtf8Test(ds.wstring())};
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    opts.discovery_override = sources;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.auto_discovered);
+    CHECK(stats.commands_total >= 1u);
+    const std::string arch_utf8 = WideToUtf8Test(arch.wstring());
+    CHECK(HasString(stats.scanned_roots, arch_utf8));
+    CHECK(stats.warnings.empty());
+}
+
+TEST_CASE("command_catalog: auto-discovery dedupes CNEXT.exe layout and Program Files root") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path ds = temp.path / L"DS";
+    const std::filesystem::path arch = ds / L"B28" / L"win_b64";
+    WriteMinimalMsgCatalog(arch, L"CATPadHdr");
+
+    DiscoverySources sources;
+    sources.program_files_dirs = {WideToUtf8Test(ds.wstring())};
+    sources.catia_exe_paths = {
+        WideToUtf8Test((arch / L"code" / L"bin" / L"CNEXT.exe").wstring())
+    };
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    opts.discovery_override = sources;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.auto_discovered);
+    CHECK(stats.commands_total >= 1u);
+
+    const std::string arch_utf8 = WideToUtf8Test(arch.wstring());
+    std::size_t occurrences = 0u;
+    for (const std::string& root : stats.scanned_roots) {
+        if (root == arch_utf8) {
+            ++occurrences;
+        }
+    }
+    CHECK(occurrences == 1u);
+}
+
+TEST_CASE("command_catalog: auto-discovery reads CATEnv .txt and scans its install root") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path ds = temp.path / L"DS";
+    const std::filesystem::path arch = ds / L"B28" / L"win_b64";
+    WriteMinimalMsgCatalog(arch, L"CATPadHdr");
+    const std::string arch_utf8 = WideToUtf8Test(arch.wstring());
+
+    const std::filesystem::path catenv = temp.path / L"CATEnv";
+    std::error_code ec;
+    std::filesystem::create_directories(catenv, ec);
+    WriteBytes(catenv / L"B28.txt", "CATInstallPath=" + arch_utf8 + "\n");
+
+    DiscoverySources sources;
+    sources.catenv_dirs = {WideToUtf8Test(catenv.wstring())};
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    opts.discovery_override = sources;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.auto_discovered);
+    CHECK(HasString(stats.scanned_roots, arch_utf8));
+    CHECK(stats.files_scanned == 2u);
+    CHECK(stats.commands_total >= 1u);
+}
+
+TEST_CASE("command_catalog: auto-discovery warns on unrecognized CNEXT.exe layout") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path bad_exe = temp.path / L"foo" / L"CNEXT.exe";
+
+    DiscoverySources sources;
+    sources.catia_exe_paths = {WideToUtf8Test(bad_exe.wstring())};
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    opts.discovery_override = sources;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.auto_discovered);
+    CHECK(HasWarningContaining(stats.warnings, "Unrecognized CNEXT.exe layout"));
+    CHECK(stats.commands_total == 0u);
+}
+
+TEST_CASE("command_catalog: explicit install_roots skips auto-discovery override") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path explicit_arch = temp.path / L"explicit" / L"win_b64";
+    WriteMinimalMsgCatalog(explicit_arch, L"CATExplicitHdr");
+
+    const std::filesystem::path override_ds = temp.path / L"override";
+    WriteMinimalMsgCatalog(override_ds / L"B28" / L"win_b64", L"CATOverrideHdr");
+
+    DiscoverySources sources;
+    sources.program_files_dirs = {WideToUtf8Test(override_ds.wstring())};
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    const std::string explicit_utf8 = WideToUtf8Test(explicit_arch.wstring());
+    ScanOptions opts;
+    opts.install_roots = {explicit_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    opts.discovery_override = sources;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK_FALSE(stats.auto_discovered);
+    REQUIRE(stats.scanned_roots.size() == 1u);
+    CHECK(stats.scanned_roots[0] == explicit_utf8);
+    CHECK(stats.commands_total == 1u);
+    CHECK(catalog.GetByHeaderId("CATExplicitHdr").has_value());
+    CHECK_FALSE(catalog.GetByHeaderId("CATOverrideHdr").has_value());
+}
+
+TEST_CASE("command_catalog: DiscoverLocalCatiaSources skips nonexistent catenv dir silently") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    DiscoverySources sources;
+    sources.catenv_dirs = {WideToUtf8Test((temp.path / L"NoSuchCATEnv").wstring())};
+
+    ScanOptions out;
+    std::vector<std::string> warnings;
+    CHECK_NOTHROW(DiscoverLocalCatiaSources(sources, out, warnings));
+    CHECK(out.install_roots.empty());
+    CHECK(out.env_files.empty());
+    CHECK(warnings.empty());
+}
+
+TEST_CASE("command_catalog: IsCatiaDocumentationPath detects B27doc-style components") {
+    using uclc::catia::IsCatiaDocumentationPath;
+
+    CHECK(IsCatiaDocumentationPath("C:/DS/B27doc/win_b64"));
+    CHECK(IsCatiaDocumentationPath("C:/DS/B33doc/win_b64"));
+    CHECK(IsCatiaDocumentationPath("C:/DS/b27DOC/win_b64"));
+    CHECK(IsCatiaDocumentationPath("C:\\DS\\B27doc\\win_b64"));
+    CHECK_FALSE(IsCatiaDocumentationPath("C:/DS/B27/win_b64"));
+    CHECK_FALSE(IsCatiaDocumentationPath("C:/docs/B27/win_b64"));
+    CHECK_FALSE(IsCatiaDocumentationPath("C:/DS/Bxdoc/win_b64"));
+    CHECK_FALSE(IsCatiaDocumentationPath("C:/DS/Bdoc/win_b64"));
+    CHECK_FALSE(IsCatiaDocumentationPath("C:/DS/BDOC/win_b64"));
+    CHECK_FALSE(IsCatiaDocumentationPath(""));
+}
+
+TEST_CASE("command_catalog: auto-discovery skips B27doc documentation subdirs") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path ds = temp.path / L"DS";
+    const std::filesystem::path doc_arch = ds / L"B27doc" / L"win_b64";
+    const std::filesystem::path doc_catnls =
+        doc_arch / L"resources" / L"msgcatalog" / L"x.CATNls";
+    std::error_code ec;
+    std::filesystem::create_directories(doc_catnls.parent_path(), ec);
+    WriteBytes(doc_catnls, "CATPadHdr.Title = \"Pad\";\n");
+
+    DiscoverySources sources;
+    sources.program_files_dirs = {WideToUtf8Test(ds.wstring())};
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    opts.discovery_override = sources;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.auto_discovered);
+    CHECK(stats.commands_total == 0u);
+    const std::string doc_root_utf8 = WideToUtf8Test(doc_arch.wstring());
+    CHECK_FALSE(HasString(stats.scanned_roots, doc_root_utf8));
+    for (const std::string& root : stats.scanned_roots) {
+        CHECK(root.find("B27doc") == std::string::npos);
+    }
+}
+
+TEST_CASE("command_catalog: nested B27doc sibling pruned while B28 index remains") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path ds = temp.path / L"DS";
+    const std::filesystem::path b28_msg =
+        ds / L"B28" / L"win_b64" / L"resources" / L"msgcatalog";
+    const std::filesystem::path b27_msg =
+        ds / L"B27doc" / L"win_b64" / L"resources" / L"msgcatalog";
+    std::error_code ec;
+    std::filesystem::create_directories(b28_msg, ec);
+    std::filesystem::create_directories(b27_msg, ec);
+    WriteBytes(b28_msg / L"a.CATNls", "CATAlphaHdr.Title = \"Alpha\";\n");
+    WriteBytes(b27_msg / L"doc_cmd.CATNls", "CATDocCmdHdr.Title = \"Doc\";\n");
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.install_roots = {WideToUtf8Test(ds.wstring())};
+    opts.auto_discover = false;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(catalog.GetByHeaderId("CATAlphaHdr").has_value());
+    CHECK_FALSE(catalog.GetByHeaderId("CATDocCmdHdr").has_value());
+    CHECK(HasWarningContaining(stats.warnings, "Skipped documentation path (compliance)"));
+}
+
+TEST_CASE("command_catalog: explicit env_files under B27doc rejected before read") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path doc_dir = temp.path / L"DS" / L"B27doc";
+    std::error_code ec;
+    std::filesystem::create_directories(doc_dir, ec);
+    const std::filesystem::path env_file = doc_dir / L"env.txt";
+    WriteBytes(env_file, "CATInstallPath=C:/nowhere\n");
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.env_files = {WideToUtf8Test(env_file.wstring())};
+    opts.auto_discover = false;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.files_scanned == 0u);
+    CHECK(stats.commands_total == 0u);
+    CHECK(HasWarningContaining(stats.warnings, "Skipped documentation path (compliance)"));
+}
+
+TEST_CASE("command_catalog: CNEXT.exe-only discovery finds msgcatalog under win_b64") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path ds = temp.path / L"DS";
+    const std::filesystem::path arch = ds / L"B28" / L"win_b64";
+    WriteMinimalMsgCatalog(arch, L"CATPadHdr");
+
+    DiscoverySources sources;
+    sources.catia_exe_paths = {
+        WideToUtf8Test((arch / L"code" / L"bin" / L"CNEXT.exe").wstring())
+    };
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    opts.discovery_override = sources;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.auto_discovered);
+    CHECK(stats.commands_total >= 1u);
+    CHECK(HasString(stats.scanned_roots, WideToUtf8Test(arch.wstring())));
+    CHECK(catalog.GetByHeaderId("CATPadHdr").has_value());
+}
+
+TEST_CASE("command_catalog: JSON-RPC catalog.scan auto_discover=false returns empty stats") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    uclc::rpc::RuntimeInfo info;
+    info.pid = 4243u;
+    info.parent_pid = 1338u;
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+    RegisterCatalogRpcMethods(dispatcher, catalog);
+
+    const auto res = dispatcher.Dispatch(
+        R"({"jsonrpc":"2.0","method":"catalog.scan","params":{"auto_discover":false},"id":1})"
+    );
+    REQUIRE(res.response_json.has_value());
+    const auto doc = ParseJson(*res.response_json);
+    REQUIRE(doc != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(doc.get());
+    CHECK(yyjson_obj_get(root, "error") == nullptr);
+    yyjson_val* result = yyjson_obj_get(root, "result");
+    REQUIRE(yyjson_is_obj(result));
+    CHECK(yyjson_is_true(yyjson_obj_get(result, "ok")));
+    CHECK(yyjson_get_uint(yyjson_obj_get(result, "commands_total")) == 0u);
+    CHECK(yyjson_is_false(yyjson_obj_get(result, "auto_discovered")));
 }

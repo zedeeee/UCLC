@@ -91,6 +91,13 @@ _RunOfflineClientTests() {
     AssertTrue(scan_params["scan_dlls"] == JSON.false, "Client: CatalogScan encodes scan_dlls=false as JSON bool")
     AssertTrue(scan_params["full_rebuild"] == JSON.true, "Client: CatalogScan encodes full_rebuild=true as JSON bool")
 
+    res := intel.CatalogScan(Map("auto_discover", false))
+    AssertTrue(res.ok && !res.fallback, "Client: CatalogScan(auto_discover=false) success")
+    AssertTrue(mock.LastParams()["auto_discover"] == JSON.false, "Client: CatalogScan encodes auto_discover=false as JSON bool")
+    res := intel.CatalogScan(Map("auto_discover", true))
+    AssertTrue(res.ok && !res.fallback, "Client: CatalogScan(auto_discover=true) success")
+    AssertTrue(mock.LastParams()["auto_discover"] == JSON.true, "Client: CatalogScan encodes auto_discover=true as JSON bool")
+
     res := intel.CatalogSearch("凸台", "PartDesign", 10)
     AssertTrue(res.ok && !res.fallback, "Client: CatalogSearch success")
     AssertEq(mock.LastMethod(), "catalog.search", "Client: CatalogSearch method")
@@ -473,6 +480,11 @@ _RunLiveTests() {
         AssertTrue(scan_res.ok && !scan_res.fallback, "Live: catalog.scan succeeds")
         AssertTrue(_Get(scan_res.data, "ok", false), "Live: catalog.scan reports ok")
         AssertTrue(Integer(_Get(scan_res.data, "commands_total", 0)) >= 2, "Live: catalog.scan commands_total >= 2")
+
+        ; --- catalog.scan with auto_discover=false round-trip ---
+        no_disc_res := intel.CatalogScan(Map("auto_discover", false, "scan_dlls", false))
+        AssertTrue(no_disc_res.ok && !no_disc_res.fallback, "Live: catalog.scan(auto_discover=false) succeeds")
+        AssertEq(_Prop(no_disc_res.data, "auto_discovered", true), false, "Live: catalog.scan(auto_discover=false) reports auto_discovered == false")
 
         ; --- 2-char CJK short query ---
         search_zh := intel.CatalogSearch("凸台")

@@ -1,6 +1,7 @@
 #include "command_catalog.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
@@ -11,11 +12,13 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include "sqlite3.h"
 #include "yyjson.h"
@@ -1553,9 +1556,302 @@ std::string QuoteFts5Term(std::string_view s) {
     return out;
 }
 
+bool IsCatiaDocumentationPath(std::string_view path) {
+    std::size_t pos = 0;
+    while (pos < path.size()) {
+        const std::size_t sep = path.find_first_of("\\/", pos);
+        const std::size_t end = sep == std::string_view::npos ? path.size() : sep;
+        const std::string_view component = path.substr(pos, end - pos);
+        if (component.size() >= 5u &&
+            (component.front() == 'B' || component.front() == 'b') &&
+            IEqualsAscii(component.substr(component.size() - 3u), "doc")) {
+            bool digits_only = true;
+            for (std::size_t i = 1; i + 3u < component.size(); ++i) {
+                if (!std::isdigit(static_cast<unsigned char>(component[i]))) {
+                    digits_only = false;
+                    break;
+                }
+            }
+            if (digits_only) {
+                return true;
+            }
+        }
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        pos = sep + 1u;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // CommandCatalog
 // ---------------------------------------------------------------------------
+
+namespace {
+
+std::string EnvVarToString(const wchar_t* name) {
+    const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed == 0) {
+        return {};
+    }
+    std::wstring buffer(static_cast<std::size_t>(needed), L'\0');
+    const DWORD written = GetEnvironmentVariableW(name, buffer.data(), needed);
+    if (written == 0 || written >= needed) {
+        return {};
+    }
+    buffer.resize(static_cast<std::size_t>(written));
+    return WideToUtf8(buffer);
+}
+
+std::string JoinPathUtf8(const std::string& base, const wchar_t* child1, const wchar_t* child2) {
+    std::wstring base_wide;
+    if (!Utf8ToWide(base, base_wide) || base_wide.empty()) {
+        return {};
+    }
+    std::filesystem::path path(base_wide);
+    if (child1 != nullptr) {
+        path /= child1;
+    }
+    if (child2 != nullptr) {
+        path /= child2;
+    }
+    return WideToUtf8(path.wstring());
+}
+
+void AddUniquePath(std::vector<std::string>& list, std::set<std::string>& seen, std::string value) {
+    if (value.empty()) {
+        return;
+    }
+    if (seen.insert(ToLowerAscii(value)).second) {
+        list.push_back(std::move(value));
+    }
+}
+
+struct UniqueWinHandle {
+    HANDLE handle = nullptr;
+
+    UniqueWinHandle() = default;
+    explicit UniqueWinHandle(HANDLE h) : handle(h) {}
+    ~UniqueWinHandle() {
+        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+    }
+
+    UniqueWinHandle(const UniqueWinHandle&) = delete;
+    UniqueWinHandle& operator=(const UniqueWinHandle&) = delete;
+
+    HANDLE get() const { return handle; }
+};
+
+} // namespace
+
+DiscoverySources CollectDefaultDiscoverySources() {
+    DiscoverySources sources;
+
+    UniqueWinHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (snapshot.get() != INVALID_HANDLE_VALUE) {
+        std::set<std::string> seen_exe;
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot.get(), &entry)) {
+            do {
+                if (!IEqualsAscii(WideToUtf8(entry.szExeFile), "CNEXT.exe")) {
+                    continue;
+                }
+                UniqueWinHandle process(OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION,
+                    FALSE,
+                    entry.th32ProcessID
+                ));
+                if (process.get() == nullptr) {
+                    continue;
+                }
+                std::wstring image(32768u, L'\0');
+                DWORD size = static_cast<DWORD>(image.size());
+                if (QueryFullProcessImageNameW(process.get(), 0, image.data(), &size)) {
+                    image.resize(static_cast<std::size_t>(size));
+                    std::string utf8 = WideToUtf8(image);
+                    if (!utf8.empty() && seen_exe.insert(ToLowerAscii(utf8)).second) {
+                        sources.catia_exe_paths.push_back(std::move(utf8));
+                    }
+                }
+            } while (Process32NextW(snapshot.get(), &entry));
+        }
+    }
+
+    std::set<std::string> seen_catenv;
+    const wchar_t* const catenv_vars[] = {L"ProgramData", L"APPDATA"};
+    for (const wchar_t* var : catenv_vars) {
+        const std::string base = EnvVarToString(var);
+        if (base.empty()) {
+            continue;
+        }
+        AddUniquePath(
+            sources.catenv_dirs,
+            seen_catenv,
+            JoinPathUtf8(base, L"DassaultSystemes", L"CATEnv")
+        );
+    }
+
+    std::set<std::string> seen_program_files;
+    const wchar_t* const program_files_vars[] = {L"ProgramFiles", L"ProgramFiles(x86)"};
+    for (const wchar_t* var : program_files_vars) {
+        const std::string base = EnvVarToString(var);
+        if (base.empty()) {
+            continue;
+        }
+        AddUniquePath(
+            sources.program_files_dirs,
+            seen_program_files,
+            JoinPathUtf8(base, L"Dassault Systemes", nullptr)
+        );
+    }
+
+    return sources;
+}
+
+void DiscoverLocalCatiaSources(
+    const DiscoverySources& src,
+    ScanOptions& out,
+    std::vector<std::string>& warnings
+) {
+    for (const std::string& raw_exe : src.catia_exe_paths) {
+        const std::string exe = TrimCopy(raw_exe);
+        if (exe.empty()) {
+            continue;
+        }
+        bool recognized = false;
+        std::filesystem::path arch_dir;
+        const std::filesystem::path exe_path = PathFromUtf8(exe);
+        if (!exe_path.empty()) {
+            const std::filesystem::path bin_dir = exe_path.parent_path();
+            const std::filesystem::path code_dir = bin_dir.parent_path();
+            arch_dir = code_dir.parent_path();
+            recognized =
+                IEqualsAscii(WideToUtf8(exe_path.filename().wstring()), "CNEXT.exe") &&
+                IEqualsAscii(WideToUtf8(bin_dir.filename().wstring()), "bin") &&
+                IEqualsAscii(WideToUtf8(code_dir.filename().wstring()), "code") &&
+                (IEqualsAscii(WideToUtf8(arch_dir.filename().wstring()), "win_b64") ||
+                 IEqualsAscii(WideToUtf8(arch_dir.filename().wstring()), "intel_a"));
+        }
+        if (recognized && !arch_dir.empty()) {
+            const std::string arch_utf8 = WideToUtf8(arch_dir.wstring());
+            if (!arch_utf8.empty()) {
+                out.install_roots.push_back(arch_utf8);
+                continue;
+            }
+        }
+        warnings.push_back("Unrecognized CNEXT.exe layout: " + exe);
+    }
+
+    for (const std::string& raw_dir : src.catenv_dirs) {
+        const std::string dir = TrimCopy(raw_dir);
+        if (dir.empty()) {
+            continue;
+        }
+        const std::filesystem::path dir_path = PathFromUtf8(dir);
+        if (dir_path.empty()) {
+            continue;
+        }
+        std::error_code ec;
+        const bool is_dir = std::filesystem::is_directory(dir_path, ec);
+        if (ec) {
+            if (ec != std::errc::no_such_file_or_directory) {
+                warnings.push_back("Failed to inspect CATEnv directory '" + dir + "': " + ec.message());
+            }
+            continue;
+        }
+        if (!is_dir) {
+            continue;
+        }
+        std::filesystem::directory_iterator it(dir_path, ec);
+        if (ec) {
+            warnings.push_back("Failed to enumerate CATEnv directory '" + dir + "': " + ec.message());
+            continue;
+        }
+        const std::filesystem::directory_iterator end;
+        while (it != end) {
+            std::error_code entry_ec;
+            const std::filesystem::directory_entry& entry = *it;
+            if (entry.is_regular_file(entry_ec) && !entry_ec) {
+                const std::filesystem::path entry_path = entry.path();
+                const std::string ext = WideToUtf8(entry_path.extension().wstring());
+                if (IEqualsAscii(ext, ".txt")) {
+                    const std::string file_utf8 = WideToUtf8(entry_path.wstring());
+                    if (!file_utf8.empty()) {
+                        out.env_files.push_back(file_utf8);
+                    }
+                }
+            }
+            it.increment(ec);
+            if (ec) {
+                warnings.push_back("Failed to enumerate CATEnv directory '" + dir + "': " + ec.message());
+                break;
+            }
+        }
+    }
+
+    const wchar_t* const arch_names[] = {L"win_b64", L"intel_a"};
+    for (const std::string& raw_dir : src.program_files_dirs) {
+        const std::string dir = TrimCopy(raw_dir);
+        if (dir.empty()) {
+            continue;
+        }
+        const std::filesystem::path dir_path = PathFromUtf8(dir);
+        if (dir_path.empty()) {
+            continue;
+        }
+        std::error_code ec;
+        const bool is_dir = std::filesystem::is_directory(dir_path, ec);
+        if (ec) {
+            if (ec != std::errc::no_such_file_or_directory) {
+                warnings.push_back("Failed to inspect Program Files directory '" + dir + "': " + ec.message());
+            }
+            continue;
+        }
+        if (!is_dir) {
+            continue;
+        }
+        std::filesystem::directory_iterator it(dir_path, ec);
+        if (ec) {
+            warnings.push_back("Failed to enumerate Program Files directory '" + dir + "': " + ec.message());
+            continue;
+        }
+        const std::filesystem::directory_iterator end;
+        while (it != end) {
+            std::error_code entry_ec;
+            const std::filesystem::directory_entry& entry = *it;
+            if (entry.is_directory(entry_ec) && !entry_ec) {
+                const std::filesystem::path subdir = entry.path();
+                const std::string subdir_name = WideToUtf8(subdir.filename().wstring());
+                if (!EndsWith(ToLowerAscii(subdir_name), "doc")) {
+                    for (const wchar_t* arch : arch_names) {
+                        const std::filesystem::path arch_dir = subdir / arch;
+                        std::error_code candidate_ec;
+                        if (std::filesystem::is_directory(
+                                arch_dir / L"resources" / L"msgcatalog",
+                                candidate_ec
+                            ) && !candidate_ec) {
+                            const std::string arch_utf8 = WideToUtf8(arch_dir.wstring());
+                            if (!arch_utf8.empty()) {
+                                out.install_roots.push_back(arch_utf8);
+                            }
+                        }
+                    }
+                }
+            }
+            it.increment(ec);
+            if (ec) {
+                warnings.push_back(
+                    "Failed to enumerate Program Files directory '" + dir + "': " + ec.message()
+                );
+                break;
+            }
+        }
+    }
+}
 
 CommandCatalog::CommandCatalog(std::string db_path)
     : db_path_(std::move(db_path)) {}
@@ -1649,9 +1945,20 @@ void CommandCatalog::Close() {
 }
 
 bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::string* out_error) {
-    std::lock_guard<std::mutex> lock(mutex_);
     const auto start_time = std::chrono::steady_clock::now();
 
+    const bool run_auto_discovery =
+        opts.auto_discover && opts.install_roots.empty() && opts.env_files.empty();
+    ScanOptions discovered;
+    std::vector<std::string> discovery_warnings;
+    if (run_auto_discovery) {
+        const DiscoverySources src = opts.discovery_override
+            ? *opts.discovery_override
+            : CollectDefaultDiscoverySources();
+        DiscoverLocalCatiaSources(src, discovered, discovery_warnings);
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!open_ || db_ == nullptr) {
         SetError(out_error, "Catalog is not open");
         return false;
@@ -1663,16 +1970,20 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
     std::vector<std::string> dict_paths;
     std::vector<std::string> settings_dirs = opts.settings_dirs;
 
-    for (const std::string& raw_env_file : opts.env_files) {
+    auto process_env_file = [&](const std::string& raw_env_file) {
         const std::string env_file = TrimCopy(raw_env_file);
         if (env_file.empty()) {
-            continue;
+            return;
+        }
+        if (IsCatiaDocumentationPath(env_file)) {
+            stats.warnings.push_back("Skipped documentation path (compliance): " + env_file);
+            return;
         }
         std::vector<std::uint8_t> bytes;
         std::string read_error;
         if (!ReadFileBytes(env_file, kMaxTextFileBytes, bytes, &read_error)) {
             stats.warnings.push_back("Skipped env file '" + env_file + "': " + read_error);
-            continue;
+            return;
         }
         ++stats.files_scanned;
         std::string_view raw;
@@ -1685,6 +1996,30 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         msg_catalog_paths.insert(msg_catalog_paths.end(), env_paths.msg_catalog_paths.begin(), env_paths.msg_catalog_paths.end());
         dict_paths.insert(dict_paths.end(), env_paths.dict_paths.begin(), env_paths.dict_paths.end());
         settings_dirs.insert(settings_dirs.end(), env_paths.user_setting_paths.begin(), env_paths.user_setting_paths.end());
+    };
+
+    for (const std::string& raw_env_file : opts.env_files) {
+        process_env_file(raw_env_file);
+    }
+
+    if (run_auto_discovery) {
+        stats.auto_discovered = true;
+        stats.warnings.insert(
+            stats.warnings.end(),
+            discovery_warnings.begin(),
+            discovery_warnings.end()
+        );
+        install_roots.insert(
+            install_roots.end(),
+            discovered.install_roots.begin(),
+            discovered.install_roots.end()
+        );
+        for (const std::string& env_file : discovered.env_files) {
+            process_env_file(env_file);
+        }
+        if (discovered.install_roots.empty() && discovered.env_files.empty()) {
+            stats.warnings.push_back("Auto-discovery found no local CATIA installation");
+        }
     }
 
     auto normalize_list = [](const std::vector<std::string>& input) {
@@ -1710,6 +2045,23 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
     msg_catalog_paths = normalize_list(msg_catalog_paths);
     dict_paths = normalize_list(dict_paths);
     settings_dirs = normalize_list(settings_dirs);
+
+    auto drop_documentation_paths = [&](std::vector<std::string>& paths) {
+        std::vector<std::string> kept;
+        kept.reserve(paths.size());
+        for (std::string& path : paths) {
+            if (IsCatiaDocumentationPath(path)) {
+                stats.warnings.push_back("Skipped documentation path (compliance): " + path);
+            } else {
+                kept.push_back(std::move(path));
+            }
+        }
+        paths = std::move(kept);
+    };
+    drop_documentation_paths(install_roots);
+    drop_documentation_paths(msg_catalog_paths);
+    drop_documentation_paths(dict_paths);
+    drop_documentation_paths(settings_dirs);
 
     AggMap agg;
     std::vector<std::tuple<std::string, std::string, std::string>> shortcuts;
@@ -1831,29 +2183,69 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         }
         stats.scanned_roots.push_back(root);
 
-        std::filesystem::recursive_directory_iterator it(
-            root_path,
-            std::filesystem::directory_options::skip_permission_denied,
-            ec
-        );
-        if (ec) {
-            stats.warnings.push_back("Failed to enumerate root '" + root + "': " + ec.message());
-            return;
-        }
-        const std::filesystem::recursive_directory_iterator end;
-        while (it != end) {
-            std::error_code entry_ec;
-            if (it->is_regular_file(entry_ec) && !entry_ec) {
-                const std::string file_utf8 = WideToUtf8(it->path().wstring());
-                if (!file_utf8.empty()) {
-                    process_file(file_utf8);
+        auto walk_dir = [&](const std::filesystem::path& dir_path) {
+            std::error_code walk_ec;
+            std::filesystem::recursive_directory_iterator it(
+                dir_path,
+                std::filesystem::directory_options::skip_permission_denied,
+                walk_ec
+            );
+            if (walk_ec) {
+                stats.warnings.push_back("Failed to enumerate root '" + root + "': " + walk_ec.message());
+                return;
+            }
+            const std::filesystem::recursive_directory_iterator end;
+            while (it != end) {
+                std::error_code entry_ec;
+                if (it->is_directory(entry_ec) && !entry_ec) {
+                    const std::string dir_utf8 = WideToUtf8(it->path().wstring());
+                    if (!dir_utf8.empty() && IsCatiaDocumentationPath(dir_utf8)) {
+                        stats.warnings.push_back("Skipped documentation path (compliance): " + dir_utf8);
+                        it.disable_recursion_pending();
+                        it.increment(walk_ec);
+                        if (walk_ec) {
+                            stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + walk_ec.message());
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                if (it->is_regular_file(entry_ec) && !entry_ec) {
+                    const std::string file_utf8 = WideToUtf8(it->path().wstring());
+                    if (!file_utf8.empty()) {
+                        process_file(file_utf8);
+                    }
+                }
+                it.increment(walk_ec);
+                if (walk_ec) {
+                    stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + walk_ec.message());
+                    break;
                 }
             }
-            it.increment(ec);
-            if (ec) {
-                stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + ec.message());
-                break;
+        };
+
+        const std::filesystem::path msgcatalog_dir = root_path / L"resources" / L"msgcatalog";
+        const std::filesystem::path dictionary_dir = root_path / L"code" / L"dictionary";
+        std::error_code dir_ec;
+        const bool has_msgcatalog = std::filesystem::is_directory(msgcatalog_dir, dir_ec) && !dir_ec;
+        dir_ec.clear();
+        const bool has_dictionary = std::filesystem::is_directory(dictionary_dir, dir_ec) && !dir_ec;
+        if (has_msgcatalog || has_dictionary) {
+            if (has_msgcatalog) {
+                walk_dir(msgcatalog_dir);
             }
+            if (has_dictionary) {
+                walk_dir(dictionary_dir);
+            }
+            if (opts.scan_dlls) {
+                const std::filesystem::path bin_dir = root_path / L"code" / L"bin";
+                std::error_code bin_ec;
+                if (std::filesystem::is_directory(bin_dir, bin_ec) && !bin_ec) {
+                    walk_dir(bin_dir);
+                }
+            }
+        } else {
+            walk_dir(root_path);
         }
     };
 
@@ -2367,6 +2759,7 @@ void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalo
                 if (!ReadOptionalStringArray(params, "install_roots", opts.install_roots, param_error) ||
                     !ReadOptionalStringArray(params, "env_files", opts.env_files, param_error) ||
                     !ReadOptionalStringArray(params, "settings_dirs", opts.settings_dirs, param_error) ||
+                    !ReadOptionalBool(params, "auto_discover", true, opts.auto_discover, param_error) ||
                     !ReadOptionalBool(params, "full_rebuild", false, opts.full_rebuild, param_error) ||
                     !ReadOptionalBool(params, "scan_dlls", true, opts.scan_dlls, param_error)) {
                     resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
@@ -2389,6 +2782,7 @@ void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalo
             yyjson_mut_obj_add_uint(out_doc, obj, "aliases_total", static_cast<std::uint64_t>(stats.aliases_total));
             yyjson_mut_obj_add_uint(out_doc, obj, "shortcuts_total", static_cast<std::uint64_t>(stats.shortcuts_total));
             yyjson_mut_obj_add_uint(out_doc, obj, "elapsed_ms", stats.elapsed_ms);
+            yyjson_mut_obj_add_bool(out_doc, obj, "auto_discovered", stats.auto_discovered);
             yyjson_mut_obj_add_val(out_doc, obj, "scanned_roots", BuildJsonStringArray(out_doc, stats.scanned_roots));
             yyjson_mut_obj_add_val(out_doc, obj, "warnings", BuildJsonStringArray(out_doc, stats.warnings));
             resp.result = obj;

@@ -1507,3 +1507,76 @@ TEST_CASE("command_catalog: JSON-RPC catalog.scan auto_discover=false returns em
     CHECK(yyjson_get_uint(yyjson_obj_get(result, "commands_total")) == 0u);
     CHECK(yyjson_is_false(yyjson_obj_get(result, "auto_discovered")));
 }
+
+TEST_CASE("command_catalog: prunes non-EN/ZH language subdirs under msgcatalog") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path arch = temp.path / L"B27" / L"win_b64";
+    const std::filesystem::path msg = arch / L"resources" / L"msgcatalog";
+    const std::filesystem::path zh = msg / L"Simplified_Chinese";
+    const std::filesystem::path fr = msg / L"French";
+    const std::filesystem::path jp = msg / L"Japanese";
+    std::error_code ec;
+    std::filesystem::create_directories(zh, ec);
+    std::filesystem::create_directories(fr, ec);
+    std::filesystem::create_directories(jp, ec);
+    std::filesystem::create_directories(arch / L"code" / L"dictionary", ec);
+
+    WriteBytes(msg / L"CATTestHeader.CATNls", "CATTestHeader.Title = \"Pad\";\n");
+    WriteBytes(zh / L"CATTestHeader.CATNls", "CATTestHeader.Title = \"凸台\";\n");
+    WriteBytes(fr / L"CATTestHeader.CATNls", "CATTestHeader.Title = \"Extrusion\";\n");
+    WriteBytes(jp / L"CATJapaneseOnlyHeader.CATNls", "CATJapaneseOnlyHeader.Title = \"日本\";\n");
+
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.install_roots = {WideToUtf8Test(arch.wstring())};
+    opts.auto_discover = false;
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.warnings.empty());
+    CHECK(stats.files_scanned == 2u);
+
+    const auto header = catalog.GetByHeaderId("CATTestHeader");
+    REQUIRE(header.has_value());
+    CHECK(header->title_en == "Pad");
+    CHECK(header->title_zh == "凸台");
+    CHECK_FALSE(catalog.GetByHeaderId("CATJapaneseOnlyHeader").has_value());
+
+    // CATEnv pointing at the same install root/msgcatalog must not walk it twice.
+    const std::filesystem::path env_file = temp.path / L"CATEnv" / L"B27.txt";
+    std::filesystem::create_directories(env_file.parent_path(), ec);
+    WriteBytes(
+        env_file,
+        "CATInstallPath=" + WideToUtf8Test(arch.wstring()) + "\n" +
+            "CATMsgCatalogPath=" + WideToUtf8Test(msg.wstring()) + "\n" +
+            "CATDictionaryPath=" + WideToUtf8Test((arch / L"code" / L"dictionary").wstring()) + "\n"
+    );
+
+    ScanOptions env_opts;
+    env_opts.install_roots = opts.install_roots;
+    env_opts.env_files = {WideToUtf8Test(env_file.wstring())};
+    env_opts.auto_discover = false;
+    env_opts.full_rebuild = true;
+    env_opts.scan_dlls = false;
+
+    ScanStats env_stats;
+    REQUIRE(catalog.Scan(env_opts, &env_stats, &error));
+    CHECK(error.empty());
+    CHECK(env_stats.warnings.empty());
+    CHECK(env_stats.files_scanned == 3u);  // 2 CATNls + CATEnv txt
+
+    const auto env_header = catalog.GetByHeaderId("CATTestHeader");
+    REQUIRE(env_header.has_value());
+    CHECK(env_header->title_en == "Pad");
+    CHECK(env_header->title_zh == "凸台");
+    CHECK_FALSE(catalog.GetByHeaderId("CATJapaneseOnlyHeader").has_value());
+}

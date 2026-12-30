@@ -647,6 +647,29 @@ bool IsChineseDirPath(const std::string& utf8_path) {
     return false;
 }
 
+bool IsSkippedLanguageSubdir(std::string_view dir_name) {
+    const std::string lower = ToLowerAscii(dir_name);
+    return lower == "french" ||
+           lower == "german" ||
+           lower == "italian" ||
+           lower == "japanese" ||
+           lower == "korean" ||
+           lower == "russian" ||
+           lower == "czech" ||
+           lower == "polish" ||
+           lower == "spanish" ||
+           lower == "portuguese" ||
+           lower == "brazilian_portuguese" ||
+           lower == "traditional_chinese" ||
+           lower == "hungarian" ||
+           lower == "swedish" ||
+           lower == "turkish" ||
+           lower == "dutch" ||
+           lower == "norwegian" ||
+           lower == "finnish" ||
+           lower == "danish";
+}
+
 std::string WorkbenchFromPath(const std::string& utf8_path) {
     std::string stem = FileNameFromPath(utf8_path);
     const std::size_t dot = stem.find_last_of('.');
@@ -2068,6 +2091,7 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
     std::set<std::tuple<std::string, std::string, std::string>> seen_shortcuts;
     std::set<std::string> seen_files;
     std::set<std::string> seen_roots;
+    std::set<std::string> seen_walked_dirs;
 
     auto process_file = [&](const std::string& path_utf8) {
         const std::string file_name = FileNameFromPath(path_utf8);
@@ -2184,6 +2208,17 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         stats.scanned_roots.push_back(root);
 
         auto walk_dir = [&](const std::filesystem::path& dir_path) {
+            std::string norm_dir = WideToUtf8(dir_path.lexically_normal().wstring());
+            if (!norm_dir.empty()) {
+                std::replace(norm_dir.begin(), norm_dir.end(), '\\', '/');
+                while (norm_dir.size() > 1u && norm_dir.back() == '/') {
+                    norm_dir.pop_back();
+                }
+                norm_dir = ToLowerAscii(norm_dir);
+                if (!seen_walked_dirs.insert(norm_dir).second) {
+                    return;
+                }
+            }
             std::error_code walk_ec;
             std::filesystem::recursive_directory_iterator it(
                 dir_path,
@@ -2201,6 +2236,16 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
                     const std::string dir_utf8 = WideToUtf8(it->path().wstring());
                     if (!dir_utf8.empty() && IsCatiaDocumentationPath(dir_utf8)) {
                         stats.warnings.push_back("Skipped documentation path (compliance): " + dir_utf8);
+                        it.disable_recursion_pending();
+                        it.increment(walk_ec);
+                        if (walk_ec) {
+                            stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + walk_ec.message());
+                            break;
+                        }
+                        continue;
+                    }
+                    const std::string leaf_name = WideToUtf8(it->path().filename().wstring());
+                    if (IsSkippedLanguageSubdir(leaf_name)) {
                         it.disable_recursion_pending();
                         it.increment(walk_ec);
                         if (walk_ec) {

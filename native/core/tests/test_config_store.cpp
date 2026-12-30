@@ -1248,3 +1248,402 @@ TEST_CASE("config_store: config.patch switches config_dir and sanitizes unsafe c
     }
 }
 
+TEST_CASE("config_store: fresh config seeds all Phase 6B sections with schema defaults") {
+    TempDirGuard tmp("defaults_6b");
+    const std::string cfg_dir = tmp.SubPath("store");
+
+    uclc::config::ConfigStore store(cfg_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    CHECK_FALSE(store.MigratedFromV3());
+
+    const auto doc = uclc::config::LoadJsonFileStrict(store.ConfigJsonPath(), &err);
+    REQUIRE(doc != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(doc.get());
+    CHECK(yyjson_get_int(yyjson_obj_get(root, "schema_version")) == 2);
+
+    yyjson_val* auto_ime = yyjson_obj_get(root, "AutoIME");
+    REQUIRE(yyjson_is_obj(auto_ime));
+    CHECK(yyjson_get_int(yyjson_obj_get(auto_ime, "Enabled")) == 1);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(auto_ime, "AUTOCAD"))) == "ACAD.exe");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(auto_ime, "CATIA"))) == "CNEXT.exe");
+
+    yyjson_val* catia_engine = yyjson_obj_get(root, "CATIAEngine");
+    REQUIRE(yyjson_is_obj(catia_engine));
+    CHECK(yyjson_obj_size(catia_engine) == 5u);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "Mode"))) == "legacy");
+    CHECK(yyjson_get_int(yyjson_obj_get(catia_engine, "UseCOM")) == 0);
+    CHECK(yyjson_get_int(yyjson_obj_get(catia_engine, "UseCOMWorkbench")) == 1);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "BifrostModule"))).empty());
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "BifrostSymbol"))).empty());
+
+    yyjson_val* mbutton = yyjson_obj_get(root, "CatiaMButton");
+    REQUIRE(yyjson_is_obj(mbutton));
+    CHECK(yyjson_get_int(yyjson_obj_get(mbutton, "Enabled")) == 0);
+
+    yyjson_val* calculator = yyjson_obj_get(root, "Calculator");
+    REQUIRE(yyjson_is_obj(calculator));
+    CHECK(yyjson_obj_size(calculator) == 2u);
+    CHECK(yyjson_get_int(yyjson_obj_get(calculator, "Enabled")) == 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(calculator, "Hotkey"))).empty());
+
+    yyjson_val* volume = yyjson_obj_get(root, "Volume");
+    REQUIRE(yyjson_is_obj(volume));
+    CHECK(yyjson_get_int(yyjson_obj_get(volume, "Enabled")) == 0);
+
+    yyjson_val* win_wheel = yyjson_obj_get(root, "WinWheel");
+    REQUIRE(yyjson_is_obj(win_wheel));
+    CHECK(yyjson_get_int(yyjson_obj_get(win_wheel, "Enabled")) == 1);
+
+    yyjson_val* updater = yyjson_obj_get(root, "Updater");
+    REQUIRE(yyjson_is_obj(updater));
+    CHECK(yyjson_get_int(yyjson_obj_get(updater, "Enabled")) == 1);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(updater, "Channel"))) == "Release");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(updater, "SkippedVersion"))).empty());
+
+    yyjson_val* actions = yyjson_obj_get(root, "Actions");
+    REQUIRE(yyjson_is_obj(actions));
+    yyjson_val* states = yyjson_obj_get(actions, "States");
+    REQUIRE(yyjson_is_obj(states));
+    CHECK(yyjson_obj_size(states) == 0u);
+    yyjson_val* disabled = yyjson_obj_get(actions, "Disabled");
+    REQUIRE(yyjson_is_arr(disabled));
+    CHECK(yyjson_arr_size(disabled) == 0u);
+
+    yyjson_val* window_rules = yyjson_obj_get(root, "WindowRules");
+    REQUIRE(yyjson_is_arr(window_rules));
+    CHECK(yyjson_arr_size(window_rules) == 0u);
+
+    // Reload keeps the same defaults without re-migrating.
+    uclc::config::ConfigStore store2(cfg_dir);
+    REQUIRE(store2.Load(&err));
+    CHECK_FALSE(store2.MigratedFromV3());
+    const auto doc2 = uclc::config::LoadJsonFileStrict(store2.ConfigJsonPath(), &err);
+    REQUIRE(doc2 != nullptr);
+    yyjson_val* root2 = yyjson_doc_get_root(doc2.get());
+    CHECK(yyjson_obj_size(yyjson_obj_get(root2, "CATIAEngine")) == 5u);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(yyjson_obj_get(root2, "Updater"), "SkippedVersion"))).empty());
+}
+
+TEST_CASE("config_store: Phase 6B section values round-trip through config.patch and reload") {
+    TempDirGuard tmp("roundtrip_6b");
+    const std::string cfg_dir = tmp.SubPath("store");
+
+    uclc::config::ConfigStore store(cfg_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    auto dispatcher = MakeDispatcherWithStore(store);
+
+    const auto patch_res = dispatcher->Dispatch(R"({
+        "jsonrpc":"2.0",
+        "method":"config.patch",
+        "params":{
+            "sync":{
+                "AutoIME":{"Enabled":0,"CUSTOM":"custom.exe"},
+                "CATIAEngine":{"Mode":"com","UseCOM":1,"UseCOMWorkbench":0,"BifrostModule":"bifrost.dll","BifrostSymbol":"Run"},
+                "CatiaMButton":{"Enabled":1},
+                "Calculator":{"Enabled":1,"Hotkey":"Ctrl+Alt+C"},
+                "Volume":{"Enabled":1},
+                "WinWheel":{"Enabled":0},
+                "Updater":{"SkippedVersion":"v3.3.0"},
+                "Actions":{"States":{"CmdA":1,"CmdB":0},"Disabled":["CmdB"]},
+                "WindowRules":[{"id":"r1","label":"Rule 1","exe":"app.exe","class_raw":"Cls","title_raw":"Title"}]
+            }
+        },
+        "id":100
+    })");
+    REQUIRE(patch_res.response_json.has_value());
+    const auto patch_doc = ParseJson(*patch_res.response_json);
+    REQUIRE(yyjson_obj_get(yyjson_doc_get_root(patch_doc.get()), "error") == nullptr);
+
+    uclc::config::ConfigStore reloaded(cfg_dir);
+    REQUIRE(reloaded.Load(&err));
+    const auto disk = uclc::config::LoadJsonFileStrict(reloaded.ConfigJsonPath(), &err);
+    REQUIRE(disk != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(disk.get());
+
+    yyjson_val* auto_ime = yyjson_obj_get(root, "AutoIME");
+    REQUIRE(yyjson_is_obj(auto_ime));
+    CHECK(yyjson_get_int(yyjson_obj_get(auto_ime, "Enabled")) == 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(auto_ime, "CUSTOM"))) == "custom.exe");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(auto_ime, "AUTOCAD"))) == "ACAD.exe");
+
+    yyjson_val* catia_engine = yyjson_obj_get(root, "CATIAEngine");
+    REQUIRE(yyjson_is_obj(catia_engine));
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "Mode"))) == "com");
+    CHECK(yyjson_get_int(yyjson_obj_get(catia_engine, "UseCOM")) == 1);
+    CHECK(yyjson_get_int(yyjson_obj_get(catia_engine, "UseCOMWorkbench")) == 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "BifrostModule"))) == "bifrost.dll");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "BifrostSymbol"))) == "Run");
+
+    CHECK(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(root, "CatiaMButton"), "Enabled")) == 1);
+    yyjson_val* calculator = yyjson_obj_get(root, "Calculator");
+    CHECK(yyjson_get_int(yyjson_obj_get(calculator, "Enabled")) == 1);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(calculator, "Hotkey"))) == "Ctrl+Alt+C");
+    CHECK(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(root, "Volume"), "Enabled")) == 1);
+    CHECK(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(root, "WinWheel"), "Enabled")) == 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(yyjson_obj_get(root, "Updater"), "SkippedVersion"))) == "v3.3.0");
+
+    yyjson_val* actions = yyjson_obj_get(root, "Actions");
+    REQUIRE(yyjson_is_obj(actions));
+    yyjson_val* states = yyjson_obj_get(actions, "States");
+    CHECK(yyjson_get_int(yyjson_obj_get(states, "CmdA")) == 1);
+    CHECK(yyjson_get_int(yyjson_obj_get(states, "CmdB")) == 0);
+    yyjson_val* disabled = yyjson_obj_get(actions, "Disabled");
+    REQUIRE(yyjson_is_arr(disabled));
+    REQUIRE(yyjson_arr_size(disabled) == 1u);
+    CHECK(std::string_view(yyjson_get_str(yyjson_arr_get(disabled, 0))) == "CmdB");
+
+    yyjson_val* rules = yyjson_obj_get(root, "WindowRules");
+    REQUIRE(yyjson_is_arr(rules));
+    REQUIRE(yyjson_arr_size(rules) == 1u);
+    yyjson_val* rule = yyjson_arr_get(rules, 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "id"))) == "r1");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "label"))) == "Rule 1");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "exe"))) == "app.exe");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "class_raw"))) == "Cls");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "title_raw"))) == "Title");
+}
+
+TEST_CASE("config_store: v3 migration maps stray Debug and preserves Phase 6B sections without resurrecting rules") {
+    TempDirGuard tmp("v3_6b");
+    const std::string cfg_dir = tmp.SubPath("legacy");
+
+    const std::string legacy_config_raw =
+        "{\n"
+        "  \"\xE9\x80\x9A\xE7\x94\xA8\": {\n"
+        "    \"Debug\": 1,\n"
+        "    \"EmptySpaceMode\": \"ctrl_y\",\n"
+        "    \"AntiStickyDelay\": 20,\n"
+        "    \"EnterMode\": \"scheme_b\"\n"
+        "  },\n"
+        "  \"CATIAEngine\": {\n"
+        "    \"Mode\": \"com\",\n"
+        "    \"UseCOM\": 1,\n"
+        "    \"UseCOMWorkbench\": 0,\n"
+        "    \"BifrostModule\": \"mod.dll\",\n"
+        "    \"BifrostSymbol\": \"Sym\",\n"
+        "    \"ExtraKey\": 42\n"
+        "  },\n"
+        "  \"Actions\": { \"States\": { \"CmdA\": 1, \"CmdB\": 0 }, \"Disabled\": [\"CmdB\"] },\n"
+        "  \"WindowRules\": [ { \"id\": \"r1\", \"label\": \"Rule\", \"exe\": \"x.exe\", \"class_raw\": \"C\", \"title_raw\": \"T\" } ],\n"
+        "  \"AutoIME\": { \"Enabled\": 0, \"AUTOCAD\": \"MYACAD.EXE\" }\n"
+        "}\n";
+    WriteRawBytes(cfg_dir + R"(\config.json)", legacy_config_raw);
+
+    uclc::config::ConfigStore store(cfg_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    CHECK(store.MigratedFromV3());
+
+    const auto disk = uclc::config::LoadJsonFileStrict(cfg_dir + R"(\config.json)", &err);
+    REQUIRE(disk != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(disk.get());
+
+    CHECK(yyjson_obj_get(root, "\xE9\x80\x9A\xE7\x94\xA8") == nullptr);
+    yyjson_val* general = yyjson_obj_get(root, "general");
+    REQUIRE(yyjson_is_obj(general));
+    CHECK(yyjson_get_int(yyjson_obj_get(general, "debug")) == 1);
+    CHECK(yyjson_obj_get(general, "Debug") == nullptr);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(general, "empty_space_mode"))) == "ctrl_y");
+    CHECK(yyjson_get_int(yyjson_obj_get(general, "anti_sticky_delay")) == 20);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(general, "enter_mode"))) == "scheme_b");
+
+    yyjson_val* catia_engine = yyjson_obj_get(root, "CATIAEngine");
+    REQUIRE(yyjson_is_obj(catia_engine));
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "Mode"))) == "com");
+    CHECK(yyjson_get_int(yyjson_obj_get(catia_engine, "UseCOM")) == 1);
+    CHECK(yyjson_get_int(yyjson_obj_get(catia_engine, "UseCOMWorkbench")) == 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "BifrostModule"))) == "mod.dll");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(catia_engine, "BifrostSymbol"))) == "Sym");
+    CHECK(yyjson_get_int(yyjson_obj_get(catia_engine, "ExtraKey")) == 42);
+
+    yyjson_val* actions = yyjson_obj_get(root, "Actions");
+    REQUIRE(yyjson_is_obj(actions));
+    CHECK(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(actions, "States"), "CmdA")) == 1);
+    CHECK(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(actions, "States"), "CmdB")) == 0);
+    yyjson_val* disabled = yyjson_obj_get(actions, "Disabled");
+    REQUIRE(yyjson_is_arr(disabled));
+    REQUIRE(yyjson_arr_size(disabled) == 1u);
+    CHECK(std::string_view(yyjson_get_str(yyjson_arr_get(disabled, 0))) == "CmdB");
+
+    yyjson_val* rules = yyjson_obj_get(root, "WindowRules");
+    REQUIRE(yyjson_is_arr(rules));
+    REQUIRE(yyjson_arr_size(rules) == 1u);
+    yyjson_val* rule = yyjson_arr_get(rules, 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "id"))) == "r1");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "label"))) == "Rule");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(rule, "exe"))) == "x.exe");
+
+    yyjson_val* auto_ime = yyjson_obj_get(root, "AutoIME");
+    REQUIRE(yyjson_is_obj(auto_ime));
+    CHECK(yyjson_get_int(yyjson_obj_get(auto_ime, "Enabled")) == 0);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(auto_ime, "AUTOCAD"))) == "MYACAD.EXE");
+    CHECK(yyjson_obj_get(auto_ime, "CATIA") == nullptr);
+}
+
+TEST_CASE("config_store: config.patch canonicalizes legacy 通用 and UserConf aliases") {
+    TempDirGuard tmp("patch_legacy_alias");
+    const std::string cfg_dir = tmp.SubPath("store");
+
+    uclc::config::ConfigStore store(cfg_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    auto dispatcher = MakeDispatcherWithStore(store);
+
+    const std::string req = std::string(R"({"jsonrpc":"2.0","method":"config.patch","params":{"sync":{)") +
+        "\"\xE9\x80\x9A\xE7\x94\xA8\":{\"Debug\":1,\"EmptySpaceMode\":\"ctrl_y\",\"AntiStickyDelay\":15,\"EnterMode\":\"scheme_c\"}," +
+        "\"UserConf\":{\"\xE5\x91\xBD\xE4\xBB\xA4\xE9\x85\x8D\xE7\xBD\xAE\":\"my_cmds.json\"}" +
+        R"(}},"id":1})";
+    const auto patch_res = dispatcher->Dispatch(req);
+    REQUIRE(patch_res.response_json.has_value());
+    const auto patch_doc = ParseJson(*patch_res.response_json);
+    REQUIRE(yyjson_obj_get(yyjson_doc_get_root(patch_doc.get()), "error") == nullptr);
+
+    uclc::config::ConfigStore reloaded(cfg_dir);
+    REQUIRE(reloaded.Load(&err));
+    const auto disk = uclc::config::LoadJsonFileStrict(reloaded.ConfigJsonPath(), &err);
+    REQUIRE(disk != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(disk.get());
+
+    CHECK(yyjson_obj_get(root, "\xE9\x80\x9A\xE7\x94\xA8") == nullptr);
+    CHECK(yyjson_obj_get(root, "UserConf") == nullptr);
+    yyjson_val* general = yyjson_obj_get(root, "general");
+    REQUIRE(yyjson_is_obj(general));
+    CHECK(yyjson_get_int(yyjson_obj_get(general, "debug")) == 1);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(general, "empty_space_mode"))) == "ctrl_y");
+    CHECK(yyjson_get_int(yyjson_obj_get(general, "anti_sticky_delay")) == 15);
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(general, "enter_mode"))) == "scheme_c");
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(yyjson_obj_get(root, "user_conf"), "commands_file"))) ==
+          "my_cmds.json");
+}
+
+TEST_CASE("config_store: config.patch replace AutoIME deletes rules permanently across reload") {
+    TempDirGuard tmp("replace_autoime");
+    const std::string cfg_dir = tmp.SubPath("store");
+
+    uclc::config::ConfigStore store(cfg_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    auto dispatcher = MakeDispatcherWithStore(store);
+
+    const auto patch_res = dispatcher->Dispatch(R"({
+        "jsonrpc":"2.0",
+        "method":"config.patch",
+        "params":{"sync":{"AutoIME":{"Enabled":1}},"replace":["AutoIME"]},
+        "id":1
+    })");
+    REQUIRE(patch_res.response_json.has_value());
+    const auto patch_doc = ParseJson(*patch_res.response_json);
+    REQUIRE(yyjson_obj_get(yyjson_doc_get_root(patch_doc.get()), "error") == nullptr);
+    yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(patch_doc.get()), "result");
+    yyjson_val* sync_obj = yyjson_obj_get(result, "sync");
+    yyjson_val* auto_ime = yyjson_obj_get(sync_obj, "AutoIME");
+    REQUIRE(yyjson_is_obj(auto_ime));
+    CHECK(yyjson_get_int(yyjson_obj_get(auto_ime, "Enabled")) == 1);
+    CHECK(yyjson_obj_get(auto_ime, "AUTOCAD") == nullptr);
+    CHECK(yyjson_obj_get(auto_ime, "CATIA") == nullptr);
+
+    uclc::config::ConfigStore reloaded(cfg_dir);
+    REQUIRE(reloaded.Load(&err));
+    CHECK_FALSE(reloaded.MigratedFromV3());
+    const auto disk = uclc::config::LoadJsonFileStrict(reloaded.ConfigJsonPath(), &err);
+    REQUIRE(disk != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(disk.get());
+    yyjson_val* disk_auto = yyjson_obj_get(root, "AutoIME");
+    REQUIRE(yyjson_is_obj(disk_auto));
+    CHECK(yyjson_get_int(yyjson_obj_get(disk_auto, "Enabled")) == 1);
+    CHECK(yyjson_obj_get(disk_auto, "AUTOCAD") == nullptr);
+    CHECK(yyjson_obj_get(disk_auto, "CATIA") == nullptr);
+    // Unrelated sections remain intact.
+    CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(yyjson_obj_get(root, "CATIAEngine"), "Mode"))) == "legacy");
+}
+
+TEST_CASE("config_store: config.patch replace Actions deletes omitted States keys and persists") {
+    TempDirGuard tmp("replace_actions");
+    const std::string cfg_dir = tmp.SubPath("store");
+
+    uclc::config::ConfigStore store(cfg_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    auto dispatcher = MakeDispatcherWithStore(store);
+
+    // Seed two action states.
+    {
+        const auto res = dispatcher->Dispatch(R"({
+            "jsonrpc":"2.0",
+            "method":"config.patch",
+            "params":{"sync":{"Actions":{"States":{"CmdA":1,"CmdB":1},"Disabled":["CmdB"]}}},
+            "id":1
+        })");
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(yyjson_obj_get(yyjson_doc_get_root(doc.get()), "error") == nullptr);
+    }
+
+    // Replace Actions wholesale; CmdB is omitted and must be deleted.
+    {
+        const auto res = dispatcher->Dispatch(R"({
+            "jsonrpc":"2.0",
+            "method":"config.patch",
+            "params":{"sync":{"Actions":{"States":{"CmdA":1}}},"replace":["Actions"]},
+            "id":2
+        })");
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(yyjson_obj_get(yyjson_doc_get_root(doc.get()), "error") == nullptr);
+    }
+
+    uclc::config::ConfigStore reloaded(cfg_dir);
+    REQUIRE(reloaded.Load(&err));
+    const auto disk = uclc::config::LoadJsonFileStrict(reloaded.ConfigJsonPath(), &err);
+    REQUIRE(disk != nullptr);
+    yyjson_val* root = yyjson_doc_get_root(disk.get());
+    yyjson_val* actions = yyjson_obj_get(root, "Actions");
+    REQUIRE(yyjson_is_obj(actions));
+    yyjson_val* states = yyjson_obj_get(actions, "States");
+    REQUIRE(yyjson_is_obj(states));
+    CHECK(yyjson_get_int(yyjson_obj_get(states, "CmdA")) == 1);
+    CHECK(yyjson_obj_get(states, "CmdB") == nullptr);
+    CHECK(yyjson_obj_size(states) == 1u);
+    yyjson_val* disabled = yyjson_obj_get(actions, "Disabled");
+    REQUIRE(yyjson_is_arr(disabled));
+    CHECK(yyjson_arr_size(disabled) == 0u);
+}
+
+TEST_CASE("config_store: config.patch rejects invalid replace params and leaves disk untouched") {
+    TempDirGuard tmp("replace_invalid");
+    const std::string cfg_dir = tmp.SubPath("store");
+
+    uclc::config::ConfigStore store(cfg_dir);
+    std::string err;
+    REQUIRE(store.Load(&err));
+    auto dispatcher = MakeDispatcherWithStore(store);
+
+    const std::string before = ReadRawBytes(store.ConfigJsonPath());
+    const std::vector<std::string> bad_requests = {
+        R"({"jsonrpc":"2.0","method":"config.patch","params":{"sync":{"general":{"debug":1}},"replace":"AutoIME"},"id":1})",
+        R"({"jsonrpc":"2.0","method":"config.patch","params":{"sync":{"general":{"debug":1}},"replace":{"AutoIME":true}},"id":2})",
+        R"({"jsonrpc":"2.0","method":"config.patch","params":{"sync":{"general":{"debug":1}},"replace":["AutoIME",""]},"id":3})",
+        R"({"jsonrpc":"2.0","method":"config.patch","params":{"sync":{"general":{"debug":1}},"replace":["AutoIME",5]},"id":4})",
+        R"({"jsonrpc":"2.0","method":"config.patch","params":{"sync":{"general":{"debug":1}},"replace":["   "]},"id":5})"
+    };
+    for (const auto& req : bad_requests) {
+        const auto res = dispatcher->Dispatch(req);
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        yyjson_val* error = yyjson_obj_get(root, "error");
+        REQUIRE(yyjson_is_obj(error));
+        CHECK(yyjson_get_int(yyjson_obj_get(error, "code")) == uclc::rpc::kInvalidParams);
+        CHECK(yyjson_obj_get(root, "result") == nullptr);
+        CHECK(ReadRawBytes(store.ConfigJsonPath()) == before);
+    }
+
+    // In-memory state is also untouched.
+    const auto get_res = dispatcher->Dispatch(R"({"jsonrpc":"2.0","method":"config.get","id":6})");
+    REQUIRE(get_res.response_json.has_value());
+    const auto get_doc = ParseJson(*get_res.response_json);
+    yyjson_val* eff = yyjson_obj_get(yyjson_obj_get(yyjson_doc_get_root(get_doc.get()), "result"), "effective");
+    CHECK(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(eff, "general"), "debug")) == 0);
+}
+

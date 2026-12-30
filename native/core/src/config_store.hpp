@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "json_rpc.hpp"
 #include "yyjson.h"
@@ -84,6 +85,7 @@ public:
     yyjson_mut_val* BuildConfigGetResult(yyjson_mut_doc* out_doc) const;
 
     // Patches sync and/or local layers with normalization, anti-backflow enforcement,
+    // optional wholesale top-level sync section replacement ('replace_sections'),
     // atomic disk writes, and transactional rollback on failure.
     bool PatchConfig(
         const yyjson_val* sync_patch,
@@ -91,7 +93,8 @@ public:
         yyjson_mut_doc* out_doc,
         yyjson_mut_val** out_result,
         int* out_rpc_error_code = nullptr,
-        std::string* err = nullptr
+        std::string* err = nullptr,
+        const std::vector<std::string>& replace_sections = {}
     );
 
     // Updater state (replaces legacy .state; persisted under local.json["updater_state"]).

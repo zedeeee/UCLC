@@ -102,12 +102,21 @@ ShowUpdateGUI(latestVersion, currentVersion, releaseNotes, downloadUrl, parentGu
         try SendMessage(0x00B1, 0, 0, UpdateGUI.instance.edit_notes.Hwnd)
         return
     }
+    dlg := UpdateGUI(latestVersion, currentVersion, releaseNotes, downloadUrl, parentGui)
     if (parentGui)
         try parentGui.Opt("+Disabled")
-    UpdateGUI.instance := UpdateGUI(latestVersion, currentVersion, releaseNotes, downloadUrl, parentGui)
-    UpdateGUI.instance.Show("w660 h500 Center")
-    try UpdateGUI.instance.btn_download.Focus()
-    try SendMessage(0x00B1, 0, 0, UpdateGUI.instance.edit_notes.Hwnd)
+    UpdateGUI.instance := dlg
+    try {
+        dlg.Show("w660 h500 Center")
+        try dlg.btn_download.Focus()
+        try SendMessage(0x00B1, 0, 0, dlg.edit_notes.Hwnd)
+    } catch Error as err {
+        if (parentGui)
+            try parentGui.Opt("-Disabled")
+        UpdateGUI.instance := ""
+        try dlg.Destroy()
+        throw err
+    }
 }
 
 class ManualMarkGUI extends Gui {
@@ -315,8 +324,17 @@ ShowKnowledgeManagerGUI(parentGui := "") {
         KnowledgeManagerGUI.instance.Show()
         return
     }
+    dlg := KnowledgeManagerGUI(parentGui)
     if (parentGui)
         try parentGui.Opt("+Disabled")
-    KnowledgeManagerGUI.instance := KnowledgeManagerGUI(parentGui)
-    KnowledgeManagerGUI.instance.Show("w600 h350 Center")
+    KnowledgeManagerGUI.instance := dlg
+    try {
+        dlg.Show("w600 h350 Center")
+    } catch Error as err {
+        if (parentGui)
+            try parentGui.Opt("-Disabled")
+        KnowledgeManagerGUI.instance := ""
+        try dlg.Destroy()
+        throw err
+    }
 }

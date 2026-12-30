@@ -15,6 +15,7 @@ class CommandsPage extends ISettingsPage {
         this.active_input_hook := ""
         this.ih := ""
         this.focused_ctrl := ""
+        this._is_active := false
         this.is_rendering := false
         this.is_validating := false
         this._loading_settings := false
@@ -233,6 +234,8 @@ class CommandsPage extends ISettingsPage {
                 this.gui := shell.gui
         }
 
+        this._StopInputHook()
+        this._CancelBlurTimer()
         this.current_selected_cmd := ""
         this.current_selected_wb := ""
         this.current_selected_item := 0
@@ -248,7 +251,6 @@ class CommandsPage extends ISettingsPage {
         this.hotkey_edits := []
         this._pending_move_origins := Map()
 
-        this._StopInputHook()
         this._loading_settings := true
         try {
             this._RefreshWorkbenchIds()
@@ -1245,19 +1247,57 @@ class CommandsPage extends ISettingsPage {
         this.RefreshAliasHotkeyBtnStates()
     }
 
+    OnActivate(shell) {
+        if IsObject(shell) {
+            this.shell := shell
+            if HasProp(shell, "model")
+                this.model := shell.model
+        }
+        this._is_active := true
+    }
+
+    OnDeactivate(shell) {
+        if IsObject(shell) {
+            this.shell := shell
+            if HasProp(shell, "model")
+                this.model := shell.model
+        }
+        this._is_active := false
+        this._StopInputHook()
+        this._CancelBlurTimer()
+        this.focused_ctrl := ""
+        try this.SaveInputsToCurrentCmd()
+    }
+
+    _CancelBlurTimer() {
+        if (this.HasProp("_blur_timer_fn") && this._blur_timer_fn)
+            try SetTimer(this._blur_timer_fn, 0)
+    }
+
+    SyncDraft() {
+        this._StopInputHook()
+        this._CancelBlurTimer()
+        if (this.HasProp("is_rendering") && this.is_rendering)
+            return
+        if (this._GetSelectedItemId())
+            try this.SaveInputsToCurrentCmd()
+    }
+
     _StopInputHook() {
         hook := ""
         if (this.HasProp("active_input_hook") && this.active_input_hook)
             hook := this.active_input_hook
         else if (this.HasProp("ih") && this.ih)
             hook := this.ih
-        if IsObject(hook)
-            try hook.Stop()
         this.active_input_hook := ""
         this.ih := ""
+        this.focused_ctrl := ""
+        if IsObject(hook)
+            try hook.Stop()
     }
 
     OnHotkeyFocus(idx, GuiCtrlObj, *) {
+        this.focused_ctrl := ""
         this._StopInputHook()
         this.focused_ctrl := GuiCtrlObj
         ih := InputHook("L1 M")
@@ -1270,9 +1310,9 @@ class CommandsPage extends ISettingsPage {
     }
 
     OnHotkeyLoseFocus(idx, GuiCtrlObj, *) {
-        this._StopInputHook()
         if (this.focused_ctrl == GuiCtrlObj)
             this.focused_ctrl := ""
+        this._StopInputHook()
         this.ValidateFieldLoseFocus("hotkey", idx, GuiCtrlObj)
     }
 
@@ -1286,12 +1326,13 @@ class CommandsPage extends ISettingsPage {
             this.active_input_hook := ""
             this.ih := ""
         }
+        restart := (this._is_active && this.focused_ctrl == GuiCtrlObj)
         if (ih.EndReason = "EndKey") {
             key := ih.EndKey
             if (key = "Backspace" || key = "Delete") {
                 GuiCtrlObj.Value := ""
             } else if (key = "Escape" || key = "Tab" || key = "Enter" || key = "NumpadEnter") {
-                ; pass
+                restart := false
             } else {
                 if (StrLen(key) == 1)
                     key := StrUpper(key)
@@ -1308,7 +1349,7 @@ class CommandsPage extends ISettingsPage {
             }
             this.OnHotkeyChange(idx, GuiCtrlObj)
         }
-        if (this.focused_ctrl == GuiCtrlObj)
+        if (restart)
             this.OnHotkeyFocus(idx, GuiCtrlObj)
     }
 
@@ -1689,11 +1730,9 @@ class CommandsPage extends ISettingsPage {
     }
 
     Dispose() {
+        this._is_active := false
         this._StopInputHook()
-        if (this.HasProp("_blur_timer_fn") && this._blur_timer_fn) {
-            try SetTimer(this._blur_timer_fn, 0)
-            this._blur_timer_fn := ""
-        }
+        this._CancelBlurTimer()
         if (HasProp(this, "_pending_move_origins") && IsObject(this._pending_move_origins))
             this._pending_move_origins := Map()
         this.focused_ctrl := ""

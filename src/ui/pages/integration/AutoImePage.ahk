@@ -99,31 +99,39 @@ class AutoImePage extends ISettingsPage {
         this.gui.Opt("+Disabled")
         this._RegisterActiveModal(dlg.Hwnd)
 
-        dlg.Add("Text", "x20 y15 w350 h20 cBlue", "规则列表：当匹配的进程窗口激活时自动切换至英文")
-        lv_rules := dlg.Add("ListView", "x20 y40 w350 h200 Grid -Multi", ["软件名称", "进程名称 (exe)"])
-        lv_rules.ModifyCol(1, 140)
-        lv_rules.ModifyCol(2, 205)
+        try {
+            dlg.Add("Text", "x20 y15 w350 h20 cBlue", "规则列表：当匹配的进程窗口激活时自动切换至英文")
+            lv_rules := dlg.Add("ListView", "x20 y40 w350 h200 Grid -Multi", ["软件名称", "进程名称 (exe)"])
+            lv_rules.ModifyCol(1, 140)
+            lv_rules.ModifyCol(2, 205)
 
-        if AppSettings.config_obj.Has("AutoIME") {
-            for label, exe in AppSettings.config_obj["AutoIME"] {
-                if (label != "Enabled") {
-                    lv_rules.Add("", label, exe)
+            if AppSettings.config_obj.Has("AutoIME") {
+                for label, exe in AppSettings.config_obj["AutoIME"] {
+                    if (label != "Enabled") {
+                        lv_rules.Add("", label, exe)
+                    }
                 }
             }
+
+            btn_add := dlg.Add("Button", "x385 y40 w110 h28", "添加规则")
+            btn_del := dlg.Add("Button", "x385 y80 w110 h28", "删除规则")
+            btn_edit := dlg.Add("Button", "x385 y120 w110 h28", "修改规则")
+
+            link_guide := dlg.Add("Link", "x20 y255 w350 h20 cGray", "说明：需在 Windows 中已添加英文输入法（<a id=`"guide`">查看前提</a>）。")
+
+            btn_save_rules := dlg.Add("Button", "x385 y250 w110 h30 Default", "保存并关闭")
+        } catch Error as err {
+            try this.gui.Opt("-Disabled")
+            this._ClearActiveModal(dlg.Hwnd)
+            try dlg.Destroy()
+            this._ShowModal("打开输入法规则窗口失败：" . err.Message, "UCLC - 输入法自动切换", "Icon! 16", owner_hwnd)
+            return
         }
 
-        btn_add := dlg.Add("Button", "x385 y40 w110 h28", "添加规则")
-        btn_del := dlg.Add("Button", "x385 y80 w110 h28", "删除规则")
-        btn_edit := dlg.Add("Button", "x385 y120 w110 h28", "修改规则")
-
-        link_guide := dlg.Add("Link", "x20 y255 w350 h20 cGray", "说明：需在 Windows 中已添加英文输入法（<a id=`"guide`">查看前提</a>）。")
-
-        btn_save_rules := dlg.Add("Button", "x385 y250 w110 h30 Default", "保存并关闭")
-
         close_rules_dlg(*) {
-            this.gui.Opt("-Disabled")
+            try this.gui.Opt("-Disabled")
             this._ClearActiveModal(dlg.Hwnd)
-            dlg.Destroy()
+            try dlg.Destroy()
         }
 
         do_save_rules(*) {
@@ -186,16 +194,23 @@ class AutoImePage extends ISettingsPage {
             }
         }
 
-        btn_add.OnEvent("Click", do_add)
-        btn_edit.OnEvent("Click", do_edit)
-        btn_del.OnEvent("Click", do_del)
-        lv_rules.OnEvent("DoubleClick", do_edit)
-        link_guide.OnEvent("Click", (*) => this.OnShowImeGuide(dlg.Hwnd))
-        btn_save_rules.OnEvent("Click", do_save_rules)
-        dlg.OnEvent("Close", close_rules_dlg)
-        dlg.OnEvent("Escape", close_rules_dlg)
+        try {
+            btn_add.OnEvent("Click", do_add)
+            btn_edit.OnEvent("Click", do_edit)
+            btn_del.OnEvent("Click", do_del)
+            lv_rules.OnEvent("DoubleClick", do_edit)
+            link_guide.OnEvent("Click", (*) => this.OnShowImeGuide(dlg.Hwnd))
+            btn_save_rules.OnEvent("Click", do_save_rules)
+            dlg.OnEvent("Close", close_rules_dlg)
+            dlg.OnEvent("Escape", close_rules_dlg)
 
-        dlg.Show("w515 h300")
+            dlg.Show("w515 h300")
+        } catch Error as err {
+            try this.gui.Opt("-Disabled")
+            this._ClearActiveModal(dlg.Hwnd)
+            try dlg.Destroy()
+            this._ShowModal("打开输入法规则窗口失败：" . err.Message, "UCLC - 输入法自动切换", "Icon! 16", owner_hwnd)
+        }
     }
 
     show_auto_ime_modal(default_label := "", default_exe := "", edit_row := 0, target_lv := 0, parent_dlg := 0) {
@@ -209,23 +224,21 @@ class AutoImePage extends ISettingsPage {
             this.gui.Opt("+Disabled")
         this._RegisterActiveModal(dlg.Hwnd)
 
-        dlg.Add("Text", "x15 y20 w64 h20 Right", "软件名称:")
-        edit_label := dlg.Add("Edit", "x85 y16 w240 h24", default_label)
-
-        dlg.Add("Text", "x15 y55 w64 h20 Right", "进程名称:")
-        edit_exe := dlg.Add("Edit", "x85 y51 w240 h24 ReadOnly", default_exe)
-
-        btn_capture := dlg.Add("Button", "x85 y83 w240 h26", "指定目标程序")
+        edit_label := ""
+        edit_exe := ""
+        btn_capture := ""
+        btn_confirm := ""
+        btn_cancel := ""
 
         close_dlg(*) {
             if parent_dlg {
-                parent_dlg.Opt("-Disabled")
+                try parent_dlg.Opt("-Disabled")
                 this._RegisterActiveModal(parent_dlg.Hwnd)
             } else {
-                this.gui.Opt("-Disabled")
+                try this.gui.Opt("-Disabled")
                 this._ClearActiveModal(dlg.Hwnd)
             }
-            dlg.Destroy()
+            try dlg.Destroy()
         }
 
         do_capture(*) {
@@ -294,20 +307,40 @@ class AutoImePage extends ISettingsPage {
             close_dlg()
         }
 
-        btn_capture.OnEvent("Click", do_capture)
-        btn_confirm := dlg.Add("Button", "x85 y118 w110 h28 Default", "确认")
-        btn_cancel := dlg.Add("Button", "x215 y118 w110 h28", "取消")
+        try {
+            dlg.Add("Text", "x15 y20 w64 h20 Right", "软件名称:")
+            edit_label := dlg.Add("Edit", "x85 y16 w240 h24", default_label)
 
-        btn_confirm.OnEvent("Click", do_confirm)
-        btn_cancel.OnEvent("Click", close_dlg)
-        dlg.OnEvent("Close", close_dlg)
-        dlg.OnEvent("Escape", close_dlg)
+            dlg.Add("Text", "x15 y55 w64 h20 Right", "进程名称:")
+            edit_exe := dlg.Add("Edit", "x85 y51 w240 h24 ReadOnly", default_exe)
 
-        dlg.Show("w345 h158")
-        if (default_label == "")
-            edit_label.Focus()
-        else
-            btn_confirm.Focus()
+            btn_capture := dlg.Add("Button", "x85 y83 w240 h26", "指定目标程序")
+            btn_capture.OnEvent("Click", do_capture)
+            btn_confirm := dlg.Add("Button", "x85 y118 w110 h28 Default", "确认")
+            btn_cancel := dlg.Add("Button", "x215 y118 w110 h28", "取消")
+
+            btn_confirm.OnEvent("Click", do_confirm)
+            btn_cancel.OnEvent("Click", close_dlg)
+            dlg.OnEvent("Close", close_dlg)
+            dlg.OnEvent("Escape", close_dlg)
+
+            dlg.Show("w345 h158")
+            if (default_label == "")
+                edit_label.Focus()
+            else
+                btn_confirm.Focus()
+        } catch Error as err {
+            if parent_dlg {
+                try parent_dlg.Opt("-Disabled")
+                this._ClearActiveModal(dlg.Hwnd)
+                this._RegisterActiveModal(parent_dlg.Hwnd)
+            } else {
+                try this.gui.Opt("-Disabled")
+                this._ClearActiveModal(dlg.Hwnd)
+            }
+            try dlg.Destroy()
+            this._ShowModal("打开规则编辑窗口失败：" . err.Message, "UCLC - 输入法自动切换", "Icon! 16", owner_hwnd)
+        }
     }
 
     _GetOwnerHwnd() {

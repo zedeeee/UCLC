@@ -171,7 +171,31 @@ class CatiaEnginePage extends ISettingsPage {
                 "bifrost_module", AppSettings.CATIA_Bifrost_Module,
                 "bifrost_symbol", AppSettings.CATIA_Bifrost_Symbol
             ))
-            return (IsObject(res) && this._ReadField(res, "ok", false)) ? true : false
+            if (!IsObject(res) || !this._ReadField(res, "ok", false))
+                return false
+            data := this._ReadField(res, "data", "")
+            is_domain_reject := false
+            if (data is Map) {
+                is_domain_reject := data.Has("ok") && !data["ok"]
+            } else if (IsObject(data) && HasProp(data, "ok")) {
+                is_domain_reject := !data.ok
+            }
+            if (is_domain_reject) {
+                err_msg := ""
+                if (data is Map)
+                    err_msg := data.Has("error") ? String(data["error"]) : "catia.configure rejected"
+                else
+                    err_msg := HasProp(data, "error") ? String(data.error) : "catia.configure rejected"
+                if (err_msg == "")
+                    err_msg := "catia.configure rejected"
+                if (IsObject(this.shell) && HasMethod(this.shell, "SetStatus"))
+                    try this.shell.SetStatus("Core 配置同步失败：" . err_msg)
+                if IsSet(EventFlightRecorder) {
+                    try EventFlightRecorder.log("SETTINGS_CORE_SYNC", err_msg)
+                }
+                return { ok: false, error: err_msg }
+            }
+            return true
         } catch {
             return false
         }
@@ -316,34 +340,22 @@ class CatiaEnginePage extends ISettingsPage {
     OnOpenBifrostConfigModal(*) {
         dlg := Gui("+Owner" . this.view.Hwnd . " -MinimizeBox -MaximizeBox", "Bifrost 桥接参数配置")
         this.view.Opt("+Disabled")
-        UIFont.Apply(dlg)
+        if (IsObject(this.shell) && HasMethod(this.shell, "RegisterActiveModal"))
+            try this.shell.RegisterActiveModal(dlg.Hwnd)
 
-        ver := CATIAConnector.get_bifrost_version()
-        ver_line := ver != "" ? "Bifrost 版本：v" . ver : "未检测到 Bifrost64.dll"
-        dlg.Add("Text", "x20 y16 w380 c0055AA", ver_line)
-        dlg.Add("Text", "x20 y40 w380 c666666", "请输入目标进程内的 COM 工厂定位参数：")
-
-        dlg.Add("Text", "x20 y68 w380", "目标模块名 (Target Module):")
-        edit_mod := dlg.Add("Edit", "x20 y88 w380 h24", AppSettings.CATIA_Bifrost_Module)
-
-        dlg.Add("Text", "x20 y122 w380", "工厂符号名 (Factory Symbol):")
-        edit_sym := dlg.Add("Edit", "x20 y142 w380 h24", AppSettings.CATIA_Bifrost_Symbol)
-
-        btn_scan := dlg.Add("Button", "x20 y182 w110 h28", "查找参数...")
-        btn_scan.ToolTip := "从本机运行中的程序或文件夹中只读查找候选模块名与符号名"
-        btn_save := dlg.Add("Button", "x220 y182 w85 h28 Default", "保存")
-        btn_cancel := dlg.Add("Button", "x315 y182 w85 h28", "取消")
-
+        edit_mod := ""
+        edit_sym := ""
         closed := false
         close_modal(*) {
             if (closed)
                 return
             closed := true
-            this.view.Opt("-Disabled")
-            dlg.Destroy()
-            WinActivate(this.view.Hwnd)
+            try this.view.Opt("-Disabled")
+            if (IsObject(this.shell) && HasMethod(this.shell, "ClearActiveModal"))
+                try this.shell.ClearActiveModal(dlg.Hwnd)
+            try dlg.Destroy()
+            try WinActivate(this.view.Hwnd)
         }
-
         on_save(*) {
             mod_val := Trim(edit_mod.Value)
             sym_val := Trim(edit_sym.Value)
@@ -368,65 +380,103 @@ class CatiaEnginePage extends ISettingsPage {
             }
         }
 
-        btn_scan.OnEvent("Click", (*) => (
-            insts := CATIAConnector.enumerate_catia_instances(),
-            this.OnOpenPEFactoryFinderModal(dlg, edit_mod, edit_sym, insts.Length > 0 ? insts[1].pid : 0)
-        ))
-        btn_save.OnEvent("Click", on_save)
-        btn_cancel.OnEvent("Click", close_modal)
-        dlg.OnEvent("Close", close_modal)
-        dlg.OnEvent("Escape", close_modal)
+        try {
+            UIFont.Apply(dlg)
 
-        dlg.Show("w420 h226")
-        edit_mod.Focus()
+            ver := CATIAConnector.get_bifrost_version()
+            ver_line := ver != "" ? "Bifrost 版本：v" . ver : "未检测到 Bifrost64.dll"
+            dlg.Add("Text", "x20 y16 w380 c0055AA", ver_line)
+            dlg.Add("Text", "x20 y40 w380 c666666", "请输入目标进程内的 COM 工厂定位参数：")
+
+            dlg.Add("Text", "x20 y68 w380", "目标模块名 (Target Module):")
+            edit_mod := dlg.Add("Edit", "x20 y88 w380 h24", AppSettings.CATIA_Bifrost_Module)
+
+            dlg.Add("Text", "x20 y122 w380", "工厂符号名 (Factory Symbol):")
+            edit_sym := dlg.Add("Edit", "x20 y142 w380 h24", AppSettings.CATIA_Bifrost_Symbol)
+
+            btn_scan := dlg.Add("Button", "x20 y182 w110 h28", "查找参数...")
+            btn_scan.ToolTip := "从本机运行中的程序或文件夹中只读查找候选模块名与符号名"
+            btn_save := dlg.Add("Button", "x220 y182 w85 h28 Default", "保存")
+            btn_cancel := dlg.Add("Button", "x315 y182 w85 h28", "取消")
+
+            btn_scan.OnEvent("Click", (*) => (
+                insts := CATIAConnector.enumerate_catia_instances(),
+                this.OnOpenPEFactoryFinderModal(dlg, edit_mod, edit_sym, insts.Length > 0 ? insts[1].pid : 0)
+            ))
+            btn_save.OnEvent("Click", on_save)
+            btn_cancel.OnEvent("Click", close_modal)
+            dlg.OnEvent("Close", close_modal)
+            dlg.OnEvent("Escape", close_modal)
+
+            dlg.Show("w420 h226")
+            edit_mod.Focus()
+        } catch Error as err {
+            try this.view.Opt("-Disabled")
+            if (IsObject(this.shell) && HasMethod(this.shell, "ClearActiveModal"))
+                try this.shell.ClearActiveModal(dlg.Hwnd)
+            try dlg.Destroy()
+            this.ShowModalMsgBox("打开 Bifrost 参数配置窗口失败：" . err.Message, "错误", "Icon! 16", this.view.Hwnd)
+        }
     }
 
     OnOpenPEFactoryFinderModal(parent_dlg, edit_mod, edit_sym, preferred_pid := 0) {
         dlg := Gui("+Owner" . parent_dlg.Hwnd . " -MinimizeBox -MaximizeBox", "查找连接参数")
         parent_dlg.Opt("+Disabled")
-        UIFont.Apply(dlg)
+        if (IsObject(this.shell) && HasMethod(this.shell, "RegisterActiveModal"))
+            try this.shell.RegisterActiveModal(dlg.Hwnd)
 
-        ; 顶部引导语：关联上一层参数配置窗口
-        dlg.Add("Text", "x16 y12 w788 h18 c555555", "从本机查找「目标模块名」与「工厂符号名」，选中后自动填回「Bifrost 桥接参数配置」。")
+        try {
+            UIFont.Apply(dlg)
 
-        ; 条件区统一 3 列垂直对齐网格：标签 x16 | 输入 x118..702 | 操作按钮 x710..804
-        ; 同行控件统一 y 与 h24（Text 加 +0x200 垂直居中，Radio 显式 h24 与输入框中线对齐）
-        ; 两个 Radio 必须连续创建以归入同一 Win32 互斥组（紧随其后的控件加 Group 收尾）
-        rad_pid := dlg.Add("Radio", "x16 y40 w96 h24 Group Checked", "运行中的程序")
-        rad_offline := dlg.Add("Radio", "x16 y74 w96 h24", "本地文件夹")
+            ; 顶部引导语：关联上一层参数配置窗口
+            dlg.Add("Text", "x16 y12 w788 h18 c555555", "从本机查找「目标模块名」与「工厂符号名」，选中后自动填回「Bifrost 桥接参数配置」。")
 
-        ddl_proc := dlg.Add("DropDownList", "x118 y40 w486 Group Choose0")
-        edit_pid := dlg.Add("Edit", "x612 y40 w90 h24 Number", "")
-        edit_pid.ToolTip := "当前选中程序的进程号 (PID)，也可手动输入"
-        btn_refresh := dlg.Add("Button", "x710 y40 w94 h24", "刷新")
+            ; 条件区统一 3 列垂直对齐网格：标签 x16 | 输入 x118..702 | 操作按钮 x710..804
+            ; 同行控件统一 y 与 h24（Text 加 +0x200 垂直居中，Radio 显式 h24 与输入框中线对齐）
+            ; 两个 Radio 必须连续创建以归入同一 Win32 互斥组（紧随其后的控件加 Group 收尾）
+            rad_pid := dlg.Add("Radio", "x16 y40 w96 h24 Group Checked", "运行中的程序")
+            rad_offline := dlg.Add("Radio", "x16 y74 w96 h24", "本地文件夹")
 
-        edit_dir := dlg.Add("Edit", "x118 y74 w584 h24", "")
-        btn_browse := dlg.Add("Button", "x710 y74 w94 h24", "浏览...")
+            ddl_proc := dlg.Add("DropDownList", "x118 y40 w486 Group Choose0")
+            edit_pid := dlg.Add("Edit", "x612 y40 w90 h24 Number", "")
+            edit_pid.ToolTip := "当前选中程序的进程号 (PID)，也可手动输入"
+            btn_refresh := dlg.Add("Button", "x710 y40 w94 h24", "刷新")
 
-        dlg.Add("Text", "x34 y108 w78 h24 +0x200", "筛选词")
-        edit_kw := dlg.Add("Edit", "x118 y108 w160 h24", "Application")
-        edit_kw.ToolTip := "按接口类型名筛选，留空显示全部兼容项（默认通用词 Application）"
-        dlg.Add("Text", "x294 y108 w94 h24 +0x200", "组件名 (可选)")
-        edit_progid := dlg.Add("Edit", "x394 y108 w308 h24", "")
-        edit_progid.ToolTip := "仅离线模式可用：填写系统组件注册名 (ProgID)，未选文件夹时可自动定位"
-        btn_scan := dlg.Add("Button", "x710 y108 w94 h24 Default", "开始扫描")
+            edit_dir := dlg.Add("Edit", "x118 y74 w584 h24", "")
+            btn_browse := dlg.Add("Button", "x710 y74 w94 h24", "浏览...")
 
-        ; 细灰分隔线（SS_ETCHEDHORZ）划分条件区与结果区
-        dlg.Add("Text", "x16 y146 w788 h1 0x10")
+            dlg.Add("Text", "x34 y108 w78 h24 +0x200", "筛选词")
+            edit_kw := dlg.Add("Edit", "x118 y108 w160 h24", "Application")
+            edit_kw.ToolTip := "按接口类型名筛选，留空显示全部兼容项（默认通用词 Application）"
+            dlg.Add("Text", "x294 y108 w94 h24 +0x200", "组件名 (可选)")
+            edit_progid := dlg.Add("Edit", "x394 y108 w308 h24", "")
+            edit_progid.ToolTip := "仅离线模式可用：填写系统组件注册名 (ProgID)，未选文件夹时可自动定位"
+            btn_scan := dlg.Add("Button", "x710 y108 w94 h24 Default", "开始扫描")
 
-        status_txt := dlg.Add("Text", "x16 y156 w788 h18 c444444", "点击「开始扫描」，从所选程序或文件夹中只读查找候选参数。")
+            ; 细灰分隔线（SS_ETCHEDHORZ）划分条件区与结果区
+            dlg.Add("Text", "x16 y146 w788 h1 0x10")
 
-        lv := dlg.Add("ListView", "x16 y180 w788 h220 Grid -Multi", ["模块名", "常驻", "接口类型", "符号名"])
-        lv.ModifyCol(1, 135)
-        lv.ModifyCol(2, 86)
-        lv.ModifyCol(3, 130)
-        lv.ModifyCol(4, 430)
+            status_txt := dlg.Add("Text", "x16 y156 w788 h18 c444444", "点击「开始扫描」，从所选程序或文件夹中只读查找候选参数。")
 
-        dlg.Add("Text", "x16 y416 w466 h18 cB00020", "扫描本身仅只读；点「测试选中项」会在目标进程内调用所选符号。")
+            lv := dlg.Add("ListView", "x16 y180 w788 h220 Grid -Multi", ["模块名", "常驻", "接口类型", "符号名"])
+            lv.ModifyCol(1, 135)
+            lv.ModifyCol(2, 86)
+            lv.ModifyCol(3, 130)
+            lv.ModifyCol(4, 430)
 
-        btn_test := dlg.Add("Button", "x490 y410 w104 h28", "测试选中项")
-        btn_apply := dlg.Add("Button", "x602 y410 w100 h28", "填入并关闭")
-        btn_close := dlg.Add("Button", "x710 y410 w94 h28", "取消")
+            dlg.Add("Text", "x16 y416 w466 h18 cB00020", "扫描本身仅只读；点「测试选中项」会在目标进程内调用所选符号。")
+
+            btn_test := dlg.Add("Button", "x490 y410 w104 h28", "测试选中项")
+            btn_apply := dlg.Add("Button", "x602 y410 w100 h28", "填入并关闭")
+            btn_close := dlg.Add("Button", "x710 y410 w94 h28", "取消")
+        } catch Error as err {
+            try parent_dlg.Opt("-Disabled")
+            if (IsObject(this.shell) && HasMethod(this.shell, "ClearActiveModal"))
+                try this.shell.ClearActiveModal(dlg.Hwnd)
+            try dlg.Destroy()
+            this.ShowModalMsgBox("打开连接参数查找窗口失败：" . err.Message, "错误", "Icon! 16", parent_dlg.Hwnd)
+            return
+        }
 
         proc_list := []
         last_candidates := []
@@ -484,9 +534,11 @@ class CatiaEnginePage extends ISettingsPage {
             if (closed || scanning)
                 return
             closed := true
-            parent_dlg.Opt("-Disabled")
-            dlg.Destroy()
-            WinActivate(parent_dlg.Hwnd)
+            try parent_dlg.Opt("-Disabled")
+            if (IsObject(this.shell) && HasMethod(this.shell, "ClearActiveModal"))
+                try this.shell.ClearActiveModal(dlg.Hwnd)
+            try dlg.Destroy()
+            try WinActivate(parent_dlg.Hwnd)
         }
 
         apply_selected(*) {
@@ -657,22 +709,30 @@ class CatiaEnginePage extends ISettingsPage {
                 status_txt.Value := Format("测试完成：成功 {} / {} 个实例", res.ok_count, res.total)
         }
 
-        rad_pid.OnEvent("Click", sync_source_state)
-        rad_offline.OnEvent("Click", sync_source_state)
-        btn_refresh.OnEvent("Click", populate_procs)
-        ddl_proc.OnEvent("Change", on_proc_change)
-        btn_browse.OnEvent("Click", on_browse)
-        btn_scan.OnEvent("Click", on_scan)
-        btn_test.OnEvent("Click", on_test_selected)
-        btn_apply.OnEvent("Click", apply_selected)
-        lv.OnEvent("DoubleClick", apply_selected)
-        btn_close.OnEvent("Click", close_modal)
-        dlg.OnEvent("Close", close_modal)
-        dlg.OnEvent("Escape", close_modal)
+        try {
+            rad_pid.OnEvent("Click", sync_source_state)
+            rad_offline.OnEvent("Click", sync_source_state)
+            btn_refresh.OnEvent("Click", populate_procs)
+            ddl_proc.OnEvent("Change", on_proc_change)
+            btn_browse.OnEvent("Click", on_browse)
+            btn_scan.OnEvent("Click", on_scan)
+            btn_test.OnEvent("Click", on_test_selected)
+            btn_apply.OnEvent("Click", apply_selected)
+            lv.OnEvent("DoubleClick", apply_selected)
+            btn_close.OnEvent("Click", close_modal)
+            dlg.OnEvent("Close", close_modal)
+            dlg.OnEvent("Escape", close_modal)
 
-        populate_procs()
-        sync_source_state()
-        dlg.Show("w820 h452")
+            populate_procs()
+            sync_source_state()
+            dlg.Show("w820 h452")
+        } catch Error as err {
+            try parent_dlg.Opt("-Disabled")
+            if (IsObject(this.shell) && HasMethod(this.shell, "ClearActiveModal"))
+                try this.shell.ClearActiveModal(dlg.Hwnd)
+            try dlg.Destroy()
+            this.ShowModalMsgBox("打开连接参数查找窗口失败：" . err.Message, "错误", "Icon! 16", parent_dlg.Hwnd)
+        }
     }
 
     _run_bifrost_instances_test(module_name := "", factory_symbol := "", use_temp_bridge := false, owner_hwnd := 0, instances := "") {

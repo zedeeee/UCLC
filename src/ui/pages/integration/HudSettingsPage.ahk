@@ -17,6 +17,7 @@ class HudSettingsPage extends ISettingsPage {
     _hud_drafts := ""
     _hud_saved_state := ""
     _hud_save_timer_fn := ""
+    _hud_save_pending := false
     _hover_slider_cb := 0
     _hover_slider_hwnd := 0
 
@@ -32,6 +33,7 @@ class HudSettingsPage extends ISettingsPage {
         this._hud_drafts := { cursor: { input: 127, list: 242, hover: 0 }, bottom: { input: 90, list: 200, hover: 10 } }
         this._hud_saved_state := ""
         this._hud_save_timer_fn := ""
+        this._hud_save_pending := false
         this._hover_slider_cb := 0
         this._hover_slider_hwnd := 0
     }
@@ -170,8 +172,27 @@ class HudSettingsPage extends ISettingsPage {
     }
 
     FlushPending() {
-        try this._FlushHudConfig()
-        return true
+        try {
+            return this._FlushHudConfig() ? true : false
+        } catch {
+            return false
+        }
+    }
+
+    HasUnsavedChanges() {
+        return (this.HasProp("_hud_save_pending") && this._hud_save_pending) ? true : false
+    }
+
+    Rollback() {
+        if (this.HasProp("_hud_save_timer_fn") && this._hud_save_timer_fn)
+            try SetTimer(this._hud_save_timer_fn, 0)
+        try AppSettings.UnregisterPendingFlush("ui_hud_cfg")
+        this._hud_save_pending := false
+        if (this.HasProp("_hud_saved_state") && IsObject(this._hud_saved_state))
+            this._RestoreHudState(this._hud_saved_state)
+        if IsSet(HudRuntime)
+            try HudRuntime.SyncWithSettings()
+        try this._RefreshHudPreviewAfterStateChange()
     }
 
     Dispose() {
@@ -396,7 +417,9 @@ class HudSettingsPage extends ISettingsPage {
 
     _HoverSliderSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, dwRefData) {
         if (msg == 0x0082) { ; WM_NCDESTROY：仅摘除子类化，回调由 Dispose/_RemoveHoverSliderClamp 释放
-            try DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", this._hover_slider_cb, "UPtr", uIdSubclass, "Int")
+            cb := this.HasProp("_hover_slider_cb") ? this._hover_slider_cb : 0
+            if (cb)
+                try DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", cb, "UPtr", uIdSubclass, "Int")
             this._hover_slider_hwnd := 0
             return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
         }
@@ -423,18 +446,35 @@ class HudSettingsPage extends ISettingsPage {
                     return 0
             }
             res := DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
-            if (SendMessage(0x0400, 0, 0, hwnd) > max_val)
-                SendMessage(0x0405, 1, max_val, hwnd)
+            if (SendMessage(0x0400, 0, 0, hwnd) > max_val) {
+                SendMessage(0x0405, 1, max_val, hwnd) ; TBM_SETPOS
+                this._QueueHoverTransparencySync(max_val)
+            }
             return res
         }
         if (msg == 0x020A) { ; WM_MOUSEWHEEL：滚轮改变后立刻截断
             max_val := this._GetHoverSliderMax()
             res := DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
-            if (SendMessage(0x0400, 0, 0, hwnd) > max_val)
-                SendMessage(0x0405, 1, max_val, hwnd)
+            if (SendMessage(0x0400, 0, 0, hwnd) > max_val) {
+                SendMessage(0x0405, 1, max_val, hwnd) ; TBM_SETPOS
+                this._QueueHoverTransparencySync(max_val)
+            }
             return res
         }
         return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", msg, "UPtr", wParam, "Ptr", lParam, "Ptr")
+    }
+
+    _QueueHoverTransparencySync(max_val) {
+        was_syncing := this._hud_transparency_syncing
+        this._hud_transparency_syncing := true
+        try {
+            if (IsObject(this.view) && ObjHasOwnProp(this.view, "Txt_HudHoverTransparencyVal"))
+                this.view.Txt_HudHoverTransparencyVal.Value := String(max_val)
+        } catch {
+        } finally {
+            this._hud_transparency_syncing := was_syncing
+        }
+        SetTimer(() => this.OnHudTransparencyChange("hover"), -1)
     }
 
     _GetTransparencyControls(source) {
@@ -635,6 +675,10 @@ class HudSettingsPage extends ISettingsPage {
             return false
         }
         this._ApplyHudNormToSettings(norm)
+        this._hud_save_pending := false
+        if (this.HasProp("_hud_save_timer_fn") && this._hud_save_timer_fn)
+            try SetTimer(this._hud_save_timer_fn, 0)
+        try AppSettings.UnregisterPendingFlush("ui_hud_cfg")
         if (this.is_valid())
             this._hud_saved_state := this._CaptureHudState()
         if IsSet(HudRuntime)
@@ -646,6 +690,7 @@ class HudSettingsPage extends ISettingsPage {
     _ScheduleHudSave() {
         if (this._loading_settings || this._hud_ui_loading || !this.is_valid())
             return
+        this._hud_save_pending := true
         if (!this._hud_save_timer_fn)
             this._hud_save_timer_fn := ObjBindMethod(this, "_FlushHudConfig")
         AppSettings.RegisterPendingFlush("ui_hud_cfg", this._hud_save_timer_fn)
@@ -654,11 +699,20 @@ class HudSettingsPage extends ISettingsPage {
 
     _FlushHudConfig() {
         try AppSettings.UnregisterPendingFlush("ui_hud_cfg")
-        if this._hud_save_timer_fn
+        if (this.HasProp("_hud_save_timer_fn") && this._hud_save_timer_fn)
             try SetTimer(this._hud_save_timer_fn, 0)
-        if (this._loading_settings || !this.is_valid())
+        if (this._loading_settings || !this.is_valid()) {
+            this._hud_save_pending := false
             return true
-        return this._PersistHudSettings("HUD 设置")
+        }
+        ok := false
+        try {
+            ok := this._PersistHudSettings("HUD 设置") ? true : false
+        } catch {
+            ok := false
+        }
+        this._hud_save_pending := false
+        return ok
     }
 
     OnHudDockModeChange(*) {

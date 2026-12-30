@@ -10,6 +10,26 @@ class SettingsModel {
         this.parsed_import_data := Map()
         this.parsed_import_wb_id := ""
         this.import_items := []
+        this.last_core_sync_error := ""
+    }
+
+    GetLastCoreSyncError() {
+        return this.last_core_sync_error
+    }
+
+    _HandleCoreSyncError(err_msg, silent := false) {
+        err_msg := String(err_msg)
+        if (err_msg == "")
+            err_msg := "未知内核同步错误"
+        this.last_core_sync_error := err_msg
+        if IsSet(EventFlightRecorder) {
+            try EventFlightRecorder.log("SETTINGS_CORE_SYNC", err_msg)
+        }
+        low_err := StrLower(err_msg)
+        is_method_missing := (InStr(low_err, "method not found") > 0) || (InStr(low_err, "-32601") > 0)
+        if (!is_method_missing && !silent) {
+            UiModalHelper.ShowModalMsgBox("本地命令已保存，但同步到原生内核失败：" . err_msg, "内核同步警告", "Icon! 48", this.GetOwnerHwnd())
+        }
     }
 
     GetOwnerHwnd() {
@@ -225,6 +245,7 @@ class SettingsModel {
     }
 
     flush_commands_json(curr_obj, silent := false) {
+        this.last_core_sync_error := ""
         if (!this.validate_no_duplicates(curr_obj, silent)) {
             return false
         }
@@ -232,9 +253,21 @@ class SettingsModel {
         try {
             AppSettings.FlushCommands()
             try {
-                if (IsObject(this.core_bridge) && HasMethod(this.core_bridge, "IsAvailable") && this.core_bridge.IsAvailable() && HasMethod(this.core_bridge, "SaveCommands"))
-                    this.core_bridge.SaveCommands(curr_obj)
-            } catch {
+                if (IsObject(this.core_bridge) && HasMethod(this.core_bridge, "IsAvailable") && this.core_bridge.IsAvailable() && HasMethod(this.core_bridge, "SaveCommands")) {
+                    resp := this.core_bridge.SaveCommands(curr_obj)
+                    if (IsObject(resp) && ((resp is Map && resp.Has("ok") && !resp["ok"]) || (HasProp(resp, "ok") && !resp.ok))) {
+                        err_msg := ""
+                        if (resp is Map) {
+                            if resp.Has("error")
+                                err_msg := String(resp["error"])
+                        } else if HasProp(resp, "error") {
+                            err_msg := String(resp.error)
+                        }
+                        this._HandleCoreSyncError(err_msg, silent)
+                    }
+                }
+            } catch Error as sync_err {
+                this._HandleCoreSyncError(sync_err.Message, silent)
             }
             return true
         } catch Error as e {

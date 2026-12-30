@@ -296,6 +296,7 @@ class SettingsShell {
         this._disposed := false
         this._hooks_bound := false
         this._is_valid := true
+        this._closed_via_on_close := false
 
         headless := SettingsShell._GetOpt(opts, "headless", false) ? true : false
         reload_from_disk := SettingsShell._GetOpt(opts, "reload_from_disk", true)
@@ -310,29 +311,34 @@ class SettingsShell {
 
         this.gui := SettingsShellGui(tab_titles, ver_str)
         this.view := this.gui
-        SettingsShell.instance := this
 
-        if (!headless) {
-            if (IsSet(AppSettings) && HasMethod(AppSettings, "Init") && IsObject(this.model) && HasMethod(this.model, "init"))
-                this.model.init(reload_from_disk ? true : false)
+        try {
+            if (!headless) {
+                if (IsSet(AppSettings) && HasMethod(AppSettings, "Init") && IsObject(this.model) && HasMethod(this.model, "init"))
+                    this.model.init(reload_from_disk ? true : false)
+            }
+
+            for idx, spec in tab_specs {
+                page := SettingsShell._InvokeFactory(spec.factory)
+                this.pages.Push(page)
+                this.page_map[spec.id] := page
+                this.gui.tabs.UseTab(idx)
+                if (IsObject(page) && HasMethod(page, "Build"))
+                    page.Build(this.gui, this)
+                if (IsObject(page) && HasMethod(page, "Bind"))
+                    page.Bind(this)
+                if (IsObject(page) && HasMethod(page, "Load"))
+                    page.Load(this)
+            }
+
+            this.gui.tabs.UseTab()
+            this.gui.tabs.OnEvent("Change", ObjBindMethod(this, "OnTabChange"))
+            this.gui.OnEvent("Close", ObjBindMethod(this, "OnClose"))
+            SettingsShell.instance := this
+        } catch Error as e {
+            this.Dispose()
+            throw e
         }
-
-        for idx, spec in tab_specs {
-            page := SettingsShell._InvokeFactory(spec.factory)
-            this.gui.tabs.UseTab(idx)
-            if (IsObject(page) && HasMethod(page, "Build"))
-                page.Build(this.gui, this)
-            if (IsObject(page) && HasMethod(page, "Bind"))
-                page.Bind(this)
-            if (IsObject(page) && HasMethod(page, "Load"))
-                page.Load(this)
-            this.pages.Push(page)
-            this.page_map[spec.id] := page
-        }
-
-        this.gui.tabs.UseTab()
-        this.gui.tabs.OnEvent("Change", ObjBindMethod(this, "OnTabChange"))
-        this.gui.OnEvent("Close", ObjBindMethod(this, "OnClose"))
     }
 
     static _GetOpt(opts, key, default_val := "") {
@@ -639,7 +645,10 @@ class SettingsShell {
     OnClose(*) {
         if (this._disposed)
             return false
-        try this.FlushAllPending()
+        for page in this.pages {
+            if (IsObject(page) && HasMethod(page, "SyncDraft"))
+                try page.SyncDraft()
+        }
         if (this.HasUnsavedChanges()) {
             summary := this.GetUnsavedSummary()
             result := this.ShowModalMsgBox("当前配置有未保存的修改：`n`n" summary "`n`n是否在退出前保存？", "未保存的修改", "YesNoCancel Icon?")
@@ -655,8 +664,14 @@ class SettingsShell {
                     if (IsObject(page) && HasMethod(page, "Rollback"))
                         try page.Rollback()
                 }
+            } else {
+                return true
             }
+        } else {
+            if (!this.FlushAllPending())
+                return true
         }
+        this._closed_via_on_close := true
         this.Dispose()
         return false
     }
@@ -677,7 +692,7 @@ class SettingsShell {
         }
         for page in this.pages {
             if IsObject(page) {
-                if HasMethod(page, "FlushPending")
+                if (!this._closed_via_on_close && HasMethod(page, "FlushPending"))
                     try page.FlushPending()
                 if HasMethod(page, "Dispose")
                     try page.Dispose()

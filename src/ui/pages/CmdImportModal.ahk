@@ -615,7 +615,7 @@ class CmdImportModal {
         intel := ""
         if (IsObject(this.shell) && HasMethod(this.shell, "GetIntelClient"))
             intel := this.shell.GetIntelClient()
-        if (!IsObject(intel) || !HasMethod(intel, "CatalogSearch")) {
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogList")) {
             this.ShowModalMsgBox("本机命令库不可用：原生 uclc-core.exe 未启动或离线。`n`n您仍可使用 Workshop Exposition 导出文件（.txt）导入命令。", "本机命令库离线", "Iconi")
             return
         }
@@ -675,23 +675,17 @@ class CmdImportModal {
             }
         }
 
-        res := ""
-        try res := intel.CatalogSearch("", target_wb, 500)
-        catch Error as e {
-            this.ShowModalMsgBox("查询本机命令库失败：" . e.Message, "查询失败", "Iconx")
-            return
-        }
-        if (!IsObject(res) || !(this._GetField(res, "ok", false))) {
-            res_err := IsObject(res) ? String(this._GetField(res, "error", "")) : ""
-            if (res_err == "")
-                res_err := "未知错误"
-            this.ShowModalMsgBox("查询本机命令库失败：" . res_err, "查询失败", "Iconx")
-            return
-        }
+        parsed := Map()
+        wb_filter := target_wb
+        offset := 0
+        page_limit := 500
+        max_pages := 20
+        page_count := 0
+        first_page := true
 
-        hits := this._ExtractCatalogHits(res)
-        if (hits.Length == 0 && target_wb != "") {
-            try res := intel.CatalogSearch("", "", 500)
+        loop {
+            res := ""
+            try res := intel.CatalogList(wb_filter, page_limit, offset)
             catch Error as e {
                 this.ShowModalMsgBox("查询本机命令库失败：" . e.Message, "查询失败", "Iconx")
                 return
@@ -703,30 +697,44 @@ class CmdImportModal {
                 this.ShowModalMsgBox("查询本机命令库失败：" . res_err, "查询失败", "Iconx")
                 return
             }
-            hits := this._ExtractCatalogHits(res)
-        }
 
-        if (hits.Length == 0) {
-            this.ShowModalMsgBox("本机命令库中未查询到可用命令。", "提示", "Iconi")
-            return
-        }
+            data := this._GetField(res, "data", "")
+            total := 0
+            try total := Integer(this._GetField(data, "total", 0))
+            catch
+                total := 0
+            items := this._GetField(data, "items", "")
+            if !(items is Array)
+                items := []
 
-        parsed := Map()
-        for hit in hits {
-            cmd_obj := this._GetField(hit, "command", "")
-            if !IsObject(cmd_obj)
-                cmd_obj := hit
-            header_id := Trim(String(this._GetField(cmd_obj, "header_id", "")))
-            if (header_id == "")
+            if (first_page && wb_filter != "" && total == 0) {
+                wb_filter := ""
+                offset := 0
+                first_page := false
                 continue
-            title_zh := Trim(String(this._GetField(cmd_obj, "title_zh", "")))
-            title_en := Trim(String(this._GetField(cmd_obj, "title_en", "")))
-            title := (title_zh != "") ? title_zh : ((title_en != "") ? title_en : header_id)
-            parsed[header_id] := title
+            }
+            first_page := false
+
+            for cmd in items {
+                if !IsObject(cmd)
+                    continue
+                header_id := Trim(String(this._GetField(cmd, "header_id", "")))
+                if (header_id == "")
+                    continue
+                title_zh := Trim(String(this._GetField(cmd, "title_zh", "")))
+                title_en := Trim(String(this._GetField(cmd, "title_en", "")))
+                title := (title_zh != "") ? title_zh : ((title_en != "") ? title_en : header_id)
+                parsed[header_id] := title
+            }
+
+            offset += items.Length
+            page_count++
+            if (items.Length == 0 || offset >= total || page_count >= max_pages)
+                break
         }
 
         if (parsed.Count == 0) {
-            this.ShowModalMsgBox("本机命令库返回的命令条目缺少有效 header_id。", "提示", "Iconi")
+            this.ShowModalMsgBox("本机命令库中未查询到可用命令。", "提示", "Iconi")
             return
         }
 
@@ -752,9 +760,7 @@ class CmdImportModal {
             return
         }
 
-        if !AppSettings.commands_obj.Has(target_wb)
-            AppSettings.commands_obj[target_wb] := []
-        local_array := AppSettings.commands_obj[target_wb]
+        local_array := AppSettings.commands_obj.Has(target_wb) ? AppSettings.commands_obj[target_wb] : []
 
         selected_keys := Map()
         selected_count := 0

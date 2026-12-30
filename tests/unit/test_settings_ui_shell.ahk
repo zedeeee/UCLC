@@ -104,12 +104,13 @@ class CATIAConnector {
 class _MockCoreBridge {
     static available := true
     static saved := []
+    static save_result := true
     IsAvailable() {
         return _MockCoreBridge.available
     }
     SaveCommands(cmds) {
         _MockCoreBridge.saved.Push(cmds)
-        return true
+        return _MockCoreBridge.save_result
     }
 }
 
@@ -214,6 +215,19 @@ class _MockSettingsPage extends ISettingsPage {
     }
 }
 
+class _ThrowingBuildPage extends _MockSettingsPage {
+    captured_hwnd := 0
+
+    Build(gui_obj, shell) {
+        this.build_calls += 1
+        this.built_gui := gui_obj
+        this.last_shell := shell
+        this.captured_hwnd := gui_obj.Hwnd
+        this.events.Push("build:" . this.page_id)
+        throw Error("simulated Build failure")
+    }
+}
+
 OnError(_TestOnError)
 
 g_passed := 0
@@ -267,6 +281,16 @@ _CreateMockPage(pages_out, events, page_id) {
 
 _MakePageFactory(pages_out, events, page_id) {
     return (*) => _CreateMockPage(pages_out, events, page_id)
+}
+
+_CreateThrowingPage(pages_out, events, page_id) {
+    p := _ThrowingBuildPage(page_id, events)
+    pages_out.Push(p)
+    return p
+}
+
+_MakeThrowingPageFactory(pages_out, events, page_id) {
+    return (*) => _CreateThrowingPage(pages_out, events, page_id)
 }
 
 _RunAllTests() {
@@ -398,6 +422,7 @@ _TestSettingsModel() {
     AppSettings.CATIA_Bifrost_Symbol := ""
     _MockCoreBridge.available := true
     _MockCoreBridge.saved := []
+    _MockCoreBridge.save_result := true
     CATIAConnector.configured := ""
 
     AssertEq(SettingsModel.GetCommandSignature("not-an-object"), "", "signature non-object")
@@ -530,6 +555,14 @@ _TestSettingsModel() {
     AssertTrue(AppSettings.commands_obj.Has("WB1"), "flush assigns AppSettings.commands_obj")
     AssertEq(_MockCoreBridge.saved.Length, 1, "core bridge SaveCommands mirrored")
     AssertTrue(_MockCoreBridge.saved[1].Has("WB1"), "core bridge received commands object")
+    AssertEq(bridge_model.GetLastCoreSyncError(), "", "core sync error empty on successful sync")
+
+    _MockCoreBridge.save_result := { ok: false, fallback: true, error: "disk full" }
+    AssertEq(bridge_model.flush_commands_json(new_cmds, true), true, "flush keeps local success when core sync fails")
+    AssertEq(bridge_model.GetLastCoreSyncError(), "disk full", "flush captures core sync failure error")
+    _MockCoreBridge.save_result := true
+    AssertEq(bridge_model.flush_commands_json(new_cmds, true), true, "flush succeeds after core sync restored")
+    AssertEq(bridge_model.GetLastCoreSyncError(), "", "core sync error clears on next successful flush")
 
     _MockCoreBridge.available := false
     saved_before := _MockCoreBridge.saved.Length
@@ -820,4 +853,57 @@ _TestSettingsShell() {
     AssertEq(shell2.IsValid(), false, "second shell disposed")
     AssertEq(SettingsShell.instance, "", "second shell clears instance")
     AssertTrue(hwnd2 != 0, "second shell had valid hwnd before dispose")
+
+    SettingsPageRegistry.Reset()
+    SettingsShell.instance := ""
+    fail_events := []
+    fail_created := []
+    SettingsPageRegistry.RegisterTabPage({ id: "fail_ok", title: "Fail OK", order: 10, factory: _MakePageFactory(fail_created, fail_events, "fail_ok") })
+    SettingsPageRegistry.RegisterTabPage({ id: "fail_bad", title: "Fail Bad", order: 20, factory: _MakeThrowingPageFactory(fail_created, fail_events, "fail_bad") })
+    fail_threw := false
+    try {
+        SettingsShell("", { headless: true, version: "vfail" })
+    } catch {
+        fail_threw := true
+    }
+    AssertEq(fail_threw, true, "shell constructor rethrows page Build failure")
+    AssertEq(SettingsShell.instance, "", "failed shell construction does not leave dangling instance")
+    AssertEq(SettingsShell.GetActiveHwnd(), 0, "failed shell construction leaves no active window")
+    AssertEq(fail_created.Length, 2, "failing shell instantiated pages before abort")
+    if (fail_created.Length >= 2) {
+        AssertTrue(fail_created[2].captured_hwnd != 0, "failing shell created GUI before Build failure")
+        AssertEq(WinExist("ahk_id " . fail_created[2].captured_hwnd), 0, "failed shell destroys partially created GUI")
+        AssertEq(fail_created[1].dispose_calls, 1, "failed shell disposes already built page")
+    }
+
+    SettingsPageRegistry.Reset()
+    SettingsShell.instance := ""
+    closed_events := []
+    closed_created := []
+    SettingsPageRegistry.RegisterTabPage({ id: "close1", title: "Close1", order: 10, factory: _MakePageFactory(closed_created, closed_events, "close1") })
+    shell3 := SettingsShell("", { headless: true, version: "vclose" })
+    cpage := closed_created[1]
+    shell3._closed_via_on_close := true
+    c_flush_before := cpage.flush_calls
+    c_dispose_before := cpage.dispose_calls
+    shell3.Dispose()
+    AssertEq(cpage.flush_calls, c_flush_before, "_closed_via_on_close Dispose does not double-flush")
+    AssertEq(cpage.dispose_calls, c_dispose_before + 1, "_closed_via_on_close Dispose still calls page Dispose")
+    AssertEq(SettingsShell.instance, "", "_closed_via_on_close Dispose clears instance")
+
+    SettingsPageRegistry.Reset()
+    SettingsShell.instance := ""
+    oc_events := []
+    oc_created := []
+    SettingsPageRegistry.RegisterTabPage({ id: "close2", title: "Close2", order: 10, factory: _MakePageFactory(oc_created, oc_events, "close2") })
+    shell4 := SettingsShell("", { headless: true, version: "vclose2" })
+    ocpage := oc_created[1]
+    oc_flush_before := ocpage.flush_calls
+    oc_dispose_before := ocpage.dispose_calls
+    AssertEq(shell4.OnClose(), false, "clean OnClose allows close")
+    AssertEq(ocpage.flush_calls, oc_flush_before + 1, "clean OnClose flushes pending once")
+    AssertEq(ocpage.dispose_calls, oc_dispose_before + 1, "clean OnClose disposes page")
+    AssertEq(shell4._closed_via_on_close, true, "OnClose marks closed_via_on_close")
+    AssertEq(SettingsShell.instance, "", "OnClose clears static instance")
+    SettingsPageRegistry.Reset()
 }

@@ -36,6 +36,11 @@ struct SearchHit {
     std::string match_reason;
 };
 
+struct CatalogListResult {
+    std::size_t total = 0;
+    std::vector<CommandRecord> items;
+};
+
 struct ScanOptions {
     std::vector<std::string> install_roots;
     std::vector<std::string> env_files;
@@ -132,6 +137,13 @@ public:
         std::size_t limit = 20
     ) const;
 
+    std::vector<CommandRecord> List(
+        std::string_view workbench_id,
+        std::size_t limit,
+        std::size_t offset,
+        std::size_t* out_total = nullptr
+    ) const;
+
     CatalogStatus GetStatus() const;
 
 private:
@@ -141,7 +153,7 @@ private:
     bool open_ = false;
 };
 
-// Registers catalog.status / catalog.scan / catalog.search / catalog.get.
+// Registers catalog.status / catalog.scan / catalog.search / catalog.get / catalog.list.
 void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalog& catalog);
 
 } // namespace uclc::catia

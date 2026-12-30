@@ -14,6 +14,8 @@ class EverythingSettingsPage extends ISettingsPage {
     edit_everything_hotkey := ""
     txt_everything_desc := ""
     ih := ""
+    _focused_ctrl := ""
+    _is_active := false
     _everything_path_timer_fn := ""
     _loading_settings := false
 
@@ -30,6 +32,8 @@ class EverythingSettingsPage extends ISettingsPage {
         this.gui := gui_obj
         this.shell := shell
         this.controls := []
+        this._focused_ctrl := ""
+        this._is_active := false
 
         this.chk_everything := gui_obj.Add("Checkbox", "x225 y82 h20", "Everything 快速呼出")
         this.chk_everything.ToolTip := "双击右 Ctrl 键或按下设定快捷键唤起 Everything"
@@ -80,6 +84,21 @@ class EverythingSettingsPage extends ISettingsPage {
         }
     }
 
+    OnActivate(shell) {
+        if IsObject(shell)
+            this.shell := shell
+        this._is_active := true
+    }
+
+    OnDeactivate(shell) {
+        if IsObject(shell)
+            this.shell := shell
+        this._is_active := false
+        this._focused_ctrl := ""
+        this._StopInputHook()
+        this.FlushPending()
+    }
+
     FlushPending() {
         this._StopInputHook()
         ok := true
@@ -91,9 +110,15 @@ class EverythingSettingsPage extends ISettingsPage {
     }
 
     Dispose() {
+        this._is_active := false
+        this._focused_ctrl := ""
         this._StopInputHook()
-        if (this.HasProp("_everything_path_timer_fn") && this._everything_path_timer_fn)
+        try this._FlushEverythingPath()
+        try this._FlushEverythingHotkey()
+        if (this.HasProp("_everything_path_timer_fn") && this._everything_path_timer_fn) {
             try SetTimer(this._everything_path_timer_fn, 0)
+            this._everything_path_timer_fn := ""
+        }
         try AppSettings.UnregisterPendingFlush("ui_everything_path")
     }
 
@@ -168,7 +193,9 @@ class EverythingSettingsPage extends ISettingsPage {
     }
 
     OnEverythingHotkeyFocus(GuiCtrlObj, *) {
+        this._focused_ctrl := ""
         this._StopInputHook()
+        this._focused_ctrl := GuiCtrlObj
         ih := InputHook("L1 M")
         ih.KeyOpt("{All}", "E")
         ih.KeyOpt("{LCtrl}{RCtrl}{LAlt}{RAlt}{LShift}{RShift}{LWin}{RWin}", "-E")
@@ -178,6 +205,8 @@ class EverythingSettingsPage extends ISettingsPage {
     }
 
     OnEverythingHotkeyLoseFocus(GuiCtrlObj, *) {
+        if (this._focused_ctrl == GuiCtrlObj)
+            this._focused_ctrl := ""
         this._StopInputHook()
         this._FlushEverythingHotkey()
     }
@@ -188,12 +217,17 @@ class EverythingSettingsPage extends ISettingsPage {
         } catch {
             return
         }
+        if (this.HasProp("ih") && this.ih && this.ih != ih)
+            return
+        if (this.HasProp("ih") && this.ih == ih)
+            this.ih := ""
+        restart := (this._is_active && this._focused_ctrl == GuiCtrlObj)
         if (ih.EndReason = "EndKey") {
             key := ih.EndKey
             if (key = "Backspace" || key = "Delete") {
                 GuiCtrlObj.Value := ""
             } else if (key = "Escape" || key = "Tab" || key = "Enter" || key = "NumpadEnter") {
-                ; pass
+                restart := false
             } else {
                 if (StrLen(key) == 1)
                     key := StrUpper(key)
@@ -210,9 +244,11 @@ class EverythingSettingsPage extends ISettingsPage {
             }
         }
         this._FlushEverythingHotkey()
-        try {
-            if (this.gui.FocusedCtrl == GuiCtrlObj)
-                this.OnEverythingHotkeyFocus(GuiCtrlObj)
+        if (restart) {
+            try {
+                if (this.gui.FocusedCtrl == GuiCtrlObj)
+                    this.OnEverythingHotkeyFocus(GuiCtrlObj)
+            }
         }
     }
 
@@ -245,10 +281,14 @@ class EverythingSettingsPage extends ISettingsPage {
     }
 
     _StopInputHook() {
+        ih := ""
         if (this.HasProp("ih") && this.ih) {
-            try this.ih.Stop()
+            ih := this.ih
             this.ih := ""
         }
+        this._focused_ctrl := ""
+        if IsObject(ih)
+            try ih.Stop()
     }
 
     _SyncDesktopExtrasRuntime() {
@@ -296,6 +336,8 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
     edit_calc_hotkey := ""
     txt_calc_desc := ""
     ih := ""
+    _focused_ctrl := ""
+    _is_active := false
     _loading_settings := false
 
     Meta() {
@@ -311,6 +353,8 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
         this.gui := gui_obj
         this.shell := shell
         this.controls := []
+        this._focused_ctrl := ""
+        this._is_active := false
 
         this.chk_volume := gui_obj.Add("Checkbox", "x225 y82 h20", "音量快速调节")
         this.chk_volume.ToolTip := "按住 右Alt 键并滚动鼠标滚轮调节音量，点击鼠标中键静音"
@@ -364,6 +408,21 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
         }
     }
 
+    OnActivate(shell) {
+        if IsObject(shell)
+            this.shell := shell
+        this._is_active := true
+    }
+
+    OnDeactivate(shell) {
+        if IsObject(shell)
+            this.shell := shell
+        this._is_active := false
+        this._focused_ctrl := ""
+        this._StopInputHook()
+        this.FlushPending()
+    }
+
     FlushPending() {
         this._StopInputHook()
         if (!this._FlushCalcHotkey())
@@ -372,7 +431,10 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
     }
 
     Dispose() {
+        this._is_active := false
+        this._focused_ctrl := ""
         this._StopInputHook()
+        try this._FlushCalcHotkey()
     }
 
     OnVolumeClick(*) {
@@ -393,7 +455,9 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
     }
 
     OnCalcHotkeyFocus(GuiCtrlObj, *) {
+        this._focused_ctrl := ""
         this._StopInputHook()
+        this._focused_ctrl := GuiCtrlObj
         ih := InputHook("L1 M")
         ih.KeyOpt("{All}", "E")
         ih.KeyOpt("{LCtrl}{RCtrl}{LAlt}{RAlt}{LShift}{RShift}{LWin}{RWin}", "-E")
@@ -403,6 +467,8 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
     }
 
     OnCalcHotkeyLoseFocus(GuiCtrlObj, *) {
+        if (this._focused_ctrl == GuiCtrlObj)
+            this._focused_ctrl := ""
         this._StopInputHook()
         this._FlushCalcHotkey()
     }
@@ -413,12 +479,17 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
         } catch {
             return
         }
+        if (this.HasProp("ih") && this.ih && this.ih != ih)
+            return
+        if (this.HasProp("ih") && this.ih == ih)
+            this.ih := ""
+        restart := (this._is_active && this._focused_ctrl == GuiCtrlObj)
         if (ih.EndReason = "EndKey") {
             key := ih.EndKey
             if (key = "Backspace" || key = "Delete") {
                 GuiCtrlObj.Value := ""
             } else if (key = "Escape" || key = "Tab" || key = "Enter" || key = "NumpadEnter") {
-                ; pass
+                restart := false
             } else {
                 if (StrLen(key) == 1)
                     key := StrUpper(key)
@@ -443,9 +514,11 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
         }
         this._FlushCalcHotkey()
 
-        try {
-            if (this.gui.FocusedCtrl == GuiCtrlObj)
-                this.OnCalcHotkeyFocus(GuiCtrlObj)
+        if (restart) {
+            try {
+                if (this.gui.FocusedCtrl == GuiCtrlObj)
+                    this.OnCalcHotkeyFocus(GuiCtrlObj)
+            }
         }
     }
 
@@ -536,10 +609,14 @@ class SystemHotkeysSettingsPage extends ISettingsPage {
     }
 
     _StopInputHook() {
+        ih := ""
         if (this.HasProp("ih") && this.ih) {
-            try this.ih.Stop()
+            ih := this.ih
             this.ih := ""
         }
+        this._focused_ctrl := ""
+        if IsObject(ih)
+            try ih.Stop()
     }
 
     _SyncDesktopExtrasRuntime() {

@@ -921,7 +921,9 @@ std::vector<std::string> SanitizeScopedQueries(
     out.reserve(input.size());
     for (const std::string& raw : input) {
         const std::string_view trimmed = TrimAscii(raw);
-        if (!trimmed.empty() && EndsWithIgnoreCaseAscii(trimmed, ",sel")) {
+        if (!trimmed.empty() && EndsWithIgnoreCaseAscii(trimmed, ",sel") &&
+            !ContainsIgnoreCaseAscii(trimmed, ",in") &&
+            !ContainsIgnoreCaseAscii(trimmed, ",all")) {
             out.emplace_back(trimmed);
         }
     }
@@ -991,6 +993,11 @@ std::string ObjTypeName(IDispatch* obj) {
     return std::string(TrimAscii(GetPropStr(obj, L"Type")));
 }
 
+bool IsHybridBodyTypeName(std::string_view type_name) noexcept {
+    return ContainsIgnoreCaseAscii(type_name, "hybridbody") ||
+           ContainsIgnoreCaseAscii(type_name, "orderedgeometricalset");
+}
+
 bool ObjInBooleanOperation(IDispatch* obj) {
     if (obj == nullptr) {
         return false;
@@ -1039,7 +1046,7 @@ const SolidBodyEntry* MatchSolidBodyByObj(
     IDispatch* obj,
     const std::vector<SolidBodyEntry>& bodies
 ) {
-    if (obj == nullptr || bodies.empty()) {
+    if (obj == nullptr || bodies.empty() || IsHybridBodyTypeName(ObjTypeName(obj))) {
         return nullptr;
     }
     const std::uint64_t id = GetComIdentity(obj);
@@ -1134,8 +1141,11 @@ TopLevelBodyMatch ClimbToTopLevelBody(
             break;
         }
 
-        const SolidBodyEntry* matched_b = MatchSolidBodyByObj(cur.Get(), bodies);
-        const bool is_body = (matched_b != nullptr) || EqualsIgnoreCaseAscii(tn, "Body");
+        const bool is_hybrid = IsHybridBodyTypeName(tn);
+        const SolidBodyEntry* matched_b =
+            is_hybrid ? nullptr : MatchSolidBodyByObj(cur.Get(), bodies);
+        const bool is_body = !is_hybrid &&
+            ((matched_b != nullptr) || EqualsIgnoreCaseAscii(tn, "Body"));
         if (is_body) {
             DispPtr node = (matched_b != nullptr) ? matched_b->disp : cur;
             bool in_bool = ObjInBooleanOperation(node.Get());
@@ -1182,7 +1192,8 @@ ResolvedSolidBody ResolveOwningSolidBody(
     IDispatch* val,
     IDispatch* ref,
     std::string_view dn,
-    std::string_view body_key_hint = {}
+    std::string_view body_key_hint = {},
+    const std::vector<SolidBodyEntry>* cached_bodies = nullptr
 ) {
     ResolvedSolidBody out;
     if (part == nullptr) {
@@ -1193,7 +1204,12 @@ ResolvedSolidBody ResolveOwningSolidBody(
         d = ReadDisplayName(nullptr, val, ref);
     }
     const BRepFeatureCandidates cand = ExtractBRepFeatureCandidates(d);
-    const std::vector<SolidBodyEntry> bodies = CollectSolidBodies(part);
+    std::vector<SolidBodyEntry> owned_bodies;
+    if (cached_bodies == nullptr) {
+        owned_bodies = CollectSolidBodies(part);
+    }
+    const std::vector<SolidBodyEntry>& bodies =
+        (cached_bodies != nullptr) ? *cached_bodies : owned_bodies;
     const std::uint64_t part_id = GetComIdentity(part);
 
     // Tier 1: Outer <Feat>_ResultOUT -> FindObjectByName -> .Parent climb
@@ -1234,7 +1250,7 @@ ResolvedSolidBody ResolveOwningSolidBody(
     // Tier 3: COM .Parent climb (val / ref) against part.Bodies
     IDispatch* starts[2] = {val, ref};
     for (IDispatch* start : starts) {
-        if (start == nullptr) {
+        if (start == nullptr || IsHybridBodyTypeName(ObjTypeName(start))) {
             continue;
         }
         TopLevelBodyMatch top = ClimbToTopLevelBody(part_id, start, bodies);
@@ -2213,6 +2229,7 @@ SelectionSnapshot Win32CatiaEdgeComPort::ReadSelectionSnapshot(
 
             DispPtr part = GetPropDisp(doc.Get(), L"Part");
             DispPtr spa = Invoke1StrDisp(doc.Get(), L"GetWorkbench", "SPAWorkbench");
+            const std::vector<SolidBodyEntry> solid_bodies = CollectSolidBodies(part.Get());
 
             snap.all_edges.reserve(static_cast<std::size_t>(count));
             for (int idx = 1; idx <= count; ++idx) {
@@ -2232,7 +2249,7 @@ SelectionSnapshot Win32CatiaEdgeComPort::ReadSelectionSnapshot(
                 }
 
                 const ResolvedSolidBody body_info =
-                    ResolveOwningSolidBody(part.Get(), val.Get(), ref.Get(), dn);
+                    ResolveOwningSolidBody(part.Get(), val.Get(), ref.Get(), dn, {}, &solid_bodies);
                 if (count == 1) {
                     EdgeRecord rec = MeasureEdgeRecord(
                         spa.Get(),

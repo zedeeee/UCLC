@@ -37,14 +37,22 @@ class CatiaIntelClient {
         return ""
     }
 
-    _Invoke(method, params := "") {
+    _Invoke(method, params := "", timeout_ms := 0) {
         client := this._ResolveClient()
         if !IsObject(client) || !HasMethod(client, "Call") {
             this._last_error := "transport unavailable"
             return { ok: false, fallback: true, data: "", error: "transport unavailable" }
         }
         try {
-            res := client.Call(method, params)
+            if (timeout_ms > 0) {
+                fn := client.GetMethod("Call")
+                if (fn.IsVariadic || fn.MaxParams >= 4)
+                    res := client.Call(method, params, timeout_ms)
+                else
+                    res := client.Call(method, params)
+            } else {
+                res := client.Call(method, params)
+            }
             this._last_error := ""
             return { ok: true, fallback: false, data: res, error: "" }
         } catch Error as e {
@@ -85,13 +93,13 @@ class CatiaIntelClient {
         return this._Invoke("catalog.status", Map())
     }
 
-    CatalogScan(opts := "") {
+    CatalogScan(opts := "", timeout_ms := 60000) {
         p := CatiaIntelClient._ToMap(opts)
         for key in ["full_rebuild", "scan_dlls", "auto_discover"] {
             if (p.Has(key))
                 p[key] := CatiaIntelClient._JsonBool(p[key])
         }
-        return this._Invoke("catalog.scan", p)
+        return this._Invoke("catalog.scan", p, timeout_ms)
     }
 
     CatalogSearch(query, workbench_id := "", limit := 20) {

@@ -139,7 +139,7 @@ class AppSettings {
             return out
         effective := (core_data.Has("effective") && Type(core_data["effective"]) == "Map")
             ? core_data["effective"] : Map()
-        local := (core_data.Has("local") && Type(core_data["local"]) == "Map")
+        local_map := (core_data.Has("local") && Type(core_data["local"]) == "Map")
             ? core_data["local"] : Map()
 
         for sec, val in effective {
@@ -186,7 +186,7 @@ class AppSettings {
             }
         }
         user_conf["命令配置"] := commands_file
-        config_dir := local.Has("config_dir") ? Trim(String(local["config_dir"])) : ""
+        config_dir := local_map.Has("config_dir") ? Trim(String(local_map["config_dir"])) : ""
         if (config_dir == "" && effective.Has("user_conf") && Type(effective["user_conf"]) == "Map" && effective["user_conf"].Has("config_dir"))
             config_dir := Trim(String(effective["user_conf"]["config_dir"]))
         user_conf["配置目录"] := config_dir
@@ -195,20 +195,20 @@ class AppSettings {
         ; local overlay fields
         if (!out.Has("General") || Type(out["General"]) != "Map")
             out["General"] := Map()
-        if (local.Has("startup"))
-            out["General"]["Startup"] := this.ToBoolInt(local["startup"], 0)
-        if (local.Has("desktop_shortcut"))
-            out["General"]["DesktopShortcut"] := this.ToBoolInt(local["desktop_shortcut"], 0)
+        if (local_map.Has("startup"))
+            out["General"]["Startup"] := this.ToBoolInt(local_map["startup"], 0)
+        if (local_map.Has("desktop_shortcut"))
+            out["General"]["DesktopShortcut"] := this.ToBoolInt(local_map["desktop_shortcut"], 0)
 
-        if (local.Has("everything_path")) {
+        if (local_map.Has("everything_path")) {
             if (!out.Has("Everything") || Type(out["Everything"]) != "Map")
                 out["Everything"] := Map()
-            out["Everything"]["Path"] := String(local["everything_path"])
+            out["Everything"]["Path"] := String(local_map["everything_path"])
         }
-        if (local.Has("b27_graphic_dir")) {
+        if (local_map.Has("b27_graphic_dir")) {
             if (!out.Has("EdgeAdvisor") || Type(out["EdgeAdvisor"]) != "Map")
                 out["EdgeAdvisor"] := Map()
-            out["EdgeAdvisor"]["b27_graphic_dir"] := String(local["b27_graphic_dir"])
+            out["EdgeAdvisor"]["b27_graphic_dir"] := String(local_map["b27_graphic_dir"])
         }
         return out
     }
@@ -521,9 +521,9 @@ class AppSettings {
         if (cfg.Has("General") && Type(cfg["General"]) == "Map") {
             gen_local := Map()
             if cfg["General"].Has("Startup")
-                gen_local["Startup"] := this._DeepClone(cfg["General"]["Startup"])
+                gen_local_map["Startup"] := this._DeepClone(cfg["General"]["Startup"])
             if cfg["General"].Has("DesktopShortcut")
-                gen_local["DesktopShortcut"] := this._DeepClone(cfg["General"]["DesktopShortcut"])
+                gen_local_map["DesktopShortcut"] := this._DeepClone(cfg["General"]["DesktopShortcut"])
             if (gen_local.Count > 0)
                 local_cfg["General"] := gen_local
         }
@@ -1203,7 +1203,7 @@ class AppSettings {
 
     static _BuildCorePatchFromLegacy(section, patch_map) {
         sync := Map()
-        local := Map()
+        local_map := Map()
         sec := String(section)
         canonical := sec
 
@@ -1248,7 +1248,7 @@ class AppSettings {
                 for k, v in patch_map {
                     key := String(k)
                     if (key == "配置目录" || key == "config_dir")
-                        local["config_dir"] := String(v)
+                        local_map["config_dir"] := String(v)
                     else if (key == "命令配置" || key == "commands_file")
                         uc["commands_file"] := String(v)
                     else
@@ -1258,7 +1258,7 @@ class AppSettings {
                 for k, v in patch_map.OwnProps() {
                     key := String(k)
                     if (key == "配置目录" || key == "config_dir")
-                        local["config_dir"] := String(v)
+                        local_map["config_dir"] := String(v)
                     else if (key == "命令配置" || key == "commands_file")
                         uc["commands_file"] := String(v)
                     else
@@ -1273,9 +1273,9 @@ class AppSettings {
                 for k, v in patch_map {
                     key := String(k)
                     if (key == "Startup")
-                        local["startup"] := this.ToBoolInt(v, 0)
+                        local_map["startup"] := this.ToBoolInt(v, 0)
                     else if (key == "DesktopShortcut")
-                        local["desktop_shortcut"] := this.ToBoolInt(v, 0)
+                        local_map["desktop_shortcut"] := this.ToBoolInt(v, 0)
                     else
                         gen_sync[key] := this._DeepClone(v)
                 }
@@ -1283,9 +1283,9 @@ class AppSettings {
                 for k, v in patch_map.OwnProps() {
                     key := String(k)
                     if (key == "Startup")
-                        local["startup"] := this.ToBoolInt(v, 0)
+                        local_map["startup"] := this.ToBoolInt(v, 0)
                     else if (key == "DesktopShortcut")
-                        local["desktop_shortcut"] := this.ToBoolInt(v, 0)
+                        local_map["desktop_shortcut"] := this.ToBoolInt(v, 0)
                     else
                         gen_sync[key] := this._DeepClone(v)
                 }
@@ -1298,7 +1298,7 @@ class AppSettings {
                 for k, v in patch_map {
                     key := String(k)
                     if (key == "Path")
-                        local["everything_path"] := String(v)
+                        local_map["everything_path"] := String(v)
                     else
                         ev_sync[key] := this._DeepClone(v)
                 }
@@ -1306,7 +1306,7 @@ class AppSettings {
                 for k, v in patch_map.OwnProps() {
                     key := String(k)
                     if (key == "Path")
-                        local["everything_path"] := String(v)
+                        local_map["everything_path"] := String(v)
                     else
                         ev_sync[key] := this._DeepClone(v)
                 }
@@ -1319,7 +1319,7 @@ class AppSettings {
                 for k, v in patch_map {
                     key := String(k)
                     if (key == "b27_graphic_dir")
-                        local["b27_graphic_dir"] := String(v)
+                        local_map["b27_graphic_dir"] := String(v)
                     else
                         ea_sync[key] := this._DeepClone(v)
                 }
@@ -1327,7 +1327,7 @@ class AppSettings {
                 for k, v in patch_map.OwnProps() {
                     key := String(k)
                     if (key == "b27_graphic_dir")
-                        local["b27_graphic_dir"] := String(v)
+                        local_map["b27_graphic_dir"] := String(v)
                     else
                         ea_sync[key] := this._DeepClone(v)
                 }
@@ -1339,7 +1339,7 @@ class AppSettings {
         } else {
             sync[sec] := patch_map
         }
-        return { sync: sync, local: local, canonical_section: canonical }
+        return { sync: sync, local_patch: local_map, canonical_section: canonical }
     }
 
     static SaveConfigPatch(section, updates_map, replace_section := false) {
@@ -1383,7 +1383,7 @@ class AppSettings {
         if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "PatchConfig")) {
             built := this._BuildCorePatchFromLegacy(sec, updates_map)
             sync_arg := built.sync.Count > 0 ? built.sync : ""
-            local_arg := built.local.Count > 0 ? built.local : ""
+            local_arg := built.local_patch.Count > 0 ? built.local_patch : ""
             res := ""
             try {
                 if (replace_section && built.sync.Count > 0)
@@ -2452,7 +2452,7 @@ class AppSettings {
                 local_cfg["UserConf"]["配置目录"] := is_default ? "" : new_dir
                 if (is_default) {
                     full_local := this._DeepClone(this.config_obj)
-                    full_local["UserConf"]["配置目录"] := ""
+                    full_local_map["UserConf"]["配置目录"] := ""
                     this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(full_local))
                 } else {
                     this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(local_cfg))

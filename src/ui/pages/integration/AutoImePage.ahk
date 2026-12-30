@@ -148,18 +148,9 @@ class AutoImePage extends ISettingsPage {
                     auto_ime_map[label] := exe
                 }
             }
-            had_auto := Type(AppSettings.config_obj) == "Map" && AppSettings.config_obj.Has("AutoIME")
-            prev_auto := had_auto ? AppSettings._DeepClone(AppSettings.config_obj["AutoIME"]) : ""
-            if (Type(AppSettings.config_obj) != "Map")
-                AppSettings.config_obj := Map()
-            AppSettings.config_obj["AutoIME"] := auto_ime_map
             try {
-                AppSettings.FlushConfig()
+                AppSettings.SaveConfigPatch("AutoIME", auto_ime_map, true)
             } catch Error as err {
-                if (had_auto)
-                    AppSettings.config_obj["AutoIME"] := prev_auto
-                else
-                    AppSettings.config_obj.Delete("AutoIME")
                 this._ShowModal("保存输入法规则失败：" . err.Message, "UCLC - 输入法自动切换", "Icon! 16", dlg.Hwnd)
                 return
             }

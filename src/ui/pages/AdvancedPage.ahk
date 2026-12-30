@@ -83,7 +83,7 @@ class AdvancedPage extends ISettingsPage {
         val := this.chk_debug.Value ? 1 : 0
         old := this._GetDebugState() ? 1 : 0
         try {
-            AppSettings.SaveConfigPatch("通用", Map("Debug", val))
+            AppSettings.SaveConfigPatch("通用", Map("DEBUG", val))
         } catch Error as err {
             this.chk_debug.Value := old
             this._ShowModal("保存调试设置失败：" . err.Message, "保存失败", "Icon! 16")
@@ -91,11 +91,6 @@ class AdvancedPage extends ISettingsPage {
         }
         try AppSettings.Debug := val
         try AppSettings.DEBUG_I := val
-        try {
-            if (IsObject(AppSettings.config_obj) && (AppSettings.config_obj is Map) && AppSettings.config_obj.Has("通用") && (AppSettings.config_obj["通用"] is Map))
-                AppSettings.config_obj["通用"]["DEBUG"] := val
-        } catch {
-        }
     }
 
     RefreshCoreStatus(*) {

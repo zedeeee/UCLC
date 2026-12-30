@@ -250,25 +250,48 @@ class SettingsModel {
             return false
         }
         AppSettings.commands_obj := curr_obj
-        try {
-            AppSettings.FlushCommands()
+        has_bridge := IsObject(this.core_bridge)
+            && HasMethod(this.core_bridge, "IsAvailable")
+            && HasMethod(this.core_bridge, "SaveCommands")
+        bridge_available := false
+        if (has_bridge) {
+            try bridge_available := this.core_bridge.IsAvailable() ? true : false
+            catch {
+            }
+        }
+        if (bridge_available) {
             try {
-                if (IsObject(this.core_bridge) && HasMethod(this.core_bridge, "IsAvailable") && this.core_bridge.IsAvailable() && HasMethod(this.core_bridge, "SaveCommands")) {
-                    resp := this.core_bridge.SaveCommands(curr_obj)
-                    if (IsObject(resp) && ((resp is Map && resp.Has("ok") && !resp["ok"]) || (HasProp(resp, "ok") && !resp.ok))) {
-                        err_msg := ""
-                        if (resp is Map) {
-                            if resp.Has("error")
-                                err_msg := String(resp["error"])
-                        } else if HasProp(resp, "error") {
+                resp := this.core_bridge.SaveCommands(curr_obj)
+                ok := false
+                fallback := false
+                err_msg := ""
+                if (IsObject(resp)) {
+                    if (resp is Map) {
+                        ok := resp.Has("ok") ? (resp["ok"] ? true : false) : true
+                        fallback := resp.Has("fallback") ? (resp["fallback"] ? true : false) : false
+                        if resp.Has("error")
+                            err_msg := String(resp["error"])
+                    } else {
+                        ok := HasProp(resp, "ok") ? (resp.ok ? true : false) : true
+                        fallback := HasProp(resp, "fallback") ? (resp.fallback ? true : false) : false
+                        if HasProp(resp, "error")
                             err_msg := String(resp.error)
-                        }
-                        this._HandleCoreSyncError(err_msg, silent)
                     }
+                } else {
+                    ok := resp ? true : false
                 }
+                if (ok && !fallback) {
+                    AppSettings.RebuildCommandIndexes()
+                    return true
+                }
+                if (err_msg != "" || !ok)
+                    this._HandleCoreSyncError(err_msg, silent)
             } catch Error as sync_err {
                 this._HandleCoreSyncError(sync_err.Message, silent)
             }
+        }
+        try {
+            AppSettings.FlushCommands()
             return true
         } catch Error as e {
             if (!silent)

@@ -700,7 +700,7 @@ _TestAdvancedPageDebugKey() {
 
     page := AdvancedPage()
     page._loading_settings := false
-    page.shell := { IsValid: () => true, ShowModalMsgBox: (*) => "OK" }
+    page.shell := { IsValid: (*) => true, ShowModalMsgBox: (*) => "OK" }
     page.chk_debug := { Value: 1 }
     page.OnDebugClick()
 

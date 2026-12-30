@@ -521,9 +521,9 @@ class AppSettings {
         if (cfg.Has("General") && Type(cfg["General"]) == "Map") {
             gen_local := Map()
             if cfg["General"].Has("Startup")
-                gen_local_map["Startup"] := this._DeepClone(cfg["General"]["Startup"])
+                gen_local["Startup"] := this._DeepClone(cfg["General"]["Startup"])
             if cfg["General"].Has("DesktopShortcut")
-                gen_local_map["DesktopShortcut"] := this._DeepClone(cfg["General"]["DesktopShortcut"])
+                gen_local["DesktopShortcut"] := this._DeepClone(cfg["General"]["DesktopShortcut"])
             if (gen_local.Count > 0)
                 local_cfg["General"] := gen_local
         }
@@ -2452,7 +2452,7 @@ class AppSettings {
                 local_cfg["UserConf"]["配置目录"] := is_default ? "" : new_dir
                 if (is_default) {
                     full_local := this._DeepClone(this.config_obj)
-                    full_local_map["UserConf"]["配置目录"] := ""
+                    full_local["UserConf"]["配置目录"] := ""
                     this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(full_local))
                 } else {
                     this._atomic_write(this.DefaultConfigDir "\config.json", JSON.stringify(local_cfg))

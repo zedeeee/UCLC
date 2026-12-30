@@ -147,6 +147,15 @@ public:
         std::uint64_t hwnd,
         std::string_view cmd_kind
     ) = 0;
+
+    virtual std::string ProbePartSignature(
+        std::uint64_t hwnd,
+        std::string_view body_key
+    ) {
+        (void)hwnd;
+        (void)body_key;
+        return {};
+    }
 };
 
 class Win32CatiaEdgeComPort final : public ICatiaEdgeComPort {
@@ -187,6 +196,11 @@ public:
     bool TriggerPartCommand(
         std::uint64_t hwnd,
         std::string_view cmd_kind
+    ) override;
+
+    std::string ProbePartSignature(
+        std::uint64_t hwnd,
+        std::string_view body_key
     ) override;
 
 private:

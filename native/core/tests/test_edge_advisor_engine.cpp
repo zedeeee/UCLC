@@ -48,6 +48,8 @@ struct MockEdgeComPort final : public ICatiaEdgeComPort {
     bool last_append = false;
     int trigger_calls = 0;
     std::string last_cmd_kind;
+    int probe_calls = 0;
+    std::string part_sig_override;
 
     SelectionSnapshot snapshot;
     PortScanOutput scan_out;
@@ -112,6 +114,17 @@ struct MockEdgeComPort final : public ICatiaEdgeComPort {
         ++trigger_calls;
         last_cmd_kind = std::string(cmd_kind);
         return trigger_result;
+    }
+
+    std::string ProbePartSignature(
+        std::uint64_t,
+        std::string_view
+    ) override {
+        ++probe_calls;
+        if (!part_sig_override.empty()) {
+            return part_sig_override;
+        }
+        return scan_out.part_signature;
     }
 };
 
@@ -409,8 +422,9 @@ TEST_CASE("edge.match straight modes reuse cached scan and session face geoms") 
     CHECK(env.port->face_calls == 1);
     CHECK(env.port->last_scan_mode == "similar");
 
-    const yyjson_val* status = ResultOf(DispatchJson(env.dispatcher,
-        R"({"jsonrpc":"2.0","id":3,"method":"edge.status","params":{}})"));
+    const YyjsonDocPtr status_doc = DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":3,"method":"edge.status","params":{}})");
+    const yyjson_val* status = ResultOf(status_doc);
     CHECK(GetUint(status, "cache_size") == 1u);
     CHECK(GetUint(status, "active_sessions") == 1u);
     CHECK(GetUint(status, "total_scans") == 1u);
@@ -504,8 +518,9 @@ TEST_CASE("edge.trigger_command, dialog_active, cache_clear and cache_evict_dead
         R"({"jsonrpc":"2.0","id":9,"method":"edge.cache_evict_dead","params":{"alive_keys":["1001|100"]}})");
     CHECK(GetBool(ResultOf(evict), "ok"));
     CHECK(GetUint(ResultOf(evict), "evicted") >= 1u);
-    const yyjson_val* status = ResultOf(DispatchJson(env.dispatcher,
-        R"({"jsonrpc":"2.0","id":10,"method":"edge.status","params":{}})"));
+    const YyjsonDocPtr status_doc = DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":10,"method":"edge.status","params":{}})");
+    const yyjson_val* status = ResultOf(status_doc);
     CHECK(GetUint(status, "active_sessions") == 1u);
     CHECK(GetUint(status, "cache_size") == 1u);
 
@@ -515,6 +530,167 @@ TEST_CASE("edge.trigger_command, dialog_active, cache_clear and cache_evict_dead
     CHECK(GetUint(ResultOf(clear), "removed") == 1u);
     CHECK(GetUint(ResultOf(DispatchJson(env.dispatcher,
         R"({"jsonrpc":"2.0","id":12,"method":"edge.status","params":{}})")), "cache_size") == 0u);
+}
+
+TEST_CASE("edge.match invalidates cache on part signature change and parametric seed edit") {
+    TestEnv env;
+    const std::vector<EdgeRecord> edges = MakeStraightBody();
+    env.port->snapshot = MakeSelection({edges[0]});
+    env.port->scan_out = MakeScan(edges);
+    env.port->face_geoms["F1"] = PlaneFace(Vec3{0.0, 0.0, 1.0});
+    env.port->face_geoms["F2"] = PlaneFace(Vec3{0.0, 1.0, 0.0});
+    env.port->face_geoms["F3"] = PlaneFace(Vec3{0.0, -1.0, 0.0});
+
+    const char* req =
+        R"({"jsonrpc":"2.0","id":1,"method":"edge.match","params":{"hwnd":4097,"mode":"similar","apply":false,"config":{"angle_tol_deg":5,"len_tol_mm":-1}}})";
+
+    const YyjsonDocPtr d1 = DispatchJson(env.dispatcher, req);
+    const yyjson_val* r1 = ResultOf(d1);
+    CHECK(GetBool(r1, "ok"));
+    CHECK_FALSE(GetBool(r1, "from_cache"));
+    CHECK(env.port->scan_calls == 1);
+    CHECK(env.port->face_calls == 1);
+
+    const YyjsonDocPtr d2 = DispatchJson(env.dispatcher, req);
+    const yyjson_val* r2 = ResultOf(d2);
+    CHECK(GetBool(r2, "ok"));
+    CHECK(GetBool(r2, "from_cache"));
+    CHECK(env.port->scan_calls == 1);
+    CHECK(env.port->face_calls == 1);
+
+    env.port->part_sig_override = "part-sig-2";
+    env.port->scan_out.part_signature = "part-sig-2";
+    const YyjsonDocPtr d3 = DispatchJson(env.dispatcher, req);
+    const yyjson_val* r3 = ResultOf(d3);
+    CHECK(GetBool(r3, "ok"));
+    CHECK_FALSE(GetBool(r3, "from_cache"));
+    CHECK(env.port->scan_calls == 2);
+    CHECK(env.port->face_calls == 2);
+
+    env.port->snapshot.seed->len = 20.0;
+    env.port->snapshot.all_edges[0].len = 20.0;
+    const YyjsonDocPtr d4 = DispatchJson(env.dispatcher, req);
+    const yyjson_val* r4 = ResultOf(d4);
+    CHECK(GetBool(r4, "ok"));
+    CHECK_FALSE(GetBool(r4, "from_cache"));
+    CHECK(env.port->scan_calls == 3);
+}
+
+TEST_CASE("edge.match revalidates live selection across docs and multi-edge reapply") {
+    TestEnv env;
+    const std::vector<EdgeRecord> loop_edges = MakeHexLoop();
+    env.port->snapshot = MakeSelection({loop_edges[0]});
+    env.port->scan_out = MakeScan(loop_edges);
+    env.port->face_geoms["F_top"] = PlaneFace(Vec3{0.0, 0.0, 1.0});
+    for (int i = 1; i <= 6; ++i) {
+        env.port->face_geoms["F_side" + std::to_string(i)] = PlaneFace(Vec3{1.0, 0.0, 0.0});
+    }
+
+    const YyjsonDocPtr loop_doc = DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":1,"method":"edge.match","params":{"hwnd":4097,"mode":"loop","apply":false}})");
+    const yyjson_val* loop_r = ResultOf(loop_doc);
+    CHECK(GetBool(loop_r, "ok"));
+    CHECK(env.port->scan_calls == 1);
+
+    SelectionSnapshot p2 = MakeSelection({loop_edges[1]});
+    p2.doc_name = "Part2.CATPart";
+    p2.raw_dn_sig = "raw-dn-sig-p2";
+    env.port->snapshot = p2;
+    env.port->scan_out.doc_name = "Part2.CATPart";
+    env.port->scan_out.part_signature = "part-sig-p2";
+
+    // Regular hexagon: edge 2 is parallel (antiparallel) to opposite edge 5 -> 2 matches ([2, 5]).
+    const YyjsonDocPtr d2 = DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":2,"method":"edge.match","params":{"hwnd":4097,"mode":"similar","apply":false,"config":{"angle_tol_deg":5,"len_tol_mm":-1}}})");
+    const yyjson_val* r2 = ResultOf(d2);
+    CHECK(GetBool(r2, "ok"));
+    CHECK_FALSE(GetBool(r2, "from_cache"));
+    CHECK(env.port->scan_calls == 2);
+    CHECK(GetInt(r2, "matched_count") == 2);
+    const yyjson_val* r2_indices = yyjson_obj_get(r2, "matched_indices");
+    REQUIRE(yyjson_is_arr(r2_indices));
+    REQUIRE(yyjson_arr_size(r2_indices) == 2u);
+    CHECK(static_cast<int>(yyjson_get_int(yyjson_arr_get(r2_indices, 0u))) == 2);
+    CHECK(static_cast<int>(yyjson_get_int(yyjson_arr_get(r2_indices, 1u))) == 5);
+
+    const YyjsonDocPtr stale_doc = DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":3,"method":"edge.slice_loop","params":{"hwnd":4097,"count_a":1,"count_b":1,"apply":false}})");
+    const yyjson_val* stale = ResultOf(stale_doc);
+    CHECK_FALSE(GetBool(stale, "ok"));
+    CHECK(GetStr(stale, "reason") == "NO_LOOP_PLAN");
+
+    SelectionSnapshot multi_contains = MakeSelection({loop_edges[0], loop_edges[1]});
+    multi_contains.doc_name = "Part2.CATPart";
+    env.port->snapshot = multi_contains;
+    const YyjsonDocPtr d4 = DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":4,"method":"edge.match","params":{"hwnd":4097,"mode":"similar","apply":false,"config":{"angle_tol_deg":5,"len_tol_mm":-1}}})");
+    const yyjson_val* r4 = ResultOf(d4);
+    CHECK(GetBool(r4, "ok"));
+    const yyjson_val* r4_indices = yyjson_obj_get(r4, "matched_indices");
+    REQUIRE(yyjson_is_arr(r4_indices));
+    REQUIRE(yyjson_arr_size(r4_indices) == 2u);
+    CHECK(static_cast<int>(yyjson_get_int(yyjson_arr_get(r4_indices, 0u))) == 2);
+    CHECK(static_cast<int>(yyjson_get_int(yyjson_arr_get(r4_indices, 1u))) == 5);
+
+    SelectionSnapshot multi_missing = MakeSelection({loop_edges[0], loop_edges[2]});
+    multi_missing.doc_name = "Part2.CATPart";
+    env.port->snapshot = multi_missing;
+    const YyjsonDocPtr d5 = DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":5,"method":"edge.match","params":{"hwnd":4097,"mode":"similar","apply":false,"config":{"angle_tol_deg":5,"len_tol_mm":-1}}})");
+    const yyjson_val* r5 = ResultOf(d5);
+    CHECK_FALSE(GetBool(r5, "ok"));
+    CHECK(GetStr(r5, "reason") == "NO_SEED");
+}
+
+TEST_CASE("edge.slice_loop invalidates loop plan on non-loop match, part drift, and doc switch") {
+    TestEnv env;
+    const std::vector<EdgeRecord> loop_edges = MakeHexLoop();
+    env.port->snapshot = MakeSelection({loop_edges[0]});
+    env.port->scan_out = MakeScan(loop_edges);
+    env.port->face_geoms["F_top"] = PlaneFace(Vec3{0.0, 0.0, 1.0});
+    for (int i = 1; i <= 6; ++i) {
+        env.port->face_geoms["F_side" + std::to_string(i)] = PlaneFace(Vec3{1.0, 0.0, 0.0});
+    }
+
+    const char* loop_req =
+        R"({"jsonrpc":"2.0","id":1,"method":"edge.match","params":{"hwnd":4097,"mode":"loop","apply":false}})";
+    const char* similar_req =
+        R"({"jsonrpc":"2.0","id":2,"method":"edge.match","params":{"hwnd":4097,"mode":"similar","apply":false,"config":{"angle_tol_deg":5,"len_tol_mm":-1}}})";
+    const char* slice_req =
+        R"({"jsonrpc":"2.0","id":3,"method":"edge.slice_loop","params":{"hwnd":4097,"count_a":1,"count_b":1,"apply":false}})";
+
+    CHECK(GetBool(ResultOf(DispatchJson(env.dispatcher, loop_req)), "ok"));
+    CHECK(GetBool(ResultOf(DispatchJson(env.dispatcher, slice_req)), "ok"));
+
+    CHECK(GetBool(ResultOf(DispatchJson(env.dispatcher, similar_req)), "ok"));
+    const YyjsonDocPtr no_plan_doc = DispatchJson(env.dispatcher, slice_req);
+    const yyjson_val* no_plan = ResultOf(no_plan_doc);
+    CHECK_FALSE(GetBool(no_plan, "ok"));
+    CHECK(GetStr(no_plan, "reason") == "NO_LOOP_PLAN");
+
+    CHECK(GetBool(ResultOf(DispatchJson(env.dispatcher, loop_req)), "ok"));
+    env.port->part_sig_override = "part-sig-mutated";
+    const YyjsonDocPtr stale_doc = DispatchJson(env.dispatcher, slice_req);
+    const yyjson_val* stale = ResultOf(stale_doc);
+    CHECK_FALSE(GetBool(stale, "ok"));
+    CHECK(GetStr(stale, "reason") == "LOOP_STALE");
+    const YyjsonDocPtr after_stale_doc = DispatchJson(env.dispatcher, slice_req);
+    const yyjson_val* after_stale = ResultOf(after_stale_doc);
+    CHECK_FALSE(GetBool(after_stale, "ok"));
+    CHECK(GetStr(after_stale, "reason") == "NO_LOOP_PLAN");
+
+    env.port->part_sig_override.clear();
+    CHECK(GetBool(ResultOf(DispatchJson(env.dispatcher, loop_req)), "ok"));
+
+    SelectionSnapshot other_doc = MakeSelection({loop_edges[0]});
+    other_doc.doc_name = "Part2.CATPart";
+    env.port->snapshot = other_doc;
+    CHECK(GetBool(ResultOf(DispatchJson(env.dispatcher,
+        R"({"jsonrpc":"2.0","id":4,"method":"edge.snapshot","params":{"hwnd":4097}})")), "ok"));
+    const YyjsonDocPtr after_doc_doc = DispatchJson(env.dispatcher, slice_req);
+    const yyjson_val* after_doc = ResultOf(after_doc_doc);
+    CHECK_FALSE(GetBool(after_doc, "ok"));
+    CHECK(GetStr(after_doc, "reason") == "NO_LOOP_PLAN");
 }
 
 } // namespace

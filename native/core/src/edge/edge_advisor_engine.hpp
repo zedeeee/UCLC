@@ -153,13 +153,27 @@ private:
         std::string last_doc_name;
         std::string last_body_key;
         std::string last_part_sig;
+        std::optional<EdgeRecord> last_seed;
+        std::string last_seed_doc_name;
         FaceGeomMap face_geoms;
         std::optional<MatchResult> loop_plan;
         std::vector<EdgeRecord> loop_edges;
         std::string loop_body_key;
+        std::string loop_doc_name;
+        std::string loop_part_sig;
         int loop_count_a = 0;
         int loop_count_b = 0;
     };
+
+    static void ClearLoopState(SessionState& sess) {
+        sess.loop_plan.reset();
+        sess.loop_edges.clear();
+        sess.loop_body_key.clear();
+        sess.loop_doc_name.clear();
+        sess.loop_part_sig.clear();
+        sess.loop_count_a = 0;
+        sess.loop_count_b = 0;
+    }
 
     InstanceIdentity ResolveInstance(std::uint64_t hwnd) const;
 

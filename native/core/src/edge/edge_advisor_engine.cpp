@@ -71,9 +71,26 @@ bool SeedContainedInEdges(const std::vector<EdgeRecord>& edges, const EdgeRecord
         return true;
     }
     for (const EdgeRecord& e : edges) {
-        if (e.display_name == seed.display_name) {
-            return true;
+        if (e.display_name != seed.display_name) {
+            continue;
         }
+        if (e.measured && seed.measured) {
+            if (std::fabs(e.len - seed.len) > 1.0e-3) {
+                continue;
+            }
+            if (e.has_start && seed.has_start && e.has_end && seed.has_end) {
+                const bool same_dir =
+                    Dist(e.start, seed.start) <= 1.0e-2 &&
+                    Dist(e.end, seed.end) <= 1.0e-2;
+                const bool swapped =
+                    Dist(e.start, seed.end) <= 1.0e-2 &&
+                    Dist(e.end, seed.start) <= 1.0e-2;
+                if (!same_dir && !swapped) {
+                    continue;
+                }
+            }
+        }
+        return true;
     }
     return false;
 }
@@ -590,17 +607,41 @@ SnapshotOutput EdgeAdvisorEngine::Snapshot(
     }
     out.is_line = is_line;
 
-    if (snap.ok) {
+    {
         std::lock_guard<std::mutex> lock(mutex_);
-        SessionState& sess = sessions_[ident.inst_key];
-        sess.pid = ident.pid;
-        sess.ctime = ident.ctime;
-        if (!snap.doc_name.empty() && snap.doc_name != sess.last_doc_name) {
-            sess.face_geoms.clear();
-            sess.last_part_sig.clear();
-            sess.last_doc_name = snap.doc_name;
+        if (!snap.ok || snap.count == 0) {
+            const auto it = sessions_.find(ident.inst_key);
+            if (it != sessions_.end()) {
+                SessionState& sess = it->second;
+                sess.last_seed.reset();
+                sess.last_seed_doc_name.clear();
+                ClearLoopState(sess);
+            }
         }
-        sess.last_snapshot = snap;
+        if (snap.ok) {
+            SessionState& sess = sessions_[ident.inst_key];
+            sess.pid = ident.pid;
+            sess.ctime = ident.ctime;
+            if (!snap.doc_name.empty() && snap.doc_name != sess.last_doc_name) {
+                sess.face_geoms.clear();
+                sess.last_part_sig.clear();
+                sess.last_body_key.clear();
+                sess.last_seed.reset();
+                sess.last_seed_doc_name.clear();
+                ClearLoopState(sess);
+                sess.last_doc_name = snap.doc_name;
+            }
+            if (snap.is_single_edge && snap.seed.has_value()) {
+                sess.last_seed = *snap.seed;
+                sess.last_seed_doc_name = snap.doc_name;
+            }
+            if (snap.seed.has_value() && !sess.last_body_key.empty() &&
+                !snap.seed->body_key.empty() &&
+                snap.seed->body_key != sess.last_body_key) {
+                ClearLoopState(sess);
+            }
+            sess.last_snapshot = snap;
+        }
     }
     return out;
 }
@@ -619,52 +660,6 @@ MatchOutput EdgeAdvisorEngine::Match(
         return out;
     }
 
-    std::optional<SelectionSnapshot> seed_snap;
-    std::string last_doc_name;
-    std::string last_part_sig;
-    FaceGeomMap face_geoms;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = sessions_.find(ident.inst_key);
-        if (it != sessions_.end()) {
-            const SessionState& sess = it->second;
-            last_doc_name = sess.last_doc_name;
-            last_part_sig = sess.last_part_sig;
-            face_geoms = sess.face_geoms;
-            if (sess.last_snapshot.has_value() && sess.last_snapshot->ok &&
-                sess.last_snapshot->seed.has_value()) {
-                seed_snap = *sess.last_snapshot;
-            }
-        }
-    }
-
-    if (!seed_snap.has_value()) {
-        const SelectionSnapshot fresh = com_port_->ReadSelectionSnapshot(hwnd, false, nullptr);
-        if (fresh.ok) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            SessionState& sess = sessions_[ident.inst_key];
-            sess.pid = ident.pid;
-            sess.ctime = ident.ctime;
-            if (!fresh.doc_name.empty() && fresh.doc_name != sess.last_doc_name) {
-                sess.face_geoms.clear();
-                sess.last_part_sig.clear();
-                sess.last_doc_name = fresh.doc_name;
-            }
-            sess.last_snapshot = fresh;
-            face_geoms = sess.face_geoms;
-            last_doc_name = sess.last_doc_name;
-            last_part_sig = sess.last_part_sig;
-        }
-        seed_snap = fresh;
-    }
-
-    if (!seed_snap->ok || !seed_snap->seed.has_value()) {
-        out.reason = "NO_SEED";
-        out.message = "未读取到种子边";
-        return out;
-    }
-    const EdgeRecord seed = *seed_snap->seed;
-
     const std::string mode_norm = NormalizeMode(mode);
     if (mode_norm.empty()) {
         out.reason = "INVALID_MODE";
@@ -672,7 +667,94 @@ MatchOutput EdgeAdvisorEngine::Match(
     }
     out.mode = mode_norm;
 
-    std::string doc_name = !seed_snap->doc_name.empty() ? seed_snap->doc_name : last_doc_name;
+    std::optional<SelectionSnapshot> prev_copy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = sessions_.find(ident.inst_key);
+        if (it != sessions_.end() && it->second.last_snapshot.has_value()) {
+            prev_copy = it->second.last_snapshot;
+        }
+    }
+
+    const SelectionSnapshot fresh = com_port_->ReadSelectionSnapshot(
+        hwnd, false, prev_copy.has_value() ? &*prev_copy : nullptr
+    );
+
+    if (!fresh.ok || fresh.count <= 0) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            SessionState& sess = sessions_[ident.inst_key];
+            sess.pid = ident.pid;
+            sess.ctime = ident.ctime;
+            sess.last_seed.reset();
+            sess.last_seed_doc_name.clear();
+            ClearLoopState(sess);
+        }
+        out.reason = "NO_SEED";
+        out.message = "未读取到种子边";
+        return out;
+    }
+
+    std::optional<EdgeRecord> resolved_seed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        SessionState& sess = sessions_[ident.inst_key];
+        sess.pid = ident.pid;
+        sess.ctime = ident.ctime;
+        if (!fresh.doc_name.empty() && fresh.doc_name != sess.last_doc_name) {
+            sess.face_geoms.clear();
+            sess.last_part_sig.clear();
+            sess.last_body_key.clear();
+            sess.last_seed.reset();
+            sess.last_seed_doc_name.clear();
+            ClearLoopState(sess);
+            sess.last_doc_name = fresh.doc_name;
+        }
+        if (fresh.is_single_edge && fresh.seed.has_value()) {
+            resolved_seed = *fresh.seed;
+            sess.last_seed = *fresh.seed;
+            sess.last_seed_doc_name = fresh.doc_name;
+        } else if (fresh.count > 1 && sess.last_seed.has_value() &&
+                   sess.last_seed_doc_name == fresh.doc_name) {
+            for (const EdgeRecord& e : fresh.all_edges) {
+                if (e.display_name == sess.last_seed->display_name) {
+                    resolved_seed = *sess.last_seed;
+                    break;
+                }
+            }
+        }
+        if (resolved_seed.has_value()) {
+            sess.last_snapshot = fresh;
+            if (mode_norm != "loop" && mode_norm != "curve_loop") {
+                ClearLoopState(sess);
+            }
+            if (!sess.loop_body_key.empty() && !resolved_seed->body_key.empty() &&
+                resolved_seed->body_key != sess.loop_body_key) {
+                ClearLoopState(sess);
+            }
+        }
+    }
+    if (!resolved_seed.has_value()) {
+        out.reason = "NO_SEED";
+        out.message = "未读取到种子边";
+        return out;
+    }
+    const EdgeRecord seed = *resolved_seed;
+
+    std::string last_doc_name;
+    std::string last_part_sig;
+    FaceGeomMap face_geoms;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = sessions_.find(ident.inst_key);
+        if (it != sessions_.end()) {
+            last_doc_name = it->second.last_doc_name;
+            last_part_sig = it->second.last_part_sig;
+            face_geoms = it->second.face_geoms;
+        }
+    }
+
+    std::string doc_name = !fresh.doc_name.empty() ? fresh.doc_name : last_doc_name;
     std::string body_key = seed.body_key;
     std::vector<EdgeRecord> cand_edges;
     int total_seen = 0;
@@ -682,9 +764,24 @@ MatchOutput EdgeAdvisorEngine::Match(
     std::string scan_reason;
     std::string scan_message;
 
-    if (!last_part_sig.empty() && !seed.body_key.empty() && !doc_name.empty()) {
+    const std::string live_part_sig = com_port_->ProbePartSignature(hwnd, seed.body_key);
+    if (!live_part_sig.empty() && !last_part_sig.empty() &&
+        live_part_sig != last_part_sig) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            SessionState& sess = sessions_[ident.inst_key];
+            sess.face_geoms.clear();
+            sess.last_part_sig.clear();
+            ClearLoopState(sess);
+        }
+        face_geoms.clear();
+        last_part_sig.clear();
+    }
+
+    if (!live_part_sig.empty() && live_part_sig == last_part_sig &&
+        !seed.body_key.empty() && !doc_name.empty()) {
         const std::string ck = EdgeCache::MakeCacheKey(
-            ident.inst_key, doc_name, "body", seed.body_key, last_part_sig
+            ident.inst_key, doc_name, "body", seed.body_key, live_part_sig
         );
         const auto cached = cache_.Get(ck);
         if (cached.has_value() && !cached->truncated &&
@@ -935,6 +1032,8 @@ MatchOutput EdgeAdvisorEngine::Match(
         sess.loop_plan = match_res;
         sess.loop_edges = cand_edges;
         sess.loop_body_key = body_key;
+        sess.loop_doc_name = doc_name;
+        sess.loop_part_sig = last_part_sig;
         sess.loop_count_a = match_res.count_a;
         sess.loop_count_b = match_res.count_b;
     }
@@ -967,6 +1066,7 @@ SliceLoopOutput EdgeAdvisorEngine::SliceLoop(
     std::optional<MatchResult> plan;
     std::vector<EdgeRecord> loop_edges;
     std::string loop_body_key;
+    std::string loop_part_sig;
     if (!ident.inst_key.empty()) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = sessions_.find(ident.inst_key);
@@ -974,12 +1074,29 @@ SliceLoopOutput EdgeAdvisorEngine::SliceLoop(
             plan = it->second.loop_plan;
             loop_edges = it->second.loop_edges;
             loop_body_key = it->second.loop_body_key;
+            loop_part_sig = it->second.loop_part_sig;
         }
     }
     if (!plan.has_value() || loop_edges.empty()) {
         out.ok = false;
         out.reason = "NO_LOOP_PLAN";
         return out;
+    }
+    if (!loop_part_sig.empty()) {
+        const std::string live_sig = com_port_->ProbePartSignature(hwnd, loop_body_key);
+        if (!live_sig.empty() && live_sig != loop_part_sig) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                const auto it = sessions_.find(ident.inst_key);
+                if (it != sessions_.end()) {
+                    ClearLoopState(it->second);
+                }
+            }
+            out.ok = false;
+            out.reason = "LOOP_STALE";
+            out.message = "模型已变更，请重新触发 Loop";
+            return out;
+        }
     }
 
     const LoopSliceResult slice = SliceLoopSelection(*plan, count_a, count_b);
@@ -1050,6 +1167,7 @@ std::size_t EdgeAdvisorEngine::ClearCache(std::uint64_t hwnd, std::string_view i
         for (auto& entry : sessions_) {
             entry.second.face_geoms.clear();
             entry.second.last_part_sig.clear();
+            ClearLoopState(entry.second);
         }
     } else {
         removed = cache_.ClearForInstance(key);
@@ -1058,6 +1176,7 @@ std::size_t EdgeAdvisorEngine::ClearCache(std::uint64_t hwnd, std::string_view i
         if (it != sessions_.end()) {
             it->second.face_geoms.clear();
             it->second.last_part_sig.clear();
+            ClearLoopState(it->second);
         }
     }
     return removed;

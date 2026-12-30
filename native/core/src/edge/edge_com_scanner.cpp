@@ -3115,4 +3115,41 @@ bool Win32CatiaEdgeComPort::TriggerPartCommand(
     return cmd_res.ok;
 }
 
+std::string Win32CatiaEdgeComPort::ProbePartSignature(
+    std::uint64_t hwnd,
+    std::string_view body_key
+) {
+    std::string signature;
+    const std::uint32_t pid = platform_.ResolvePidFromHwnd(hwnd);
+    const catia::ComCallResult call = platform_.InvokeWithBifrostApp(
+        pid,
+        hwnd,
+        [&](void* app_ptr) -> catia::ComCallResult {
+            catia::ComCallResult com_ok;
+            com_ok.ok = true;
+
+            auto* app = static_cast<IDispatch*>(app_ptr);
+            if (app == nullptr) {
+                com_ok.ok = false;
+                com_ok.error = "Null CATIA IDispatch";
+                return com_ok;
+            }
+
+            DispPtr doc = GetPropDisp(app, L"ActiveDocument");
+            if (!doc) {
+                return com_ok;
+            }
+            DispPtr part = GetPropDisp(doc.Get(), L"Part");
+            if (!part) {
+                return com_ok;
+            }
+            DispPtr body = FindSolidBodyDirect(part.Get(), body_key);
+            signature = BuildPartSignature(part.Get(), body.Get());
+            return com_ok;
+        }
+    );
+    (void)call;
+    return signature;
+}
+
 } // namespace uclc::edge

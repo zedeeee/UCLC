@@ -20,11 +20,15 @@ class UCLCApp {
         OnExit((*) => this._ShutdownCoreBridge())
         started := this.core_bridge.Start()
         if (started) {
+            this.intel_client := CatiaIntelClient(this.core_bridge)
+            CommandEngine.SetIntelClient(this.intel_client)
             StateManager.AttachCoreBridge(this.core_bridge)
             AppSettings.AttachCoreBridge(this.core_bridge)
             core_status := this.core_bridge.GetStatus()
             Logger.info("UCLC Core 桥接已启动 (PID=" . core_status.pid . ")")
         } else {
+            this.intel_client := ""
+            CommandEngine.SetIntelClient("")
             Logger.info("UCLC Core 桥接未启动（优雅降级）：" . this.core_bridge.GetLastError())
         }
 
@@ -79,7 +83,6 @@ class UCLCApp {
         OnExit((*) => WinEventHook.Stop())
 
         if (started) {
-            this.intel_client := CatiaIntelClient(this.core_bridge)
             this.edge_client := EdgeAdvisorClient(this.core_bridge)
             CatiaEdgeAdvisor.SetIntelClient(this.intel_client)
             CatiaEdgeAdvisor.SetClient(this.edge_client)
@@ -95,6 +98,7 @@ class UCLCApp {
     }
 
     _ShutdownCoreBridge() {
+        try CommandEngine.SetIntelClient("")
         try CatiaEdgeAdvisor.SetClient("")
         try CatiaEdgeAdvisor.SetIntelClient("")
         try SettingsShell.SetCoreBridge("")
@@ -263,13 +267,14 @@ class UCLCApp {
                 && StrLower(AppSettings.config_obj["通用"]["EmptySpaceMode"]) == "ctrl_y") {
                 SendInput "^y"
             } else {
-                com_sent := 0
+                com_handled := false
                 if (AppSettings.IsComMode()) {
                     com_target := CommandEngine.resolve_com_target_hwnd(power_input_edit_control_hwnd)
-                    if (com_target)
-                        com_sent := CATIAConnector.start_command(com_target, "CATAfrRedoOrRepeatHdr", true)
+                    com_res := CommandEngine.ExecuteCatiaCommand("CATAfrRedoOrRepeatHdr", com_target, 0)
+                    if (IsObject(com_res) && (com_res.handled || com_res.sent))
+                        com_handled := true
                 }
-                if (com_sent == 0) {
+                if (!com_handled) {
                     CATIAInstance.submit_power_input_command("CATAfrRedoOrRepeatHdr", power_input_edit_control_hwnd)
                 }
             }

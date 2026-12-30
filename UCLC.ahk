@@ -20,6 +20,7 @@ try ProcessSetPriority("High")
 #Include Lib\UCLC_Core.ahk
 #Include src\shell\CoreBridge.ahk
 #Include src\shell\CatiaIntelClient.ahk
+#Include src\shell\CommandCaptureHook.ahk
 #Include src\shell\EdgeAdvisorClient.ahk
 #Include src\shell\ShellBootstrap.ahk
 #Include Lib\HUD\DpiMonitorHelper.ahk

@@ -425,6 +425,91 @@ _RunOfflineSamplerTests() {
     AssertEq(fallback_res.fallback, true, "Sampler unavailable: PollNewEvents fallback true")
     AssertEq(fallback_res.data, "", "Sampler unavailable: PollNewEvents data empty")
     AssertEq(fallback_res.error, "intel client unavailable", "Sampler unavailable: PollNewEvents error message")
+
+    ; --- PollNewEvents defaults now_ms from clock_fn when omitted/zero ---
+    clock_intel := MockCaptureIntel()
+    clock_state := Map("now", 4242)
+    clock_sampler := CommandCaptureSampler(clock_intel, Map("clock_fn", () => clock_state["now"]))
+    clock_intel.poll_responses.Push({ ok: true, fallback: false, data: Map("ok", true, "latest_seq", 0, "events", []), error: "" })
+    clock_intel.poll_responses.Push({ ok: true, fallback: false, data: Map("ok", true, "latest_seq", 0, "events", []), error: "" })
+    clock_intel.poll_responses.Push({ ok: true, fallback: false, data: Map("ok", true, "latest_seq", 0, "events", []), error: "" })
+    cr1 := clock_sampler.PollNewEvents(64)
+    AssertTrue(cr1.ok, "Sampler clock: default now_ms poll succeeds")
+    AssertEq(Integer(clock_intel.poll_calls[1]["now_ms"]), 4242, "Sampler clock: default now_ms uses clock_fn")
+    clock_state["now"] := 9001
+    clock_sampler.PollNewEvents(64, 0)
+    AssertEq(Integer(clock_intel.poll_calls[2]["now_ms"]), 9001, "Sampler clock: zero now_ms uses current clock_fn")
+    clock_sampler.PollNewEvents(64, 777)
+    AssertEq(Integer(clock_intel.poll_calls[3]["now_ms"]), 777, "Sampler clock: explicit now_ms is preserved")
+
+    ; --- ResetSession clears cursor and native capture history ---
+    reset_intel := MockCaptureIntel()
+    reset_intel.poll_responses.Push({
+        ok: true, fallback: false,
+        data: Map("ok", true, "latest_seq", 5, "events", [Map("seq", 4), Map("seq", 5)]),
+        error: ""
+    })
+    reset_sampler := CommandCaptureSampler(reset_intel, Map("clock_fn", () => 1234))
+    reset_sampler.PollNewEvents(64)
+    AssertEq(reset_sampler._last_seq, 5, "Sampler reset: cursor advanced before reset")
+    reset_res := reset_sampler.ResetSession()
+    AssertEq(reset_sampler._last_seq, 0, "Sampler reset: cursor resets to 0")
+    AssertEq(reset_intel.clear_calls, 1, "Sampler reset: calls capture.clear")
+    AssertTrue(reset_res.ok, "Sampler reset: returns capture.clear result")
+
+    empty_reset := CommandCaptureSampler("").ResetSession()
+    AssertEq(empty_reset.ok, false, "Sampler reset unavailable: ok false")
+    AssertEq(empty_reset.fallback, true, "Sampler reset unavailable: fallback true")
+
+    ; --- F2: capture.start data.ok=false keeps sampler inactive ---
+    bad_start_intel := MockCaptureIntel()
+    bad_start_intel.start_response := { ok: true, fallback: false, data: Map("ok", false), error: "" }
+    bad_start_sampler := CommandCaptureSampler(bad_start_intel)
+    AssertEq(bad_start_sampler.Start(), false, "Sampler F2: Start returns false when data.ok is false")
+    AssertEq(bad_start_sampler.IsActive(), false, "Sampler F2: sampler stays inactive when data.ok is false")
+
+    ; --- F9: failed capture.clear preserves _last_seq ---
+    fail_clear_intel := MockCaptureIntel()
+    fail_clear_intel.poll_responses.Push({
+        ok: true, fallback: false,
+        data: Map("ok", true, "latest_seq", 7, "events", [Map("seq", 6), Map("seq", 7)]),
+        error: ""
+    })
+    fail_clear_intel.clear_response := { ok: false, fallback: true, data: "", error: "clear failed" }
+    fail_clear_sampler := CommandCaptureSampler(fail_clear_intel)
+    fail_clear_sampler.PollNewEvents(64)
+    AssertEq(fail_clear_sampler._last_seq, 7, "Sampler F9: cursor advanced before failed reset")
+    fail_clear_res := fail_clear_sampler.ResetSession()
+    AssertEq(fail_clear_res.ok, false, "Sampler F9: failed ResetSession returns ok false")
+    AssertEq(fail_clear_sampler._last_seq, 7, "Sampler F9: failed ResetSession preserves cursor")
+
+    ; --- F9: capture.clear data.ok=false preserves _last_seq ---
+    false_clear_intel := MockCaptureIntel()
+    false_clear_intel.poll_responses.Push({
+        ok: true, fallback: false,
+        data: Map("ok", true, "latest_seq", 9, "events", [Map("seq", 9)]),
+        error: ""
+    })
+    false_clear_intel.clear_response := { ok: true, fallback: false, data: Map("ok", false), error: "" }
+    false_clear_sampler := CommandCaptureSampler(false_clear_intel)
+    false_clear_sampler.PollNewEvents(64)
+    false_clear_res := false_clear_sampler.ResetSession()
+    AssertEq(false_clear_res.ok, true, "Sampler F9: data.ok=false ResetSession returns original result")
+    AssertEq(false_clear_sampler._last_seq, 9, "Sampler F9: data.ok=false ResetSession preserves cursor")
+
+    ; --- F9: throwing capture.clear preserves _last_seq ---
+    throw_clear_intel := MockCaptureIntel()
+    throw_clear_intel.poll_responses.Push({
+        ok: true, fallback: false,
+        data: Map("ok", true, "latest_seq", 4, "events", [Map("seq", 4)]),
+        error: ""
+    })
+    throw_clear_intel.clear_throws := true
+    throw_clear_sampler := CommandCaptureSampler(throw_clear_intel)
+    throw_clear_sampler.PollNewEvents(64)
+    throw_clear_res := throw_clear_sampler.ResetSession()
+    AssertEq(throw_clear_res.ok, false, "Sampler F9: throwing ResetSession returns ok false")
+    AssertEq(throw_clear_sampler._last_seq, 4, "Sampler F9: throwing ResetSession preserves cursor")
 }
 
 ; =============================================================================
@@ -666,24 +751,43 @@ class MockBridgeClient {
 class MockCaptureIntel {
     active_calls := 0
     stop_calls := 0
+    clear_calls := 0
     ingest_calls := []
     poll_calls := []
     poll_responses := []
+    start_response := ""
+    clear_response := ""
+    clear_throws := false
 
     __New() {
+        this.clear_calls := 0
         this.ingest_calls := []
         this.poll_calls := []
         this.poll_responses := []
+        this.start_response := ""
+        this.clear_response := ""
+        this.clear_throws := false
     }
 
     CaptureStart() {
         this.active_calls += 1
+        if IsObject(this.start_response)
+            return this.start_response
         return { ok: true, fallback: false, data: Map("ok", true, "active", true), error: "" }
     }
 
     CaptureStop() {
         this.stop_calls += 1
         return { ok: true, fallback: false, data: Map("ok", true, "active", false), error: "" }
+    }
+
+    CaptureClear() {
+        this.clear_calls += 1
+        if this.clear_throws
+            throw Error("mock capture.clear failed")
+        if IsObject(this.clear_response)
+            return this.clear_response
+        return { ok: true, fallback: false, data: Map("ok", true, "cleared", true), error: "" }
     }
 
     CaptureIngestSignal(sig) {

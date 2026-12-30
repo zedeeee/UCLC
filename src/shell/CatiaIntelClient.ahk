@@ -298,6 +298,10 @@ class CommandCaptureSampler {
         res := this._intel.CaptureStart()
         if !CommandCaptureSampler._ResultOk(res)
             return false
+        if CommandCaptureSampler._ResultFallback(res)
+            return false
+        if !CommandCaptureSampler._ResultDataOk(res, false)
+            return false
         this._active := true
         return true
     }
@@ -377,6 +381,8 @@ class CommandCaptureSampler {
     PollNewEvents(limit := 64, now_ms := 0) {
         if !IsObject(this._intel)
             return { ok: false, fallback: true, data: "", error: "intel client unavailable" }
+        if (now_ms <= 0)
+            now_ms := this._NowMs()
         res := this._intel.CapturePoll(this._last_seq, limit, now_ms)
         if !CommandCaptureSampler._ResultOk(res)
             return res
@@ -392,6 +398,25 @@ class CommandCaptureSampler {
                 }
             }
         }
+        return res
+    }
+
+    ; Reset the local cursor and clear native capture history (capture.stop
+    ; does not clear history, so a fresh session must clear explicitly).
+    ResetSession() {
+        if !IsObject(this._intel)
+            return { ok: false, fallback: true, data: "", error: "intel client unavailable" }
+        res := ""
+        try {
+            res := this._intel.CaptureClear()
+        } catch Error as e {
+            this._last_error := e.Message
+            return { ok: false, fallback: true, data: "", error: e.Message }
+        }
+        if (CommandCaptureSampler._ResultOk(res)
+            && !CommandCaptureSampler._ResultFallback(res)
+            && CommandCaptureSampler._ResultDataOk(res, true))
+            this._last_seq := 0
         return res
     }
 
@@ -415,6 +440,19 @@ class CommandCaptureSampler {
         if ObjHasOwnProp(obj, key)
             return obj.%key%
         return default
+    }
+
+    static _ResultFallback(res) {
+        v := CommandCaptureSampler._ResultField(res, "fallback", false)
+        return v ? true : false
+    }
+
+    static _ResultDataOk(res, default_ok) {
+        data := CommandCaptureSampler._ResultField(res, "data", "")
+        if !IsObject(data)
+            return true
+        v := CommandCaptureSampler._ResultField(data, "ok", default_ok)
+        return v ? true : false
     }
 
     _Gate(hwnd) {

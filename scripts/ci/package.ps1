@@ -220,6 +220,7 @@ $ahkRequiredFiles = @(
     'src/shell/EdgeAdvisorClient.ahk',
     'src/shell/ShellBootstrap.ahk',
     'src/shell/CatiaIntelClient.ahk',
+    'src/shell/CommandCaptureHook.ahk',
     'src/shell/overlay/GdipRuntime.ahk',
     'src/shell/overlay/LayeredOverlayHost.ahk',
     'src/kernel/EventBus.ahk',

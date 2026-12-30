@@ -54,6 +54,18 @@ class CmdImportModal {
         this.txt_sel_count := ""
         this.btn_resetView := ""
         this.Btn_ApplyAll := ""
+        this.tab_main := ""
+        this.btn_capture_toggle := ""
+        this.txt_capture_status := ""
+        this.lv_captured := ""
+        this.btn_capture_add := ""
+        this.btn_capture_clear := ""
+        this._capture_hook := ""
+        this._capturing := false
+        this._captured_items := []
+        this._captured_dedupe := Map()
+        this._captured_counter := 0
+        this._capture_additions := []
     }
 
     ShowModal() {
@@ -99,52 +111,67 @@ class CmdImportModal {
         this.Btn_ScanCore := dlg.Add("Button", "x590 y38 w150 h26", "本机命令库扫描(Core)")
         this.Btn_ScanCore.ToolTip := "从原生 uclc-core.exe 命令目录扫描并导入"
 
-        dlg.Add("GroupBox", "x20 y90 w740 h410", "同步状态视图")
-        dlg.Add("Text", "x25 y103 w60 h36 +0x200", "  筛选:")
+        this.tab_main := dlg.Add("Tab3", "x20 y90 w740 h410", ["同步状态视图", "捕获 CATIA 命令"])
+        this.tab_main.UseTab(1)
+        dlg.Add("Text", "x5 y34 w60 h36 +0x200", "  筛选:")
 
-        this.chk_filter_all := dlg.Add("CheckBox", "x85 y103 w60 h36 Checked", "全部`n(0)")
+        this.chk_filter_all := dlg.Add("CheckBox", "x65 y34 w60 h36 Checked", "全部`n(0)")
         UIFont.Apply(dlg, "s9 bold c107C10")
-        dlg.Add("Text", "x155 y103 w14 h36 +0x200", "+")
+        dlg.Add("Text", "x135 y34 w14 h36 +0x200", "+")
         UIFont.Apply(dlg, "s9 norm cDefault")
-        this.chk_filter_new := dlg.Add("CheckBox", "x169 y103 w60 h36 Checked", "新增`n(0)")
+        this.chk_filter_new := dlg.Add("CheckBox", "x149 y34 w60 h36 Checked", "新增`n(0)")
 
         UIFont.Apply(dlg, "s9 bold c0078D7")
-        dlg.Add("Text", "x239 y103 w14 h36 +0x200", "T")
+        dlg.Add("Text", "x219 y34 w14 h36 +0x200", "T")
         UIFont.Apply(dlg, "s9 norm cDefault")
-        this.chk_filter_update := dlg.Add("CheckBox", "x253 y103 w85 h36 Checked", "更新标题`n(0)")
+        this.chk_filter_update := dlg.Add("CheckBox", "x233 y34 w85 h36 Checked", "更新标题`n(0)")
 
         UIFont.Apply(dlg, "s9 bold c0078D7")
-        dlg.Add("Text", "x348 y103 w14 h36 +0x200", "C")
+        dlg.Add("Text", "x328 y34 w14 h36 +0x200", "C")
         UIFont.Apply(dlg, "s9 norm cDefault")
-        this.chk_filter_overwrite := dlg.Add("CheckBox", "x362 y103 w85 h36 Checked", "更新命令`n(0)")
+        this.chk_filter_overwrite := dlg.Add("CheckBox", "x342 y34 w85 h36 Checked", "更新命令`n(0)")
 
         UIFont.Apply(dlg, "s9 bold c107C10")
-        dlg.Add("Text", "x457 y103 w14 h36 +0x200", "=")
+        dlg.Add("Text", "x437 y34 w14 h36 +0x200", "=")
         UIFont.Apply(dlg, "s9 norm cDefault")
-        this.chk_filter_same := dlg.Add("CheckBox", "x471 y103 w60 h36 Checked", "已有`n(0)")
+        this.chk_filter_same := dlg.Add("CheckBox", "x451 y34 w60 h36 Checked", "已有`n(0)")
 
         UIFont.Apply(dlg, "s9 bold cE81123")
-        dlg.Add("Text", "x541 y103 w14 h36 +0x200", "D")
+        dlg.Add("Text", "x521 y34 w14 h36 +0x200", "D")
         UIFont.Apply(dlg, "s9 norm cDefault")
-        this.chk_filter_delete := dlg.Add("CheckBox", "x555 y103 w75 h36 Checked", "删除`n(0)")
+        this.chk_filter_delete := dlg.Add("CheckBox", "x535 y34 w75 h36 Checked", "删除`n(0)")
 
         UIFont.Apply(dlg, "s9 bold cE81123")
-        dlg.Add("Text", "x640 y103 w14 h36 +0x200", "i")
+        dlg.Add("Text", "x620 y34 w14 h36 +0x200", "i")
         UIFont.Apply(dlg, "s9 norm cDefault")
-        this.chk_filter_ignore := dlg.Add("CheckBox", "x654 y103 w60 h36 Checked", "忽略`n(0)")
+        this.chk_filter_ignore := dlg.Add("CheckBox", "x634 y34 w60 h36 Checked", "忽略`n(0)")
 
-        this.lv_import := dlg.Add("ListView", "x30 y144 w720 h306 Grid", ["标题", "命令 ID", "导入的命令 ID", "操作"])
+        this.lv_import := dlg.Add("ListView", "x10 y75 w720 h270 Grid", ["标题", "命令 ID", "导入的命令 ID", "操作"])
         this.lv_import.ModifyCol(1, 160)
         this.lv_import.ModifyCol(2, 240)
         this.lv_import.ModifyCol(3, 253)
         this.lv_import.ModifyCol(4, 50)
         this.lv_import.ModifyCol(4, "Center")
 
-        this.txt_empty_lv := dlg.Add("Text", "x250 y280 w280 h30 Center c808080 BackgroundTrans", "请点击上方按钮获取数据")
+        this.txt_empty_lv := dlg.Add("Text", "x230 y200 w280 h30 Center c808080 BackgroundTrans", "请点击上方按钮获取数据")
 
-        this.btn_mark_delete := dlg.Add("Button", "x30 y460 w80 h24 Disabled", "删除选中")
-        this.btn_mark_ignore := dlg.Add("Button", "x120 y460 w80 h24 Disabled", "忽略选中")
-        this.txt_sel_count := dlg.Add("Text", "x220 y464 w150 h20", "已选中: 0 项")
+        this.btn_mark_delete := dlg.Add("Button", "x10 y351 w80 h24 Disabled", "删除选中")
+        this.btn_mark_ignore := dlg.Add("Button", "x100 y351 w80 h24 Disabled", "忽略选中")
+        this.txt_sel_count := dlg.Add("Text", "x190 y355 w150 h20", "已选中: 0 项")
+
+        this.tab_main.UseTab(2)
+        this.txt_capture_status := dlg.Add("Text", "x15 y34 w710 h44", "未启动：点击开始后，在 CATIA 中点击工具栏图标或打开命令对话框即可自动捕获。")
+        this.btn_capture_toggle := dlg.Add("Button", "x15 y84 w180 h28", "开始捕获 CATIA 命令")
+        this.btn_capture_add := dlg.Add("Button", "x205 y84 w140 h28", "加入待导入列表")
+        this.btn_capture_clear := dlg.Add("Button", "x355 y84 w100 h28", "清空捕获")
+        this.lv_captured := dlg.Add("ListView", "x15 y120 w710 h230 Grid", ["序号", "命令 ID", "中文名称", "英文名称", "工作台", "来源"])
+        this.lv_captured.ModifyCol(1, 45)
+        this.lv_captured.ModifyCol(2, 170)
+        this.lv_captured.ModifyCol(3, 140)
+        this.lv_captured.ModifyCol(4, 140)
+        this.lv_captured.ModifyCol(5, 110)
+        this.lv_captured.ModifyCol(6, 95)
+        this.tab_main.UseTab()
 
         this.btn_resetView := dlg.Add("Button", "x30 y510 w150 h28", "重置视图")
         this.Btn_ApplyAll := dlg.Add("Button", "x600 y510 w150 h28 Default", "应用修改")
@@ -172,6 +199,9 @@ class CmdImportModal {
         this.btn_mark_ignore.OnEvent("Click", ObjBindMethod(this, "on_mark_items_to_ignore"))
         this.btn_resetView.OnEvent("Click", ObjBindMethod(this, "on_reset_import_view"))
         this.Btn_ApplyAll.OnEvent("Click", ObjBindMethod(this, "on_apply_import_all"))
+        this.btn_capture_toggle.OnEvent("Click", ObjBindMethod(this, "OnCaptureToggle"))
+        this.btn_capture_add.OnEvent("Click", ObjBindMethod(this, "_OnAddCapturedClick"))
+        this.btn_capture_clear.OnEvent("Click", ObjBindMethod(this, "OnClearCapturedClick"))
 
         close_dlg(*) {
             if IsObject(this.owner_gui)
@@ -186,6 +216,7 @@ class CmdImportModal {
     }
 
     CloseModal() {
+        this._StopCapture()
         hwnd := this.dlg_hwnd
         if IsObject(this.owner_gui)
             try this.owner_gui.Opt("-Disabled")
@@ -202,6 +233,299 @@ class CmdImportModal {
     ShowModalMsgBox(text, title, options := "", owner_hwnd := 0) {
         target_owner := owner_hwnd ? owner_hwnd : (this.dlg_hwnd ? this.dlg_hwnd : this.owner_hwnd)
         return UiModalHelper.ShowModalMsgBox(text, title, options, target_owner)
+    }
+
+    _EnableSourceControls(enabled) {
+        opt := enabled ? "-Disabled" : "+Disabled"
+        controls := [this.ddl_import_wb, this.Btn_AddWb, this.Btn_ImportCommands, this.Btn_ReadTxt, this.Btn_ScanCore, this.Btn_ApplyAll]
+        for ctrl in controls {
+            if IsObject(ctrl) {
+                try ctrl.Opt(opt)
+            }
+        }
+    }
+
+    _CaptureIdleStatus() {
+        return "未启动：点击开始后，在 CATIA 中点击工具栏图标或打开命令对话框即可自动捕获。"
+    }
+
+    OnCaptureToggle(*) {
+        if this._capturing
+            this._StopCapture()
+        else
+            this._StartCapture()
+    }
+
+    _StartCapture() {
+        if this._capturing
+            return true
+        intel := ""
+        if (IsObject(this.shell) && HasMethod(this.shell, "GetIntelClient"))
+            try intel := this.shell.GetIntelClient()
+        if (!IsObject(intel) || !HasMethod(intel, "CaptureStart")) {
+            this.ShowModalMsgBox("命令捕获不可用：原生 uclc-core.exe 未启动或离线。", "捕获 CATIA 命令", "Iconi")
+            return false
+        }
+
+        hook := ""
+        try hook := CommandCaptureHook(intel, ObjBindMethod(this, "_OnCapturedEvents"))
+        catch Error as e {
+            this.ShowModalMsgBox("启动命令捕获失败：" . e.Message, "捕获 CATIA 命令", "Iconx")
+            return false
+        }
+        started := false
+        try started := hook.Start()
+        catch Error as e {
+            try hook.Dispose()
+            this.ShowModalMsgBox("启动命令捕获失败：" . e.Message, "捕获 CATIA 命令", "Iconx")
+            return false
+        }
+        if !started {
+            try hook.Dispose()
+            this.ShowModalMsgBox("启动命令捕获失败：无法启用原生捕获引擎。", "捕获 CATIA 命令", "Iconx")
+            return false
+        }
+
+        this._capture_hook := hook
+        this._capturing := true
+        this._EnableSourceControls(false)
+        if IsObject(this.btn_capture_toggle)
+            try this.btn_capture_toggle.Text := "停止捕获"
+        if IsObject(this.txt_capture_status)
+            try this.txt_capture_status.Value := "正在捕获：请在 CATIA 中点击工具栏图标或打开命令对话框，捕获到的命令将显示在下方列表。"
+        return true
+    }
+
+    _StopCapture() {
+        hook := this._capture_hook
+        this._capture_hook := ""
+        if IsObject(hook) {
+            try hook.Dispose()
+            catch {
+                try hook.Stop()
+            }
+        }
+        this._capturing := false
+        this._EnableSourceControls(true)
+        if IsObject(this.btn_capture_toggle)
+            try this.btn_capture_toggle.Text := "开始捕获 CATIA 命令"
+        if IsObject(this.txt_capture_status)
+            try this.txt_capture_status.Value := this._CaptureIdleStatus()
+        return true
+    }
+
+    _OnCapturedEvents(events) {
+        if !(events is Array)
+            return
+        added := 0
+        for ev in events {
+            if !IsObject(ev)
+                continue
+            header_id := Trim(String(this._GetField(ev, "header_id", "")))
+            raw_label := Trim(String(this._GetField(ev, "raw_label", "")))
+            title_zh := Trim(String(this._GetField(ev, "title_zh", "")))
+            title_en := Trim(String(this._GetField(ev, "title_en", "")))
+            wb := Trim(String(this._GetField(ev, "workbench_id", "")))
+            source := Trim(String(this._GetField(ev, "primary_source", "")))
+            seq := this._GetField(ev, "seq", 0)
+
+            key := ""
+            if (header_id != "")
+                key := "h:" StrLower(header_id)
+            else if (seq != "" && seq != 0)
+                key := "s:" String(seq)
+            else if (raw_label != "")
+                key := "l:" StrLower(raw_label)
+            if (key == "")
+                continue
+            if this._captured_dedupe.Has(key)
+                continue
+            this._captured_dedupe[key] := true
+
+            display_title := (title_zh != "") ? title_zh : ((title_en != "") ? title_en : raw_label)
+            this._captured_counter += 1
+            item := Map(
+                "index", this._captured_counter,
+                "seq", seq,
+                "header_id", header_id,
+                "raw_label", raw_label,
+                "title_zh", title_zh,
+                "title_en", title_en,
+                "title", display_title,
+                "workbench_id", wb,
+                "source", source
+            )
+            this._captured_items.Push(item)
+            if IsObject(this.lv_captured) {
+                wb_display := wb
+                if (wb != "") {
+                    try wb_display := AppSettings.GetWbName(wb)
+                }
+                try this.lv_captured.Add("", String(this._captured_counter), header_id, title_zh, title_en, wb_display, source)
+            }
+            added += 1
+        }
+        if (added > 0 && IsObject(this.txt_capture_status)) {
+            try this.txt_capture_status.Value := "正在捕获：已捕获 " this._captured_items.Length " 条命令（新增 " added " 条）。"
+        }
+    }
+
+    OnClearCapturedClick(*) {
+        this._captured_items := []
+        this._captured_dedupe := Map()
+        this._captured_counter := 0
+        if IsObject(this.lv_captured)
+            try this.lv_captured.Delete()
+        if IsObject(this.txt_capture_status) {
+            if this._capturing
+                try this.txt_capture_status.Value := "正在捕获：捕获列表已清空，请在 CATIA 中继续操作。"
+            else
+                try this.txt_capture_status.Value := this._CaptureIdleStatus()
+        }
+    }
+
+    _SelectImportWorkbench(wb_id) {
+        if (wb_id == "" || !IsObject(this.ddl_import_wb))
+            return
+        found_idx := 0
+        for i, id in this.import_wb_ids {
+            if (id == wb_id) {
+                found_idx := i
+                break
+            }
+        }
+        if (found_idx > 0) {
+            try this.ddl_import_wb.Choose(found_idx)
+        } else {
+            try this.ddl_import_wb.Add([AppSettings.GetWbName(wb_id)])
+            this.import_wb_ids.Push(wb_id)
+            try this.ddl_import_wb.Choose(this.import_wb_ids.Length)
+        }
+    }
+
+    _MergeCaptureAdditions(target_wb) {
+        if !IsObject(this.model)
+            return
+        if !(this._capture_additions is Array)
+            return
+        if !(this.model.import_items is Array)
+            this.model.import_items := []
+        existing := Map()
+        for item in this.model.import_items {
+            iid := Trim(String(this.get_item_attr(item, "imported_id", "")))
+            if (iid != "")
+                existing[StrLower(iid)] := true
+            lid := Trim(String(this.get_item_attr(item, "local_id", "")))
+            if (lid != "")
+                existing[StrLower(lid)] := true
+        }
+        local_desc := Map()
+        if (IsObject(AppSettings.commands_obj) && AppSettings.commands_obj.Has(target_wb)) {
+            for cmd in AppSettings.commands_obj[target_wb] {
+                cid := Trim(String(this._GetField(cmd, "command", "")))
+                if (cid == "")
+                    continue
+                local_desc[StrLower(cid)] := Trim(String(this._GetField(cmd, "desc", "")))
+            }
+        }
+        for add in this._capture_additions {
+            if !IsObject(add)
+                continue
+            add_wb := Trim(String(this._GetField(add, "workbench_id", "")))
+            if (add_wb != "" && add_wb != target_wb)
+                continue
+            hid := Trim(String(this._GetField(add, "header_id", "")))
+            if (hid == "")
+                continue
+            key := StrLower(hid)
+            if existing.Has(key)
+                continue
+            title := String(this._GetField(add, "title", hid))
+            if (title == "")
+                title := hid
+            action := "+"
+            local_id := ""
+            if local_desc.Has(key) {
+                local_id := hid
+                if (local_desc[key] == title)
+                    action := "="
+                else
+                    action := "T"
+            }
+            this.model.import_items.Push({ title: title, local_id: local_id, action: action, imported_id: hid })
+            existing[key] := true
+        }
+    }
+
+    _OnAddCapturedClick(*) {
+        row := 0
+        if IsObject(this.lv_captured)
+            try row := this.lv_captured.GetNext(0)
+        if (row <= 0) {
+            this.ShowModalMsgBox("请先在捕获列表中选择一条命令。", "加入待导入列表", "Iconi")
+            return
+        }
+        item := ""
+        if (row <= this._captured_items.Length)
+            item := this._captured_items[row]
+        header_id := Trim(String(this._GetField(item, "header_id", "")))
+        if (header_id == "" && IsObject(this.lv_captured))
+            header_id := Trim(String(this.lv_captured.GetText(row, 2)))
+        if (header_id == "") {
+            this.ShowModalMsgBox("选中的捕获项缺少命令 ID，无法加入待导入列表。", "加入待导入列表", "Iconx")
+            return
+        }
+
+        wb_raw := Trim(String(this._GetField(item, "workbench_id", "")))
+        wb_resolved := ""
+        if (wb_raw != "") {
+            try wb_resolved := Trim(String(AppSettings.ResolveComWorkbenchId(wb_raw, AppSettings.workbench_list)))
+        }
+        if (wb_resolved == "")
+            wb_resolved := this._GetSelectedTargetWb()
+        if (wb_resolved == "" && IsObject(this.model))
+            wb_resolved := Trim(String(this._GetField(this.model, "parsed_import_wb_id", "")))
+        if (wb_resolved == "") {
+            this.ShowModalMsgBox("请先在上方选择目标工作台，再将捕获的命令加入待导入列表。", "加入待导入列表", "Iconi")
+            return
+        }
+
+        title := Trim(String(this._GetField(item, "title", "")))
+        if (title == "")
+            title := Trim(String(this._GetField(item, "title_zh", "")))
+        if (title == "")
+            title := Trim(String(this._GetField(item, "title_en", "")))
+        if (title == "")
+            title := header_id
+
+        dedupe_key := StrLower(header_id)
+        exists := false
+        for add in this._capture_additions {
+            if (StrLower(Trim(String(this._GetField(add, "header_id", "")))) == dedupe_key) {
+                exists := true
+                break
+            }
+        }
+        if !exists {
+            this._capture_additions.Push(Map(
+                "header_id", header_id,
+                "title", title,
+                "title_zh", Trim(String(this._GetField(item, "title_zh", ""))),
+                "title_en", Trim(String(this._GetField(item, "title_en", ""))),
+                "workbench_id", wb_resolved,
+                "source", Trim(String(this._GetField(item, "source", ""))),
+                "raw_label", Trim(String(this._GetField(item, "raw_label", "")))
+            ))
+        }
+
+        this._SelectImportWorkbench(wb_resolved)
+        if IsObject(this.tab_main)
+            try this.tab_main.Value := 1
+        this.refresh_import_diff(wb_resolved)
+        this._MergeCaptureAdditions(wb_resolved)
+        this.render_import_lv()
+        if (IsObject(this.shell) && HasMethod(this.shell, "SetStatus"))
+            try this.shell.SetStatus("已将捕获的命令 " header_id " 加入待导入列表")
     }
 
     _GetField(obj, key, default_val := "") {
@@ -871,6 +1195,7 @@ class CmdImportModal {
     }
 
     on_apply_import_all(*) {
+        this._StopCapture()
         owner_win := this.dlg
         owner_hwnd := owner_win.Hwnd
         target_wb := (this.ddl_import_wb.Value > 1 && this.ddl_import_wb.Value <= this.import_wb_ids.Length) ? this.import_wb_ids[this.ddl_import_wb.Value] : this.ddl_import_wb.Text

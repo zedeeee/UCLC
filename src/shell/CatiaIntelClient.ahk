@@ -377,6 +377,8 @@ class CommandCaptureSampler {
     PollNewEvents(limit := 64, now_ms := 0) {
         if !IsObject(this._intel)
             return { ok: false, fallback: true, data: "", error: "intel client unavailable" }
+        if (now_ms <= 0)
+            now_ms := this._NowMs()
         res := this._intel.CapturePoll(this._last_seq, limit, now_ms)
         if !CommandCaptureSampler._ResultOk(res)
             return res
@@ -393,6 +395,20 @@ class CommandCaptureSampler {
             }
         }
         return res
+    }
+
+    ; Reset the local cursor and clear native capture history (capture.stop
+    ; does not clear history, so a fresh session must clear explicitly).
+    ResetSession() {
+        this._last_seq := 0
+        if !IsObject(this._intel)
+            return { ok: false, fallback: true, data: "", error: "intel client unavailable" }
+        try {
+            return this._intel.CaptureClear()
+        } catch Error as e {
+            this._last_error := e.Message
+            return { ok: false, fallback: true, data: "", error: e.Message }
+        }
     }
 
     ; -------------------------------------------------------------------------

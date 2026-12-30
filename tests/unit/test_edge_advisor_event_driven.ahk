@@ -16,7 +16,7 @@ class AppSettings {
 #Include ..\..\Lib\CATIA_Connector.ahk
 #Include ..\..\Actions\catia_edge_advisor\CatiaEdgeAdvisor.ahk
 
-; Offline unit tests for event-driven CatiaEdgeAdvisor / CatiaEdgeService.
+; Offline unit tests for event-driven CatiaEdgeAdvisor controller.
 ; Zero GUI, zero MsgBox, zero live CATIA dependency.
 ; Exit code: 0 = all pass, 1 = one or more failures.
 
@@ -27,12 +27,6 @@ _mock_snap_mode := "null"
 _mock_part_sig := ""
 _mock_snap_calls := 0
 _mock_poll_calls := 0
-_mock_dialog_calls := 0
-_mock_ws_calls := 0
-_mock_rs_calls := 0
-_mock_measure_calls := 0
-_mock_capture_calls := 0
-_mock_dn_calls := 0
 
 AssertTrue(cond, msg) {
     global failures, total
@@ -65,6 +59,9 @@ AssertEq(CatiaEdgeAdvisor._IsBlockedDocTitle(".stp"), false, ".stp allowed")
 AssertEq(CatiaEdgeAdvisor._IsBlockedDocTitle(""), false, "empty title allowed")
 AssertEq(CatiaEdgeAdvisor._IsBlockedDocTitle("[Drawing1.CATPart]"), false, "[Drawing1.CATPart] allowed")
 
+mock_client := MockEdgeAdvisorClient()
+CatiaEdgeAdvisor.SetClient(mock_client)
+
 ; =========================================================================
 ; 2. Start() / single _PollTick() leaves no persistent polling
 ; =========================================================================
@@ -89,7 +86,7 @@ try {
 }
 
 ; =========================================================================
-; 3. Blocked title OnForegroundChanged / click path: zero COM, HUD hidden
+; 3. Blocked title OnForegroundChanged / click path: zero RPC, HUD hidden
 ; =========================================================================
 hud := MockHud()
 _ResetAdvisorForTest(hud)
@@ -97,18 +94,18 @@ hud.visible := true
 hud.hide_calls := 0
 _mock_doc_title := "CTS80-79F01-005.CATDrawing"
 _mock_snap_calls := 0
+mock_client.snapshot_calls := 0
 orig_title_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_GetWindowTitleSafe")
-orig_read_snap_desc := CatiaEdgeService.GetOwnPropDesc("ReadSelectionSnapshot")
 orig_cursor_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_CursorPos")
 orig_catia_win_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_IsCatiaProcessWindow")
 try {
     CatiaEdgeAdvisor.DefineProp("_GetWindowTitleSafe", { Call: _MockGetWindowTitleSafe })
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", { Call: _MockReadSelectionSnapshot })
     CatiaEdgeAdvisor.DefineProp("_CursorPos", { Call: _MockCursorNearClick })
     CatiaEdgeAdvisor.DefineProp("_IsCatiaProcessWindow", { Call: _MockCatiaWindowTrue })
 
     CatiaEdgeAdvisor.OnForegroundChanged(1234)
-    AssertEq(_mock_snap_calls, 0, "OnForegroundChanged blocked title issues zero ReadSelectionSnapshot")
+    AssertEq(_mock_snap_calls, 0, "OnForegroundChanged blocked title issues zero snapshot RPC")
+    AssertEq(mock_client.snapshot_calls, 0, "OnForegroundChanged blocked title issues zero client Snapshot call")
     AssertEq(hud.visible, false, "OnForegroundChanged blocked title hides visible HUD")
     AssertEq(CatiaEdgeAdvisor._paused_by_fg, true, "OnForegroundChanged blocked title sets _paused_by_fg")
 
@@ -116,13 +113,12 @@ try {
     CatiaEdgeAdvisor._last_fg_title := "CTS80-79F01-005.CATDrawing"
     CatiaEdgeAdvisor._click_down := { x: 50, y: 50, tick: A_TickCount - 30, hwnd: 777, on_hud: false }
     CatiaEdgeAdvisor._OnLButtonUpHook()
-    AssertEq(_mock_snap_calls, 0, "blocked title click path issues zero ReadSelectionSnapshot")
+    AssertEq(_mock_snap_calls, 0, "blocked title click path issues zero snapshot RPC")
     AssertEq(hud.visible, false, "blocked title click path hides visible HUD")
     AssertEq(CatiaEdgeAdvisor._last_click, "", "blocked title click path clears _last_click")
     AssertEq(CatiaEdgeAdvisor._click_retry_left, 0, "blocked title click path cancels click retry")
 } finally {
     CatiaEdgeAdvisor.DefineProp("_GetWindowTitleSafe", orig_title_desc)
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", orig_read_snap_desc)
     CatiaEdgeAdvisor.DefineProp("_CursorPos", orig_cursor_desc)
     CatiaEdgeAdvisor.DefineProp("_IsCatiaProcessWindow", orig_catia_win_desc)
 }
@@ -133,14 +129,12 @@ try {
 _ResetAdvisorForTest(hud)
 hud.visible := false
 orig_title_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_GetWindowTitleSafe")
-orig_read_snap_desc := CatiaEdgeService.GetOwnPropDesc("ReadSelectionSnapshot")
 orig_eval_fg_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_EvaluateForeground")
 orig_inst_key_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_GetInstanceKey")
 orig_catia_win_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_IsCatiaProcessWindow")
 orig_retry_timer_fn := CatiaEdgeAdvisor._click_retry_timer_fn
 try {
     CatiaEdgeAdvisor.DefineProp("_GetWindowTitleSafe", { Call: _MockGetWindowTitleSafe })
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", { Call: _MockReadSelectionSnapshot })
     CatiaEdgeAdvisor.DefineProp("_EvaluateForeground", { Call: _MockEvalAllowed })
     CatiaEdgeAdvisor.DefineProp("_GetInstanceKey", { Call: _MockInstanceKey })
     CatiaEdgeAdvisor.DefineProp("_IsCatiaProcessWindow", { Call: _MockCatiaWindowFalse })
@@ -185,47 +179,41 @@ try {
     CatiaEdgeAdvisor._CancelClickRetry()
     CatiaEdgeAdvisor._click_retry_timer_fn := orig_retry_timer_fn
     CatiaEdgeAdvisor.DefineProp("_GetWindowTitleSafe", orig_title_desc)
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", orig_read_snap_desc)
     CatiaEdgeAdvisor.DefineProp("_EvaluateForeground", orig_eval_fg_desc)
     CatiaEdgeAdvisor.DefineProp("_GetInstanceKey", orig_inst_key_desc)
     CatiaEdgeAdvisor.DefineProp("_IsCatiaProcessWindow", orig_catia_win_desc)
 }
 
 ; =========================================================================
-; 5. Esc dismiss hook mutual exclusion / _OnEscDismiss zero COM
+; 5. Esc dismiss hook mutual exclusion / _OnEscDismiss zero RPC
 ; =========================================================================
 _ResetAdvisorForTest(hud)
 hud.visible := true
 hud.pinned := false
 _mock_snap_calls := 0
-orig_read_snap_desc := CatiaEdgeService.GetOwnPropDesc("ReadSelectionSnapshot")
-try {
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", { Call: _MockReadSelectionSnapshot })
+mock_client.snapshot_calls := 0
+AssertEq(CatiaEdgeAdvisor._IsEscDismissActive(), true, "unpinned visible HUD: Esc dismiss active")
+AssertEq(CatiaEdgeAdvisor._IsEscInterceptActive(), false, "unpinned visible HUD: Esc intercept inactive")
+hud.pinned := true
+AssertEq(CatiaEdgeAdvisor._IsEscDismissActive(), false, "pinned visible HUD: Esc dismiss inactive")
+AssertEq(CatiaEdgeAdvisor._IsEscInterceptActive(), true, "pinned visible HUD: Esc intercept active")
+AssertTrue(CatiaEdgeAdvisor._IsEscDismissActive() != CatiaEdgeAdvisor._IsEscInterceptActive(), "Esc dismiss and intercept strictly mutually exclusive")
+hud.visible := false
+AssertEq(CatiaEdgeAdvisor._IsEscDismissActive(), false, "hidden HUD: Esc dismiss inactive")
+AssertEq(CatiaEdgeAdvisor._IsEscInterceptActive(), false, "hidden HUD: Esc intercept inactive")
 
-    AssertEq(CatiaEdgeAdvisor._IsEscDismissActive(), true, "unpinned visible HUD: Esc dismiss active")
-    AssertEq(CatiaEdgeAdvisor._IsEscInterceptActive(), false, "unpinned visible HUD: Esc intercept inactive")
-    hud.pinned := true
-    AssertEq(CatiaEdgeAdvisor._IsEscDismissActive(), false, "pinned visible HUD: Esc dismiss inactive")
-    AssertEq(CatiaEdgeAdvisor._IsEscInterceptActive(), true, "pinned visible HUD: Esc intercept active")
-    AssertTrue(CatiaEdgeAdvisor._IsEscDismissActive() != CatiaEdgeAdvisor._IsEscInterceptActive(), "Esc dismiss and intercept strictly mutually exclusive")
-    hud.visible := false
-    AssertEq(CatiaEdgeAdvisor._IsEscDismissActive(), false, "hidden HUD: Esc dismiss inactive")
-    AssertEq(CatiaEdgeAdvisor._IsEscInterceptActive(), false, "hidden HUD: Esc intercept inactive")
-
-    hud.pinned := false
-    hud.visible := true
-    hud.hide_calls := 0
-    CatiaEdgeAdvisor._last_sel_sig := "sigEsc"
-    CatiaEdgeAdvisor._OnEscDismiss()
-    AssertEq(hud.visible, false, "_OnEscDismiss hides visible HUD")
-    AssertEq(hud.hide_calls, 1, "_OnEscDismiss calls HUD.Hide")
-    AssertEq(_mock_snap_calls, 0, "_OnEscDismiss issues zero ReadSelectionSnapshot")
-} finally {
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", orig_read_snap_desc)
-}
+hud.pinned := false
+hud.visible := true
+hud.hide_calls := 0
+CatiaEdgeAdvisor._last_sel_sig := "sigEsc"
+CatiaEdgeAdvisor._OnEscDismiss()
+AssertEq(hud.visible, false, "_OnEscDismiss hides visible HUD")
+AssertEq(hud.hide_calls, 1, "_OnEscDismiss calls HUD.Hide")
+AssertEq(_mock_snap_calls, 0, "_OnEscDismiss issues zero snapshot RPC")
+AssertEq(mock_client.snapshot_calls, 0, "_OnEscDismiss issues zero client Snapshot call")
 
 ; =========================================================================
-; 6. _OnHudWatchTimer far distance hides HUD with zero COM
+; 6. _OnHudWatchTimer far distance hides HUD with zero RPC
 ; =========================================================================
 _ResetAdvisorForTest(hud)
 hud.visible := true
@@ -237,10 +225,9 @@ hud.hide_calls := 0
 CatiaEdgeAdvisor._last_sel_sig := "sigWatch"
 CatiaEdgeAdvisor._last_anchor := { x: 10, y: 10 }
 _mock_snap_calls := 0
-orig_read_snap_desc := CatiaEdgeService.GetOwnPropDesc("ReadSelectionSnapshot")
+mock_client.snapshot_calls := 0
 orig_cursor_desc := CatiaEdgeAdvisor.GetOwnPropDesc("_CursorPos")
 try {
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", { Call: _MockReadSelectionSnapshot })
     CatiaEdgeAdvisor.DefineProp("_CursorPos", { Call: _MockCursorFarFromAnchor })
 
     CatiaEdgeAdvisor._OnHudWatchTimer()
@@ -248,90 +235,122 @@ try {
     AssertTrue(hud.hide_calls >= 1, "_OnHudWatchTimer calls HUD.Hide when far")
     AssertEq(CatiaEdgeAdvisor._dismissed_sig, "sigWatch", "_OnHudWatchTimer sets _dismissed_sig to last selection signature")
     AssertEq(CatiaEdgeAdvisor._keep_sub_view, false, "_OnHudWatchTimer clears _keep_sub_view")
-    AssertEq(_mock_snap_calls, 0, "_OnHudWatchTimer issues zero ReadSelectionSnapshot")
+    AssertEq(_mock_snap_calls, 0, "_OnHudWatchTimer issues zero snapshot RPC")
+    AssertEq(mock_client.snapshot_calls, 0, "_OnHudWatchTimer issues zero client Snapshot call")
 } finally {
-    CatiaEdgeService.DefineProp("ReadSelectionSnapshot", orig_read_snap_desc)
     CatiaEdgeAdvisor.DefineProp("_CursorPos", orig_cursor_desc)
 }
 
 ; =========================================================================
-; 7/8. CatiaEdgeService.ReadSelectionSnapshot dialog skip + reuse
+; 7. _OnSimilarMode delegates to EdgeAdvisorClient.Match
 ; =========================================================================
 _ResetAdvisorForTest(hud)
-orig_sc_getapp := CatiaEdgeComScanner.GetOwnPropDesc("_GetApp")
-orig_sc_getdoc := CatiaEdgeComScanner.GetOwnPropDesc("_GetActiveDoc")
-orig_sc_getpart := CatiaEdgeComScanner.GetOwnPropDesc("_GetPart")
-orig_sc_getspa := CatiaEdgeComScanner.GetOwnPropDesc("_GetWorkbenchSpa")
-orig_sc_getsel := CatiaEdgeComScanner.GetOwnPropDesc("_GetSelection")
-orig_sc_capture := CatiaEdgeComScanner.GetOwnPropDesc("_CaptureSelectionRefs")
-orig_sc_measure := CatiaEdgeComScanner.GetOwnPropDesc("_MeasureEdgeRecord")
-orig_brep_readdn := CatiaEdgeBrep.GetOwnPropDesc("_ReadDisplayName")
-orig_brep_resolve := CatiaEdgeBrep.GetOwnPropDesc("_ResolveOwningSolidBody")
-orig_svc_dialog := CatiaEdgeService.GetOwnPropDesc("IsFilletOrChamferDialogActive")
+mock7 := MockEdgeAdvisorClient()
+CatiaEdgeAdvisor.SetClient(mock7)
+CatiaEdgeAdvisor._active_hwnd := 4321
+CatiaEdgeAdvisor._current_snapshot := { ok: true, count: 1, sig: "sigOld", raw_dn_sig: "rawOld", all_edges: [{ sig: "e1" }], seed: { sig: "e1" } }
+_mock_snap_mode := "unchanged"
+_mock_part_sig := "sigNew"
+_mock_snap_calls := 0
+mock7.match_response := { ok: true, fallback: false, data: Map("ok", true, "mode", "similar", "matched_count", 2, "unknown_count", 1, "applied", true, "message", ""), error: "" }
+CatiaEdgeAdvisor._OnSimilarMode("similar", false)
+AssertEq(mock7.match_calls, 1, "_OnSimilarMode invokes client.Match once")
+AssertEq(mock7.last_match_hwnd, 4321, "_OnSimilarMode passes active hwnd")
+AssertEq(mock7.last_match_mode, "similar", "_OnSimilarMode passes mode")
+AssertEq(mock7.last_match_apply, true, "_OnSimilarMode passes apply=true")
+AssertEq(mock7.last_match_append, false, "_OnSimilarMode passes append=false")
+AssertTrue(mock7.last_match_cfg is Map, "_OnSimilarMode passes config Map")
+cfg := mock7.last_match_cfg
+AssertTrue(cfg.Has("strict_dir_tol_deg") && cfg.Has("strict_len_tol_mm") && cfg.Has("angle_tol_deg") && cfg.Has("len_tol_mm") && cfg.Has("sharp_angle_tol_deg"), "match config has tolerance fields")
+AssertEq(cfg["filter_tangent"], true, "match config forces filter_tangent=true")
+AssertEq(cfg["max_edges"], 2500, "match config max_edges default")
+AssertEq(cfg["max_ms"], 3500, "match config max_ms default")
+AssertEq(CatiaEdgeAdvisor._status_text, "已匹配 2 条（含 1 未判定）", "_OnSimilarMode unknown_count status")
+AssertEq(hud.last_status, "已匹配 2 条（含 1 未判定）", "_OnSimilarMode updates HUD status")
+AssertEq(CatiaEdgeAdvisor._keep_sub_view, true, "_OnSimilarMode applied keeps sub view")
+AssertEq(mock7.snapshot_calls, 1, "_OnSimilarMode re-reads snapshot after apply")
+AssertEq(CatiaEdgeAdvisor._last_sel_sig, "sigNew", "_OnSimilarMode syncs _last_sel_sig from new snapshot")
+
+; --- transport failure -> 核心服务不可用 ---
+CatiaEdgeAdvisor._keep_sub_view := false
+mock7.match_response := { ok: false, fallback: true, data: "", error: "transport unavailable" }
+CatiaEdgeAdvisor._OnSimilarMode("similar", false)
+AssertEq(CatiaEdgeAdvisor._status_text, "核心服务不可用", "transport failure reports 核心服务不可用")
+AssertEq(hud.last_status, "核心服务不可用", "transport failure updates HUD status")
+
+; --- fused -> 超限熔断 (N边) ---
+mock7.match_response := { ok: true, fallback: false, data: Map("ok", false, "fused", true, "reason", "TOO_MANY_EDGES", "total_seen", 3000, "message", "超限"), error: "" }
+CatiaEdgeAdvisor._OnSimilarMode("similar", false)
+AssertEq(CatiaEdgeAdvisor._status_text, "超限熔断 (3000边)", "fused response reports 超限熔断 (N边)")
+AssertEq(hud.last_status, "超限熔断 (3000边)", "fused response updates HUD status")
+
+; --- error response message ---
+mock7.match_response := { ok: true, fallback: false, data: Map("ok", false, "reason", "BODY_SEARCH_FAILED", "message", ""), error: "" }
+CatiaEdgeAdvisor._OnSimilarMode("similar", false)
+AssertEq(CatiaEdgeAdvisor._status_text, "当前 Body 边线搜索失败，已中止（禁止回退全文档）", "BODY_SEARCH_FAILED reports body search failure")
+AssertTrue(CatiaEdgeAdvisor._busy_com == false, "error response leaves _busy_com false")
+
+; --- matched_count 0 ---
+mock7.match_response := { ok: true, fallback: false, data: Map("ok", true, "matched_count", 0, "unknown_count", 0, "applied", false), error: "" }
+CatiaEdgeAdvisor._OnSimilarMode("similar", false)
+AssertEq(CatiaEdgeAdvisor._status_text, "无匹配边（未改动原选区）", "zero matches reports no-match status")
+
+; --- applied false ---
+CatiaEdgeAdvisor._keep_sub_view := false
+mock7.match_response := { ok: true, fallback: false, data: Map("ok", true, "matched_count", 2, "unknown_count", 0, "applied", false), error: "" }
+CatiaEdgeAdvisor._OnSimilarMode("similar", false)
+AssertEq(CatiaEdgeAdvisor._status_text, "应用选区失败", "applied=false reports apply failure")
+AssertEq(CatiaEdgeAdvisor._keep_sub_view, false, "applied=false keeps _keep_sub_view false")
+
+; =========================================================================
+; 8. _OnSimilarMode loop / _OnLoopStep SliceLoop delegation
+; =========================================================================
+_ResetAdvisorForTest(hud)
+mock8 := MockEdgeAdvisorClient()
+CatiaEdgeAdvisor.SetClient(mock8)
+CatiaEdgeAdvisor._running := true
+CatiaEdgeAdvisor._active_hwnd := 4321
+CatiaEdgeAdvisor._active_inst_key := "111|1001"
+CatiaEdgeAdvisor._active_pid := 111
+_mock_snap_mode := "unchanged"
+_mock_part_sig := "sigLoop"
+_mock_snap_calls := 0
+orig_inst_key_desc8 := CatiaEdgeAdvisor.GetOwnPropDesc("_GetInstanceKey")
 try {
-    CatiaEdgeComScanner.DefineProp("_GetApp", { Call: _MockScannerGetApp })
-    CatiaEdgeComScanner.DefineProp("_GetActiveDoc", { Call: _MockScannerGetActiveDoc })
-    CatiaEdgeComScanner.DefineProp("_GetPart", { Call: _MockScannerGetPart })
-    CatiaEdgeComScanner.DefineProp("_GetWorkbenchSpa", { Call: _MockScannerGetWorkbenchSpa })
-    CatiaEdgeComScanner.DefineProp("_GetSelection", { Call: _MockScannerGetSelectionEmpty })
-    CatiaEdgeComScanner.DefineProp("_CaptureSelectionRefs", { Call: _MockScannerCaptureSelectionRefs })
-    CatiaEdgeComScanner.DefineProp("_MeasureEdgeRecord", { Call: _MockScannerMeasureEdgeRecord })
-    CatiaEdgeBrep.DefineProp("_ReadDisplayName", { Call: _MockBrepReadDisplayName })
-    CatiaEdgeBrep.DefineProp("_ResolveOwningSolidBody", { Call: _MockBrepResolveOwningSolidBody })
-    CatiaEdgeService.DefineProp("IsFilletOrChamferDialogActive", { Call: _MockIsFilletDialogTrue })
+    CatiaEdgeAdvisor.DefineProp("_GetInstanceKey", { Call: _MockInstanceKey })
+    loop_obj := Map("count_a", 2, "count_b", 3, "max_a", 5, "max_b", 6, "is_closed", false, "stop_a", "", "stop_b", "", "matched_indices", [1, 2])
+    mock8.match_response := { ok: true, fallback: false, data: Map("ok", true, "mode", "loop", "matched_count", 2, "unknown_count", 0, "applied", true, "loop", loop_obj), error: "" }
+    CatiaEdgeAdvisor._OnSimilarMode("loop", false)
+    AssertTrue(IsObject(CatiaEdgeAdvisor._loop_plan) && CatiaEdgeAdvisor._loop_plan == loop_obj, "_OnSimilarMode loop stores _loop_plan")
+    AssertEq(CatiaEdgeAdvisor._loop_count_a, 2, "loop init count_a")
+    AssertEq(CatiaEdgeAdvisor._loop_count_b, 3, "loop init count_b")
+    AssertEq(CatiaEdgeAdvisor._loop_hwnd, 4321, "loop init hwnd")
+    AssertEq(CatiaEdgeAdvisor._loop_inst_key, "111|1001", "loop init inst key")
+    AssertTrue(hud.loop_state_calls >= 1, "loop init updates HUD loop state")
+    AssertEq(hud.last_loop_state.count_a, 2, "loop init HUD count_a")
+    AssertEq(hud.last_loop_state.count_b, 3, "loop init HUD count_b")
+    AssertEq(CatiaEdgeAdvisor._status_text, "已选 2 条边", "loop init status")
 
-    ; --- 7. allow_dialog_mode=false skips IsFilletOrChamferDialogActive ---
-    _mock_dialog_calls := 0
-    snap_no_dialog := CatiaEdgeService.ReadSelectionSnapshot(12345, false)
-    AssertEq(_mock_dialog_calls, 0, "allow_dialog_mode=false skips IsFilletOrChamferDialogActive")
-    AssertEq(snap_no_dialog.reason, "NO_SELECTION", "allow_dialog_mode=false continues to selection read")
-    _mock_dialog_calls := 0
-    snap_allow_dialog := CatiaEdgeService.ReadSelectionSnapshot(12345, true)
-    AssertEq(_mock_dialog_calls, 1, "allow_dialog_mode=true calls IsFilletOrChamferDialogActive once")
-    AssertEq(snap_allow_dialog.reason, "NO_SELECTION", "allow_dialog_mode=true still reads selection")
-
-    ; --- 8. reuse skips workbench/body/measure/refs on identical raw_dn_sig ---
-    CatiaEdgeComScanner.DefineProp("_GetSelection", { Call: _MockScannerGetSelectionEdge })
-    _mock_ws_calls := 0
-    _mock_rs_calls := 0
-    _mock_measure_calls := 0
-    _mock_capture_calls := 0
-    _mock_dn_calls := 0
-    snap_first := CatiaEdgeService.ReadSelectionSnapshot(12345, false)
-    AssertEq(snap_first.ok, true, "first snapshot ok")
-    AssertEq(snap_first.reused, false, "first snapshot reused == false")
-    AssertEq(snap_first.raw_dn_sig, "n1:Edge1", "first snapshot raw_dn_sig built from display names")
-    AssertEq(_mock_ws_calls, 1, "first snapshot calls _GetWorkbenchSpa once")
-    AssertEq(_mock_rs_calls, 1, "first snapshot calls _ResolveOwningSolidBody once")
-    AssertEq(_mock_measure_calls, 1, "first snapshot calls _MeasureEdgeRecord once")
-    AssertEq(_mock_capture_calls, 1, "first snapshot calls _CaptureSelectionRefs once")
-    AssertEq(_mock_dn_calls, 1, "first snapshot reuses check-loop display name in measure loop")
-
-    _mock_ws_calls := 0
-    _mock_rs_calls := 0
-    _mock_measure_calls := 0
-    _mock_capture_calls := 0
-    _mock_dn_calls := 0
-    snap_second := CatiaEdgeService.ReadSelectionSnapshot(12345, false, "", snap_first)
-    AssertEq(snap_second.ok, true, "reused snapshot ok")
-    AssertEq(snap_second.reused, true, "second snapshot reused == true")
-    AssertEq(_mock_ws_calls, 0, "reused snapshot skips _GetWorkbenchSpa")
-    AssertEq(_mock_rs_calls, 0, "reused snapshot skips _ResolveOwningSolidBody")
-    AssertEq(_mock_measure_calls, 0, "reused snapshot skips _MeasureEdgeRecord")
-    AssertEq(_mock_capture_calls, 0, "reused snapshot skips _CaptureSelectionRefs")
-    AssertEq(snap_second.all_edges.Length, 1, "reused snapshot keeps all_edges length")
-    AssertEq(snap_second.seed, snap_first.seed, "reused snapshot keeps seed")
+    mock8.slice_response := { ok: true, fallback: false, data: Map("ok", true, "applied", true, "applied_count", 3, "count_a", 3, "count_b", 3, "max_a", 5, "max_b", 6, "matched_indices", [1, 2, 3], "is_closed", false, "stop_a", "", "stop_b", ""), error: "" }
+    hud.loop_state_calls := 0
+    prev_snaps := mock8.snapshot_calls
+    CatiaEdgeAdvisor._OnLoopStep("a", 1)
+    AssertEq(mock8.slice_calls, 1, "_OnLoopStep invokes client.SliceLoop once")
+    AssertEq(mock8.last_slice_hwnd, 4321, "_OnLoopStep passes loop hwnd")
+    AssertEq(mock8.last_slice_a, 3, "_OnLoopStep passes next_a")
+    AssertEq(mock8.last_slice_b, 3, "_OnLoopStep passes count_b")
+    AssertEq(mock8.last_slice_apply, true, "_OnLoopStep passes apply=true")
+    AssertEq(mock8.last_slice_append, false, "_OnLoopStep passes append=false")
+    AssertEq(CatiaEdgeAdvisor._loop_count_a, 3, "_OnLoopStep updates _loop_count_a")
+    AssertEq(CatiaEdgeAdvisor._loop_count_b, 3, "_OnLoopStep updates _loop_count_b")
+    AssertEq(CatiaEdgeAdvisor._keep_sub_view, true, "_OnLoopStep keeps sub view")
+    AssertEq(mock8.snapshot_calls, prev_snaps + 1, "_OnLoopStep re-reads snapshot")
+    AssertTrue(hud.loop_state_calls >= 1, "_OnLoopStep updates HUD loop state")
+    AssertEq(hud.last_loop_state.count_a, 3, "_OnLoopStep HUD count_a")
+    AssertEq(hud.last_status, "Loop 已选 3 条（A:3/5 B:3/6）", "_OnLoopStep updates HUD status")
+    AssertEq(CatiaEdgeAdvisor._status_text, "Loop 已选 3 条（A:3/5 B:3/6）", "_OnLoopStep updates _status_text")
 } finally {
-    CatiaEdgeComScanner.DefineProp("_GetApp", orig_sc_getapp)
-    CatiaEdgeComScanner.DefineProp("_GetActiveDoc", orig_sc_getdoc)
-    CatiaEdgeComScanner.DefineProp("_GetPart", orig_sc_getpart)
-    CatiaEdgeComScanner.DefineProp("_GetWorkbenchSpa", orig_sc_getspa)
-    CatiaEdgeComScanner.DefineProp("_GetSelection", orig_sc_getsel)
-    CatiaEdgeComScanner.DefineProp("_CaptureSelectionRefs", orig_sc_capture)
-    CatiaEdgeComScanner.DefineProp("_MeasureEdgeRecord", orig_sc_measure)
-    CatiaEdgeBrep.DefineProp("_ReadDisplayName", orig_brep_readdn)
-    CatiaEdgeBrep.DefineProp("_ResolveOwningSolidBody", orig_brep_resolve)
-    CatiaEdgeService.DefineProp("IsFilletOrChamferDialogActive", orig_svc_dialog)
+    CatiaEdgeAdvisor.DefineProp("_GetInstanceKey", orig_inst_key_desc8)
 }
 
 ; =========================================================================
@@ -341,6 +360,7 @@ CatiaEdgeAdvisor._running := false
 CatiaEdgeAdvisor._busy_com := false
 CatiaEdgeAdvisor._in_flight := false
 CatiaEdgeAdvisor._hud := ""
+CatiaEdgeAdvisor.SetClient("")
 CatiaEdgeAdvisor._ResetAllSessions()
 CatiaEdgeAdvisor._CancelDebounce()
 CatiaEdgeAdvisor._CancelClickRetry()
@@ -372,6 +392,7 @@ _ResetAdvisorForTest(test_hud) {
     CatiaEdgeAdvisor._StopHudWatchTimer()
     CatiaEdgeAdvisor._last_sel_sig := ""
     CatiaEdgeAdvisor._last_anchor := ""
+    CatiaEdgeAdvisor._current_snapshot := ""
     CatiaEdgeAdvisor._last_click := ""
     CatiaEdgeAdvisor._click_down := ""
     CatiaEdgeAdvisor._last_fg_title := ""
@@ -384,6 +405,12 @@ _ResetAdvisorForTest(test_hud) {
     CatiaEdgeAdvisor._active_inst_key := ""
     CatiaEdgeAdvisor._active_pid := 0
     CatiaEdgeAdvisor._active_hwnd := 0
+    CatiaEdgeAdvisor._active_similar_mode := ""
+    CatiaEdgeAdvisor._loop_plan := ""
+    CatiaEdgeAdvisor._loop_count_a := 0
+    CatiaEdgeAdvisor._loop_count_b := 0
+    CatiaEdgeAdvisor._loop_hwnd := 0
+    CatiaEdgeAdvisor._loop_inst_key := ""
     CatiaEdgeAdvisor._cfg := CatiaEdgeAdvisor._DefaultCfg()
 }
 
@@ -428,28 +455,6 @@ _MockGetWindowTitleSafe(p*) {
     return _mock_doc_title
 }
 
-_MockReadSelectionSnapshot(p*) {
-    global _mock_snap_calls, _mock_snap_mode, _mock_part_sig
-    _mock_snap_calls += 1
-    mode := _mock_snap_mode
-    if (mode == "null")
-        return ""
-    if (mode == "not_part")
-        return { ok: false, reason: "NOT_PART_DESIGN", count: 0 }
-    if (mode == "empty")
-        return { ok: true, count: 0, all_edges: [], seed: "", is_single_edge: false }
-    if (mode == "unchanged")
-        return {
-            ok: true,
-            count: 1,
-            sig: _mock_part_sig,
-            all_edges: [{ ref: "e1", is_line: true }],
-            seed: { ref: "e1", is_line: true },
-            is_single_edge: true
-        }
-    return ""
-}
-
 _MockCursorNearClick(p*) {
     return { x: 52, y: 51 }
 }
@@ -474,79 +479,112 @@ _MockInstanceKey(p*) {
     return "111|1001"
 }
 
-_MockScannerGetApp(p*) {
-    return FakeApp()
-}
+class MockEdgeAdvisorClient {
+    snapshot_calls := 0
+    dialog_calls := 0
+    cache_clear_calls := 0
+    evict_calls := 0
+    last_evict_keys := ""
+    match_calls := 0
+    last_match_hwnd := 0
+    last_match_mode := ""
+    last_match_apply := false
+    last_match_append := false
+    last_match_cfg := ""
+    match_response := ""
+    slice_calls := 0
+    last_slice_hwnd := 0
+    last_slice_a := 0
+    last_slice_b := 0
+    last_slice_apply := false
+    last_slice_append := false
+    slice_response := ""
+    trigger_calls := 0
+    last_trigger_hwnd := 0
+    last_trigger_cmd := ""
+    trigger_response := ""
+    dialog_active := false
+    status_calls := 0
 
-_MockScannerGetActiveDoc(p*) {
-    return { Name: "Part1.CATPart" }
-}
-
-_MockScannerGetPart(p*) {
-    return { Name: "Part1" }
-}
-
-_MockScannerGetWorkbenchSpa(p*) {
-    global _mock_ws_calls
-    _mock_ws_calls += 1
-    return { Name: "SPA" }
-}
-
-_MockScannerGetSelectionEmpty(p*) {
-    return ""
-}
-
-_MockScannerGetSelectionEdge(p*) {
-    return FakeSel({ Type: "TriDimFeatEdge", DisplayName: "Edge1", Value: "v1", Reference: "r1" })
-}
-
-_MockScannerCaptureSelectionRefs(p*) {
-    global _mock_capture_calls
-    _mock_capture_calls += 1
-    return ["ref1"]
-}
-
-_MockScannerMeasureEdgeRecord(p*) {
-    global _mock_measure_calls
-    _mock_measure_calls += 1
-    return { display_name: "Edge1", is_line: true }
-}
-
-_MockBrepReadDisplayName(p*) {
-    global _mock_dn_calls
-    _mock_dn_calls += 1
-    return "Edge1"
-}
-
-_MockBrepResolveOwningSolidBody(p*) {
-    global _mock_rs_calls
-    _mock_rs_calls += 1
-    return { name: "PartBody", result_tag: "R1" }
-}
-
-_MockIsFilletDialogTrue(p*) {
-    global _mock_dialog_calls
-    _mock_dialog_calls += 1
-    return true
-}
-
-class FakeApp {
-    GetWorkbenchId() {
-        return "PartDesign"
+    __New() {
+        this.match_response := { ok: true, fallback: false, data: Map("ok", true, "matched_count", 1, "unknown_count", 0, "applied", true), error: "" }
+        this.slice_response := { ok: true, fallback: false, data: Map("ok", true, "applied", true, "applied_count", 1, "count_a", 1, "count_b", 1, "max_a", 5, "max_b", 5, "matched_indices", [1], "is_closed", false, "stop_a", "", "stop_b", ""), error: "" }
+        this.trigger_response := { ok: true, fallback: false, data: Map("ok", true, "cmd_kind", "", "error", ""), error: "" }
     }
-}
 
-class FakeSel {
-    Count2 := 1
-    Count := 1
-    __New(item) {
-        this._item := item
+    Snapshot(hwnd, allow_dialog_mode := false, prev_raw_dn_sig := "") {
+        global _mock_snap_calls, _mock_snap_mode, _mock_part_sig
+        this.snapshot_calls += 1
+        _mock_snap_calls += 1
+        mode := _mock_snap_mode
+        data := ""
+        if (mode == "null")
+            return { ok: true, fallback: false, data: "", error: "" }
+        if (mode == "not_part")
+            data := { ok: false, reason: "NOT_PART_DESIGN", count: 0 }
+        else if (mode == "empty")
+            data := { ok: true, count: 0, all_edges: [], seed: "", is_single_edge: false }
+        else if (mode == "unchanged")
+            data := { ok: true, count: 1, sig: _mock_part_sig, all_edges: [{ ref: "e1", is_line: true }], seed: { ref: "e1", is_line: true }, is_single_edge: true }
+        else
+            return { ok: true, fallback: false, data: "", error: "" }
+        return { ok: true, fallback: false, data: data, error: "" }
     }
-    Item2(idx) {
-        return this._item
+
+    Match(hwnd, mode, apply := true, append := false, config := "") {
+        this.match_calls += 1
+        this.last_match_hwnd := hwnd
+        this.last_match_mode := mode
+        this.last_match_apply := apply ? true : false
+        this.last_match_append := append ? true : false
+        this.last_match_cfg := config
+        return this.match_response
     }
-    Item(idx) {
-        return this._item
+
+    SliceLoop(hwnd, count_a, count_b, apply := true, append := false) {
+        this.slice_calls += 1
+        this.last_slice_hwnd := hwnd
+        this.last_slice_a := count_a
+        this.last_slice_b := count_b
+        this.last_slice_apply := apply ? true : false
+        this.last_slice_append := append ? true : false
+        return this.slice_response
+    }
+
+    TriggerCommand(hwnd, cmd_kind) {
+        this.trigger_calls += 1
+        this.last_trigger_hwnd := hwnd
+        this.last_trigger_cmd := cmd_kind
+        return this.trigger_response
+    }
+
+    DialogActive(hwnd) {
+        this.dialog_calls += 1
+        return { ok: true, fallback: false, data: Map("active", this.dialog_active ? true : false), error: "" }
+    }
+
+    CacheClear(hwnd := 0, inst_key := "") {
+        this.cache_clear_calls += 1
+        return { ok: true, fallback: false, data: Map("ok", true, "removed", 1), error: "" }
+    }
+
+    CacheEvictDead(alive_keys := "") {
+        this.evict_calls += 1
+        arr := []
+        if (alive_keys is Map) {
+            for k, _ in alive_keys
+                arr.Push(String(k))
+        } else if (alive_keys is Array) {
+            for k in alive_keys
+                arr.Push(String(k))
+        }
+        this.last_evict_keys := arr
+        return { ok: true, fallback: false, data: Map("ok", true, "evicted", 0), error: "" }
+    }
+
+    Status() {
+        this.status_calls += 1
+        return { ok: true, fallback: false, data: Map("cache_size", 0, "active_sessions", 0, "total_scans", 0, "cache_hits", 0), error: "" }
     }
 }
 
@@ -561,6 +599,10 @@ class MockHud {
         this.point_inside := false
         this.submenu_hovered := false
         this.edit_popup := false
+        this.last_status := ""
+        this.status_calls := 0
+        this.last_loop_state := ""
+        this.loop_state_calls := 0
     }
 
     ClearSessionVisualState() {
@@ -585,9 +627,13 @@ class MockHud {
     }
 
     SetLoopState(state := "") {
+        this.last_loop_state := state
+        this.loop_state_calls += 1
     }
 
     SetStatus(text := "") {
+        this.last_status := text
+        this.status_calls += 1
     }
 
     IsSubmenuVisible() {

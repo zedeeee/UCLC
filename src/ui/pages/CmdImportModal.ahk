@@ -377,10 +377,11 @@ class CmdImportModal {
         if IsObject(this.lv_captured)
             try this.lv_captured.Delete()
         if IsObject(this.txt_capture_status) {
-            if this._capturing
+            if (this._capturing) {
                 try this.txt_capture_status.Value := "正在捕获：捕获列表已清空，请在 CATIA 中继续操作。"
-            else
+            } else {
                 try this.txt_capture_status.Value := this._CaptureIdleStatus()
+            }
         }
     }
 

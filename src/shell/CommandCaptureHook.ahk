@@ -317,7 +317,7 @@ class CommandCaptureHook {
         seen := Map()
         if !IsObject(probe_res)
             return labels
-        if !this._ResultOk(probe_res)
+        if !CommandCaptureHook._ResultOk(probe_res)
             return labels
         data := this._Pick(probe_res, "data", "")
         if !IsObject(data)
@@ -370,7 +370,7 @@ class CommandCaptureHook {
             return poll_res
         if !IsObject(poll_res)
             return []
-        if !this._ResultOk(poll_res)
+        if !CommandCaptureHook._ResultOk(poll_res)
             return []
         data := this._Pick(poll_res, "data", "")
         if !IsObject(data)

@@ -42,6 +42,7 @@ class UclcRpcClient {
 
     exe_path := ""
     config_dir := ""
+    catalog_db := ""
     pipe_token := ""
     pipe_path := ""
     pid := 0
@@ -235,6 +236,7 @@ class UclcRpcClient {
         this.pipe_path := UclcRpcClient.NormalizePipePath(this.pipe_token)
         this.exe_path := (exe_path != "") ? String(exe_path) : UclcRpcClient.ResolveDefaultExePath()
         this.config_dir := ""
+        this.catalog_db := ""
         this.pid := 0
         this._pid_ctime := 0
         this._next_id := 0
@@ -243,6 +245,8 @@ class UclcRpcClient {
         if (IsObject(options)) {
             cfg_dir := UclcRpcClient._OptGet(options, "config_dir", "")
             this.config_dir := (cfg_dir != "") ? String(cfg_dir) : ""
+            cat_db := UclcRpcClient._OptGet(options, "catalog_db", "")
+            this.catalog_db := (cat_db != "") ? String(cat_db) : ""
             this.connect_timeout_ms := Integer(UclcRpcClient._OptGet(options, "connect_timeout_ms", this.connect_timeout_ms))
             this.io_timeout_ms := Integer(UclcRpcClient._OptGet(options, "io_timeout_ms", this.io_timeout_ms))
             this.auto_restart := UclcRpcClient._OptGet(options, "auto_restart", this.auto_restart) ? true : false
@@ -311,6 +315,12 @@ class UclcRpcClient {
                 throw ValueError("Invalid config_dir path: contains illegal quote or newline", -1)
             escaped_cfg_dir := RegExReplace(this.config_dir, "(\\+)$", "$1$1")
             cmd .= Format(' --config-dir "{1}"', escaped_cfg_dir)
+        }
+        if (this.catalog_db != "") {
+            if (InStr(this.catalog_db, '"') || InStr(this.catalog_db, "`n") || InStr(this.catalog_db, "`r"))
+                throw ValueError("Invalid catalog_db path: contains illegal quote or newline", -1)
+            escaped_cat_db := RegExReplace(this.catalog_db, "(\\+)$", "$1$1")
+            cmd .= Format(' --catalog-db "{1}"', escaped_cat_db)
         }
         SplitPath(this.exe_path, , &work_dir)
 

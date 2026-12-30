@@ -2226,6 +2226,75 @@ std::vector<SearchHit> CommandCatalog::Search(
     return hits;
 }
 
+std::vector<CommandRecord> CommandCatalog::List(
+    std::string_view workbench_id,
+    std::size_t limit,
+    std::size_t offset,
+    std::size_t* out_total
+) const {
+    if (out_total != nullptr) {
+        *out_total = 0u;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<CommandRecord> items;
+    if (!open_ || db_ == nullptr) {
+        return items;
+    }
+    if (limit < 1u) {
+        limit = 1u;
+    } else if (limit > 2000u) {
+        limit = 2000u;
+    }
+
+    const bool filter_workbench = !workbench_id.empty();
+    const std::string count_sql = filter_workbench
+        ? "SELECT COUNT(*) FROM commands WHERE workbench_id = ?;"
+        : "SELECT COUNT(*) FROM commands;";
+    {
+        SqliteStmt count_stmt;
+        if (count_stmt.Prepare(db_, count_sql.c_str())) {
+            if (filter_workbench) {
+                BindText(count_stmt.get(), 1, workbench_id);
+            }
+            if (sqlite3_step(count_stmt.get()) == SQLITE_ROW) {
+                const sqlite3_int64 count = sqlite3_column_int64(count_stmt.get(), 0);
+                if (out_total != nullptr && count > 0) {
+                    *out_total = static_cast<std::size_t>(count);
+                }
+            }
+        }
+    }
+
+    const std::string sql =
+        std::string("SELECT ") + kCommandSelectCols +
+        " FROM commands c" +
+        (filter_workbench ? " WHERE c.workbench_id = ?" : "") +
+        " ORDER BY c.header_id ASC LIMIT ? OFFSET ?;";
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db_, sql.c_str())) {
+        return items;
+    }
+    int bind_index = 1;
+    if (filter_workbench) {
+        BindText(stmt.get(), bind_index, workbench_id);
+        ++bind_index;
+    }
+    const sqlite3_int64 limit64 = static_cast<sqlite3_int64>(limit);
+    const sqlite3_int64 offset64 =
+        offset > static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max())
+            ? std::numeric_limits<sqlite3_int64>::max()
+            : static_cast<sqlite3_int64>(offset);
+    sqlite3_bind_int64(stmt.get(), bind_index, limit64);
+    sqlite3_bind_int64(stmt.get(), bind_index + 1, offset64);
+
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        CommandRecord rec = ReadCommandRow(stmt.get());
+        rec.aliases = FetchAliases(db_, rec.header_id);
+        items.push_back(std::move(rec));
+    }
+    return items;
+}
+
 CatalogStatus CommandCatalog::GetStatus() const {
     std::lock_guard<std::mutex> lock(mutex_);
     CatalogStatus status;
@@ -2388,6 +2457,89 @@ void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalo
                 yyjson_mut_arr_add_val(hits_arr, hit_obj);
             }
             yyjson_mut_obj_add_val(out_doc, obj, "hits", hits_arr);
+            resp.result = obj;
+            return resp;
+        }
+    );
+
+    dispatcher.RegisterMethod(
+        "catalog.list",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            if (params != nullptr && !yyjson_is_null(params) && !yyjson_is_obj(params)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected JSON object"};
+                return resp;
+            }
+
+            std::string workbench;
+            std::string param_error;
+            if (params != nullptr && yyjson_is_obj(params)) {
+                if (!ReadOptionalString(params, "workbench_id", workbench, param_error)) {
+                    resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                    return resp;
+                }
+            }
+
+            const auto read_int_param = [&](const char* key,
+                                            std::uint64_t default_value,
+                                            std::uint64_t min_value,
+                                            std::uint64_t max_value,
+                                            std::uint64_t& out,
+                                            std::string& error) -> bool {
+                out = default_value;
+                if (params == nullptr || !yyjson_is_obj(params)) {
+                    return true;
+                }
+                yyjson_val* val = yyjson_obj_get(params, key);
+                if (val == nullptr || yyjson_is_null(val)) {
+                    return true;
+                }
+                if (yyjson_is_uint(val)) {
+                    out = yyjson_get_uint(val);
+                } else if (yyjson_is_sint(val)) {
+                    const std::int64_t raw = yyjson_get_sint(val);
+                    out = raw < 0 ? min_value : static_cast<std::uint64_t>(raw);
+                } else {
+                    error = std::string("Invalid params: '") + key + "' must be an integer";
+                    return false;
+                }
+                if (out < min_value) {
+                    out = min_value;
+                } else if (out > max_value) {
+                    out = max_value;
+                }
+                return true;
+            };
+
+            std::uint64_t limit_raw = 500u;
+            std::uint64_t offset_raw = 0u;
+            if (!read_int_param("limit", 500u, 1u, 2000u, limit_raw, param_error) ||
+                !read_int_param(
+                    "offset",
+                    0u,
+                    0u,
+                    static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()),
+                    offset_raw,
+                    param_error
+                )) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                return resp;
+            }
+
+            const std::size_t limit = static_cast<std::size_t>(limit_raw);
+            const std::size_t offset = static_cast<std::size_t>(offset_raw);
+            std::size_t total = 0u;
+            const std::vector<CommandRecord> items = catalog.List(workbench, limit, offset, &total);
+
+            yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+            yyjson_mut_obj_add_uint(out_doc, obj, "total", static_cast<std::uint64_t>(total));
+            yyjson_mut_obj_add_uint(out_doc, obj, "offset", static_cast<std::uint64_t>(offset));
+            yyjson_mut_obj_add_uint(out_doc, obj, "limit", static_cast<std::uint64_t>(limit));
+            yyjson_mut_val* items_arr = yyjson_mut_arr(out_doc);
+            for (const CommandRecord& cmd : items) {
+                yyjson_mut_arr_add_val(items_arr, BuildCommandJson(out_doc, cmd));
+            }
+            yyjson_mut_obj_add_val(out_doc, obj, "items", items_arr);
             resp.result = obj;
             return resp;
         }

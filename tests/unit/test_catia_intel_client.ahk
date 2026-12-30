@@ -105,6 +105,21 @@ _RunOfflineClientTests() {
     AssertTrue(!default_search_params.Has("workbench_id"), "Client: CatalogSearch omits empty workbench_id")
     AssertEq(Integer(default_search_params["limit"]), 20, "Client: CatalogSearch default limit == 20")
 
+    res := intel.CatalogList("", 50, 0)
+    AssertTrue(res.ok && !res.fallback, "Client: CatalogList success")
+    AssertEq(mock.LastMethod(), "catalog.list", "Client: CatalogList method")
+    list_params := mock.LastParams()
+    AssertTrue(!list_params.Has("workbench_id"), "Client: CatalogList omits empty workbench_id")
+    AssertEq(Integer(list_params["limit"]), 50, "Client: CatalogList forwards limit")
+    AssertEq(Integer(list_params["offset"]), 0, "Client: CatalogList forwards offset")
+
+    res := intel.CatalogList("PartDesign", 25, 50)
+    AssertTrue(res.ok && !res.fallback, "Client: CatalogList with workbench success")
+    list_wb_params := mock.LastParams()
+    AssertEq(list_wb_params["workbench_id"], "PartDesign", "Client: CatalogList forwards workbench_id")
+    AssertEq(Integer(list_wb_params["limit"]), 25, "Client: CatalogList forwards explicit limit")
+    AssertEq(Integer(list_wb_params["offset"]), 50, "Client: CatalogList forwards explicit offset")
+
     res := intel.CatalogGet("CATPrtPadHdr")
     AssertTrue(res.ok, "Client: CatalogGet success")
     AssertEq(mock.LastMethod(), "catalog.get", "Client: CatalogGet method")
@@ -479,6 +494,12 @@ _RunLiveTests() {
             en_cmd := _Get(en_hits[1], "command", Map())
             AssertEq(_Get(en_cmd, "header_id", ""), "OpenInNewWnd", "Live: 'OpenInNewWnd' hit header_id == OpenInNewWnd")
         }
+
+        ; --- catalog.list pagination ---
+        list_res := intel.CatalogList("", 50, 0)
+        AssertTrue(list_res.ok && !list_res.fallback, "Live: catalog.list succeeds")
+        AssertTrue(Integer(_Get(list_res.data, "total", 0)) >= 2, "Live: catalog.list total >= 2")
+        AssertTrue(_Get(list_res.data, "items", "") is Array, "Live: catalog.list items is Array")
 
         ; --- toolbar.diff ---
         before_buttons := [Map("hwnd", 0x2001, "control_id", 7, "class_name", "Button", "label", "Pad", "active", false, "confidence", 0.0)]

@@ -927,3 +927,179 @@ TEST_CASE("command_catalog: JSON-RPC catalog.status/scan/search/get") {
         CHECK(yyjson_get_int(yyjson_obj_get(err, "code")) == uclc::rpc::kInvalidParams);
     }
 }
+
+TEST_CASE("command_catalog: List pagination and JSON-RPC catalog.list") {
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+
+    uclc::catia::CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    uclc::rpc::RuntimeInfo info;
+    info.pid = 4343u;
+    info.parent_pid = 1338u;
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+    uclc::catia::RegisterCatalogRpcMethods(dispatcher, catalog);
+
+    // Empty DB: List and catalog.list both report zero total and empty items.
+    {
+        std::size_t total = 123u;
+        const auto empty_items = catalog.List("", 500, 0, &total);
+        CHECK(total == 0u);
+        CHECK(empty_items.empty());
+
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.list","params":{},"id":1})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 0u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "offset")) == 0u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "limit")) == 500u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        CHECK(yyjson_arr_size(items) == 0u);
+    }
+
+    uclc::catia::ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = true;
+    uclc::catia::ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    REQUIRE(stats.commands_total == 7u);
+
+    // Full pagination across multiple pages.
+    {
+        std::size_t total = 0u;
+        const auto page1 = catalog.List("", 2, 0, &total);
+        CHECK(total == 7u);
+        REQUIRE(page1.size() == 2u);
+        CHECK(page1[0].header_id == "CATDicOnlyHdr");
+        CHECK(page1[1].header_id == "CATDllOnlyHdr");
+
+        std::size_t total2 = 0u;
+        const auto page2 = catalog.List("", 2, 2, &total2);
+        CHECK(total2 == 7u);
+        REQUIRE(page2.size() == 2u);
+        CHECK(page2[0].header_id == "CATFilletHdr");
+        CHECK(page2[1].header_id == "CATPadHdr");
+        CHECK(page2[0].header_id != page1[0].header_id);
+        CHECK(page2[0].header_id != page1[1].header_id);
+        CHECK(page2[1].header_id != page1[0].header_id);
+        CHECK(page2[1].header_id != page1[1].header_id);
+        REQUIRE(page2[1].aliases.size() == 2u);
+        CHECK(HasString(page2[1].aliases, "PadExtrude"));
+        CHECK(HasString(page2[1].aliases, "PadAlias"));
+    }
+
+    // workbench_id filtering.
+    {
+        std::size_t total = 0u;
+        const auto sketch_items = catalog.List("Sketcher", 500, 0, &total);
+        CHECK(total == 2u);
+        REQUIRE(sketch_items.size() == 2u);
+        CHECK(sketch_items[0].header_id == "CATSketchHdr");
+        CHECK(sketch_items[1].header_id == "OpenInNewWnd");
+        CHECK(sketch_items[0].workbench_id == "Sketcher");
+        CHECK(sketch_items[1].workbench_id == "Sketcher");
+
+        std::size_t missing_total = 99u;
+        CHECK(catalog.List("NoSuchWorkbench", 500, 0, &missing_total).empty());
+        CHECK(missing_total == 0u);
+    }
+
+    // Limit clamping: 0 -> 1, oversized -> 2000.
+    {
+        std::size_t total = 0u;
+        const auto clamped_low = catalog.List("", 0, 0, &total);
+        CHECK(total == 7u);
+        CHECK(clamped_low.size() == 1u);
+        const auto clamped_high = catalog.List("", 100000, 0, &total);
+        CHECK(clamped_high.size() == 7u);
+        const auto past_end = catalog.List("", 500, 100, &total);
+        CHECK(past_end.empty());
+        CHECK(total == 7u);
+    }
+
+    // RPC catalog.list: pagination, filtering, clamping.
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.list","params":{"limit":2,"offset":2},"id":2})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 7u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "offset")) == 2u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "limit")) == 2u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        REQUIRE(yyjson_arr_size(items) == 2u);
+        yyjson_val* first = yyjson_arr_get(items, 0);
+        REQUIRE(yyjson_is_obj(first));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "header_id"))) == "CATFilletHdr");
+        yyjson_val* second = yyjson_arr_get(items, 1);
+        REQUIRE(yyjson_is_obj(second));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(second, "header_id"))) == "CATPadHdr");
+        yyjson_val* aliases = yyjson_obj_get(second, "aliases");
+        REQUIRE(yyjson_is_arr(aliases));
+        CHECK(yyjson_arr_size(aliases) == 2u);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.list","params":{"workbench_id":"Sketcher"},"id":3})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 2u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "limit")) == 500u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        REQUIRE(yyjson_arr_size(items) == 2u);
+        yyjson_val* first = yyjson_arr_get(items, 0);
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "header_id"))) == "CATSketchHdr");
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.list","params":{"limit":0},"id":4})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "limit")) == 1u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        CHECK(yyjson_arr_size(items) == 1u);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.list","params":{"limit":999999},"id":5})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "limit")) == 2000u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        CHECK(yyjson_arr_size(items) == 7u);
+    }
+}

@@ -147,7 +147,8 @@ $validateTargets = @(
     'src\kernel\ModuleHost.ahk',
     'src\modules\desktop_extras\DesktopExtrasModule.ahk',
     'src\shell\overlay\GdipRuntime.ahk',
-    'src\shell\overlay\LayeredOverlayHost.ahk'
+    'src\shell\overlay\LayeredOverlayHost.ahk',
+    'src\ui\UiCommon.ahk'
 )
 foreach ($target in $validateTargets) {
     $targetPath = Join-Path $repoRoot $target

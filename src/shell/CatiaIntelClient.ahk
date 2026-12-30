@@ -101,6 +101,13 @@ class CatiaIntelClient {
         return this._Invoke("catalog.search", p)
     }
 
+    CatalogList(workbench_id := "", limit := 500, offset := 0) {
+        p := Map("limit", Integer(limit), "offset", Integer(offset))
+        if (workbench_id != "")
+            p["workbench_id"] := String(workbench_id)
+        return this._Invoke("catalog.list", p)
+    }
+
     CatalogGet(header_id) {
         return this._Invoke("catalog.get", Map("header_id", String(header_id)))
     }

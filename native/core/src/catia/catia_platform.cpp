@@ -719,6 +719,11 @@ public:
         std::uint64_t hwnd,
         std::string_view header_id
     ) override;
+    ComCallResult InvokeBifrostRaw(
+        std::uint32_t pid,
+        std::uint64_t hwnd,
+        const RawComCallback& callback
+    ) override;
     void InvalidatePid(std::uint32_t pid) override;
     void ClearAll() override;
 
@@ -762,6 +767,11 @@ private:
         std::uint32_t pid,
         std::uint64_t hwnd,
         std::string_view header_id
+    );
+    ComCallResult InvokeBifrostRawOnSta(
+        std::uint32_t pid,
+        std::uint64_t hwnd,
+        const RawComCallback& callback
     );
     bool AcquireRotApp(ComPtr<IDispatch>& out_app, ComCallResult& out_err);
     bool AcquireBifrostApp(
@@ -1151,6 +1161,58 @@ ComCallResult Win32ComSessionBackend::StartCommandBifrost(
     std::string header_copy(header_id);
     return RunCom([this, pid, hwnd, header_copy]() {
         return StartCommandBifrostOnSta(pid, hwnd, header_copy);
+    });
+}
+
+ComCallResult Win32ComSessionBackend::InvokeBifrostRawOnSta(
+    std::uint32_t pid,
+    std::uint64_t hwnd,
+    const RawComCallback& callback
+) {
+    if (!callback) {
+        ComCallResult err;
+        err.ok = false;
+        err.error = "Null RawComCallback";
+        return err;
+    }
+    AppHandle handle;
+    ComCallResult err;
+    if (!AcquireBifrostApp(pid, hwnd, handle, err)) {
+        return err;
+    }
+    ComCallResult res;
+    try {
+        res = callback(static_cast<void*>(handle.disp));
+    } catch (const std::exception& ex) {
+        res.ok = false;
+        res.error = ex.what();
+    } catch (...) {
+        res.ok = false;
+        res.error = "Unknown exception in RawComCallback";
+    }
+    if (handle.owned) {
+        if (handle.disp != nullptr) {
+            handle.disp->Release();
+        }
+    } else if (!res.ok && pid != 0u && IsDisconnectHresult(res.hresult)) {
+        EvictCachedByPid(pid);
+    }
+    return res;
+}
+
+ComCallResult Win32ComSessionBackend::InvokeBifrostRaw(
+    std::uint32_t pid,
+    std::uint64_t hwnd,
+    const RawComCallback& callback
+) {
+    if (!callback) {
+        ComCallResult err;
+        err.ok = false;
+        err.error = "Null RawComCallback";
+        return err;
+    }
+    return RunCom([this, pid, hwnd, &callback]() {
+        return InvokeBifrostRawOnSta(pid, hwnd, callback);
     });
 }
 
@@ -1976,6 +2038,96 @@ CatiaPlatform::CommandExecResult CatiaPlatform::StartCommand(
     }
     RecordCooldown(target, call, cfg);
     return ExecutePowerInputFallback(target, header_id, FormatComError(call.error, call.hresult));
+}
+
+ComCallResult CatiaPlatform::InvokeWithBifrostApp(
+    std::uint32_t pid,
+    std::uint64_t hwnd,
+    const RawComCallback& callback
+) {
+    if (!callback) {
+        ComCallResult res;
+        res.ok = false;
+        res.error = "Null RawComCallback";
+        return res;
+    }
+    CatiaConfig cfg;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cfg = config_;
+    }
+    if (cfg.mode != EngineMode::ComBifrost) {
+        ComCallResult res;
+        res.ok = false;
+        res.error = "Bifrost COM mode is not active";
+        return res;
+    }
+
+    std::vector<CatiaInstanceInfo> all;
+    CatiaInstanceInfo target;
+    std::string resolve_error;
+    const bool resolved = ResolveTargetInstance(pid, hwnd, all, target, resolve_error);
+    if (!resolved) {
+        if (pid == 0u && hwnd == 0u) {
+            ComCallResult res;
+            res.ok = false;
+            res.error = resolve_error;
+            return res;
+        }
+        target = CatiaInstanceInfo{};
+        target.pid = pid;
+        target.creation_time = (pid != 0u && process_provider_)
+            ? process_provider_->GetProcessCreationTime(pid)
+            : 0u;
+        target.main_hwnd = hwnd;
+    }
+
+    if (target.pid != 0u) {
+        const std::uint64_t now_ms = process_provider_ ? process_provider_->NowMs() : 0u;
+        CooldownEntry entry;
+        const CooldownState state = EvaluateCooldown(target, now_ms, &entry);
+        if (state == CooldownState::Reused) {
+            if (com_backend_) {
+                com_backend_->InvalidatePid(target.pid);
+            }
+        } else if (state == CooldownState::Active) {
+            ComCallResult res;
+            res.ok = false;
+            res.hresult = entry.hresult;
+            res.error = FormatCooldownError(target.pid, entry.error);
+            return res;
+        }
+    }
+
+    const std::uint64_t target_hwnd = hwnd != 0u ? hwnd : target.main_hwnd;
+    ComCallResult call;
+    if (com_backend_) {
+        call = com_backend_->InvokeBifrostRaw(target.pid, target_hwnd, callback);
+    } else {
+        call.ok = false;
+        call.error = "COM session backend is unavailable";
+    }
+    if (!call.ok) {
+        if (target.pid != 0u) {
+            RecordCooldown(target, call, cfg);
+        }
+        call.error = FormatComError(call.error, call.hresult);
+    }
+    return call;
+}
+
+std::uint64_t CatiaPlatform::GetProcessCreationTime(std::uint32_t pid) const {
+    if (pid == 0u || !process_provider_) {
+        return 0u;
+    }
+    return process_provider_->GetProcessCreationTime(pid);
+}
+
+std::uint32_t CatiaPlatform::ResolvePidFromHwnd(std::uint64_t hwnd) const {
+    if (hwnd == 0u || !process_provider_) {
+        return 0u;
+    }
+    return process_provider_->ResolvePidFromHwnd(hwnd);
 }
 
 CatiaPlatform::PlatformStatus CatiaPlatform::GetStatus() const {

@@ -918,12 +918,40 @@ rpc::YyjsonMutDocPtr CreateDefaultSyncDoc() {
     MutObjPutStr(doc.get(), everything, "Hotkey", "");
 
     yyjson_mut_val* auto_ime = EnsureMutSubObj(doc.get(), root, "AutoIME");
+    MutObjPutInt(doc.get(), auto_ime, "Enabled", 1);
     MutObjPutStr(doc.get(), auto_ime, "AUTOCAD", "ACAD.exe");
     MutObjPutStr(doc.get(), auto_ime, "CATIA", "CNEXT.exe");
+
+    yyjson_mut_val* catia_engine = EnsureMutSubObj(doc.get(), root, "CATIAEngine");
+    MutObjPutStr(doc.get(), catia_engine, "Mode", "legacy");
+    MutObjPutInt(doc.get(), catia_engine, "UseCOM", 0);
+    MutObjPutInt(doc.get(), catia_engine, "UseCOMWorkbench", 1);
+    MutObjPutStr(doc.get(), catia_engine, "BifrostModule", "");
+    MutObjPutStr(doc.get(), catia_engine, "BifrostSymbol", "");
+
+    yyjson_mut_val* catia_mbutton = EnsureMutSubObj(doc.get(), root, "CatiaMButton");
+    MutObjPutInt(doc.get(), catia_mbutton, "Enabled", 0);
+
+    yyjson_mut_val* calculator = EnsureMutSubObj(doc.get(), root, "Calculator");
+    MutObjPutInt(doc.get(), calculator, "Enabled", 0);
+    MutObjPutStr(doc.get(), calculator, "Hotkey", "");
+
+    yyjson_mut_val* volume = EnsureMutSubObj(doc.get(), root, "Volume");
+    MutObjPutInt(doc.get(), volume, "Enabled", 0);
+
+    yyjson_mut_val* win_wheel = EnsureMutSubObj(doc.get(), root, "WinWheel");
+    MutObjPutInt(doc.get(), win_wheel, "Enabled", 1);
 
     yyjson_mut_val* updater = EnsureMutSubObj(doc.get(), root, "Updater");
     MutObjPutInt(doc.get(), updater, "Enabled", 1);
     MutObjPutStr(doc.get(), updater, "Channel", "Release");
+    MutObjPutStr(doc.get(), updater, "SkippedVersion", "");
+
+    yyjson_mut_val* actions = EnsureMutSubObj(doc.get(), root, "Actions");
+    MutObjPutVal(doc.get(), actions, "States", yyjson_mut_obj(doc.get()));
+    MutObjPutVal(doc.get(), actions, "Disabled", yyjson_mut_arr(doc.get()));
+
+    MutObjPutVal(doc.get(), root, "WindowRules", yyjson_mut_arr(doc.get()));
 
     return doc;
 }
@@ -1222,10 +1250,24 @@ void CanonicalizeLegacyKeysInSyncObj(yyjson_mut_doc* doc, yyjson_mut_val* root, 
             entries.push_back(Entry{std::string(yyjson_mut_get_str(k), yyjson_mut_get_len(k)), v});
         }
 
+        bool has_upper_debug = false;
+        for (const auto& e : entries) {
+            if (e.key == "DEBUG") {
+                has_upper_debug = true;
+                break;
+            }
+        }
+
         for (const auto& e : entries) {
             std::string target_key = e.key;
             bool is_debug = false;
             if (e.key == "DEBUG") {
+                target_key = "debug";
+                is_debug = true;
+            } else if (e.key == "Debug") {
+                if (has_upper_debug) {
+                    continue; // Drop stray mixed-case duplicate; DEBUG wins.
+                }
                 target_key = "debug";
                 is_debug = true;
             } else if (e.key == "EmptySpaceMode") {
@@ -1354,6 +1396,132 @@ void StripLocalAndTransientKeysFromSyncObj(yyjson_mut_val* root) {
     }
 }
 
+void NormalizeBoolFieldMut(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, int default_value) {
+    yyjson_mut_val* v = yyjson_mut_obj_get(obj, key);
+    MutObjPutInt(doc, obj, key, v != nullptr ? ToBoolIntMut(v, default_value) : default_value);
+}
+
+void NormalizeStrFieldMut(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, std::string_view default_value) {
+    yyjson_mut_val* v = yyjson_mut_obj_get(obj, key);
+    if (v == nullptr || !yyjson_mut_is_str(v)) {
+        MutObjPutStr(doc, obj, key, default_value);
+    }
+}
+
+void NormalizeExtendedSyncSections(yyjson_mut_doc* doc, yyjson_mut_val* root) {
+    // AutoIME: seed default rules ONLY when the section is completely absent.
+    // Once AutoIME is an object, never re-inject AUTOCAD/CATIA so user deletions stick.
+    if (yyjson_mut_val* auto_ime = yyjson_mut_obj_get(root, "AutoIME"); auto_ime == nullptr) {
+        auto_ime = yyjson_mut_obj(doc);
+        MutObjPutVal(doc, root, "AutoIME", auto_ime);
+        MutObjPutInt(doc, auto_ime, "Enabled", 1);
+        MutObjPutStr(doc, auto_ime, "AUTOCAD", "ACAD.exe");
+        MutObjPutStr(doc, auto_ime, "CATIA", "CNEXT.exe");
+    } else {
+        if (!yyjson_mut_is_obj(auto_ime)) {
+            auto_ime = yyjson_mut_obj(doc);
+            MutObjPutVal(doc, root, "AutoIME", auto_ime);
+        }
+        NormalizeBoolFieldMut(doc, auto_ime, "Enabled", 1);
+    }
+
+    // CATIAEngine: preserve extra keys, normalize known fields.
+    {
+        yyjson_mut_val* ce = EnsureMutSubObj(doc, root, "CATIAEngine");
+        NormalizeStrFieldMut(doc, ce, "Mode", "legacy");
+        NormalizeBoolFieldMut(doc, ce, "UseCOM", 0);
+        NormalizeBoolFieldMut(doc, ce, "UseCOMWorkbench", 1);
+        NormalizeStrFieldMut(doc, ce, "BifrostModule", "");
+        NormalizeStrFieldMut(doc, ce, "BifrostSymbol", "");
+    }
+
+    // CatiaMButton
+    {
+        yyjson_mut_val* mbutton = EnsureMutSubObj(doc, root, "CatiaMButton");
+        NormalizeBoolFieldMut(doc, mbutton, "Enabled", 0);
+    }
+
+    // Calculator
+    {
+        yyjson_mut_val* calculator = EnsureMutSubObj(doc, root, "Calculator");
+        NormalizeBoolFieldMut(doc, calculator, "Enabled", 0);
+        NormalizeStrFieldMut(doc, calculator, "Hotkey", "");
+    }
+
+    // Volume
+    {
+        yyjson_mut_val* volume = EnsureMutSubObj(doc, root, "Volume");
+        NormalizeBoolFieldMut(doc, volume, "Enabled", 0);
+    }
+
+    // WinWheel (default enabled to match ShellBootstrap)
+    {
+        yyjson_mut_val* win_wheel = EnsureMutSubObj(doc, root, "WinWheel");
+        NormalizeBoolFieldMut(doc, win_wheel, "Enabled", 1);
+    }
+
+    // Updater
+    {
+        yyjson_mut_val* updater = EnsureMutSubObj(doc, root, "Updater");
+        NormalizeBoolFieldMut(doc, updater, "Enabled", 1);
+        NormalizeStrFieldMut(doc, updater, "Channel", "Release");
+        NormalizeStrFieldMut(doc, updater, "SkippedVersion", "");
+    }
+
+    // Actions: never re-inject missing States keys; only normalize existing values.
+    {
+        yyjson_mut_val* actions = EnsureMutSubObj(doc, root, "Actions");
+        yyjson_mut_val* states = yyjson_mut_obj_get(actions, "States");
+        if (states == nullptr || !yyjson_mut_is_obj(states)) {
+            MutObjPutVal(doc, actions, "States", yyjson_mut_obj(doc));
+        } else {
+            struct StateEntry {
+                std::string key;
+                int value;
+            };
+            std::vector<StateEntry> entries;
+            yyjson_mut_obj_iter iter = yyjson_mut_obj_iter_with(states);
+            yyjson_mut_val* k = nullptr;
+            while ((k = yyjson_mut_obj_iter_next(&iter)) != nullptr) {
+                yyjson_mut_val* v = yyjson_mut_obj_iter_get_val(k);
+                entries.push_back(StateEntry{
+                    std::string(yyjson_mut_get_str(k), yyjson_mut_get_len(k)),
+                    ToBoolIntMut(v, 0)
+                });
+            }
+            for (const auto& e : entries) {
+                MutObjPutInt(doc, states, e.key, e.value);
+            }
+        }
+
+        yyjson_mut_val* disabled = yyjson_mut_obj_get(actions, "Disabled");
+        if (disabled == nullptr || !yyjson_mut_is_arr(disabled)) {
+            MutObjPutVal(doc, actions, "Disabled", yyjson_mut_arr(doc));
+        } else {
+            yyjson_mut_val* filtered = yyjson_mut_arr(doc);
+            yyjson_mut_arr_iter iter = yyjson_mut_arr_iter_with(disabled);
+            yyjson_mut_val* elem = nullptr;
+            while ((elem = yyjson_mut_arr_iter_next(&iter)) != nullptr) {
+                if (yyjson_mut_is_str(elem)) {
+                    yyjson_mut_val* copied = yyjson_mut_val_mut_copy(doc, elem);
+                    if (copied != nullptr) {
+                        yyjson_mut_arr_append(filtered, copied);
+                    }
+                }
+            }
+            MutObjPutVal(doc, actions, "Disabled", filtered);
+        }
+    }
+
+    // WindowRules: default empty array; preserve rule objects as-is.
+    {
+        yyjson_mut_val* rules = yyjson_mut_obj_get(root, "WindowRules");
+        if (rules == nullptr || !yyjson_mut_is_arr(rules)) {
+            MutObjPutVal(doc, root, "WindowRules", yyjson_mut_arr(doc));
+        }
+    }
+}
+
 void NormalizeAndSanitizeSyncDoc(yyjson_mut_doc* doc) {
     if (doc == nullptr) {
         return;
@@ -1393,6 +1561,8 @@ void NormalizeAndSanitizeSyncDoc(yyjson_mut_doc* doc) {
         const EdgeAdvisorConfig norm = NormalizeEdgeAdvisorConfigMut(ea);
         WriteNormalizedEdgeAdvisorToObj(doc, ea, norm, false, {});
     }
+
+    NormalizeExtendedSyncSections(doc, root);
 }
 
 std::string ResolveCommandsFilenameFromSync(const yyjson_mut_val* sync_root) {
@@ -2214,7 +2384,8 @@ bool ConfigStore::PatchConfig(
     yyjson_mut_doc* out_doc,
     yyjson_mut_val** out_result,
     int* out_rpc_error_code,
-    std::string* err
+    std::string* err,
+    const std::vector<std::string>& replace_sections
 ) {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -2225,6 +2396,22 @@ bool ConfigStore::PatchConfig(
         SetErr(err, std::move(message));
         return false;
     };
+
+    std::vector<std::string> normalized_replace_sections;
+    normalized_replace_sections.reserve(replace_sections.size());
+    for (const std::string& raw_name : replace_sections) {
+        const std::string_view trimmed_name = TrimAsciiWs(raw_name);
+        if (trimmed_name.empty()) {
+            return fail(rpc::kInvalidParams, "Invalid params: 'replace' entries must be non-empty strings");
+        }
+        std::string name(trimmed_name);
+        if (name == "\xE9\x80\x9A\xE7\x94\xA8") { // 通用
+            name = "general";
+        } else if (name == "UserConf") {
+            name = "user_conf";
+        }
+        normalized_replace_sections.push_back(std::move(name));
+    }
 
     const bool has_sync_patch = (sync_patch != nullptr && !yyjson_is_null(const_cast<yyjson_val*>(sync_patch)));
     const bool has_local_patch = (local_patch != nullptr && !yyjson_is_null(const_cast<yyjson_val*>(local_patch)));
@@ -2331,11 +2518,40 @@ bool ConfigStore::PatchConfig(
         CanonicalizeLegacyKeysInSyncObj(patch_copy_doc.get(), patch_copy_root, true);
         StripLocalAndTransientKeysFromSyncObj(patch_copy_root);
 
-        DeepMergeMutObject(
-            next_sync_doc.get(),
-            yyjson_mut_doc_get_root(next_sync_doc.get()),
-            patch_copy_root
-        );
+        yyjson_mut_doc* target_doc = next_sync_doc.get();
+        yyjson_mut_val* target_root = yyjson_mut_doc_get_root(target_doc);
+        if (target_root == nullptr || !yyjson_mut_is_obj(target_root)) {
+            target_root = yyjson_mut_obj(target_doc);
+            yyjson_mut_doc_set_root(target_doc, target_root);
+        }
+
+        yyjson_mut_obj_iter patch_iter = yyjson_mut_obj_iter_with(patch_copy_root);
+        yyjson_mut_val* patch_key = nullptr;
+        while ((patch_key = yyjson_mut_obj_iter_next(&patch_iter)) != nullptr) {
+            yyjson_mut_val* patch_val = yyjson_mut_obj_iter_get_val(patch_key);
+            const std::string_view key_sv(yyjson_mut_get_str(patch_key), yyjson_mut_get_len(patch_key));
+            const std::string key_str(key_sv);
+            const bool is_replace_section =
+                std::find(normalized_replace_sections.begin(), normalized_replace_sections.end(), key_str) !=
+                normalized_replace_sections.end();
+            if (is_replace_section) {
+                // Wholesale top-level section replacement (no deep merge with old keys).
+                yyjson_mut_val* copied = yyjson_mut_val_mut_copy(target_doc, patch_val);
+                if (copied != nullptr) {
+                    MutObjPutVal(target_doc, target_root, key_sv, copied);
+                }
+            } else {
+                yyjson_mut_val* existing = yyjson_mut_obj_getn(target_root, key_sv.data(), key_sv.size());
+                if (yyjson_mut_is_obj(patch_val) && existing != nullptr && yyjson_mut_is_obj(existing)) {
+                    DeepMergeMutObject(target_doc, existing, patch_val);
+                } else {
+                    yyjson_mut_val* copied = yyjson_mut_val_mut_copy(target_doc, patch_val);
+                    if (copied != nullptr) {
+                        MutObjPutVal(target_doc, target_root, key_sv, copied);
+                    }
+                }
+            }
+        }
         NormalizeAndSanitizeSyncDoc(next_sync_doc.get());
     }
 
@@ -2381,7 +2597,10 @@ bool ConfigStore::PatchConfig(
     const bool had_cfg_before = FileExistsUtf8(next_cfg_path);
     std::string prev_cfg_bytes;
     if (need_write_sync && has_local_patch && had_cfg_before) {
-        ReadFileBytesUtf8(next_cfg_path, prev_cfg_bytes, nullptr);
+        std::string backup_err;
+        if (!ReadFileBytesUtf8(next_cfg_path, prev_cfg_bytes, &backup_err)) {
+            return fail(rpc::kInternalError, "Failed to snapshot existing config.json before write: " + backup_err);
+        }
     }
 
     if (need_write_sync) {
@@ -2395,9 +2614,12 @@ bool ConfigStore::PatchConfig(
         std::string io_err;
         if (!AtomicWriteUtf8NoBom(local_json_path_, local_json_text, &io_err)) {
             if (need_write_sync) {
-                if (had_cfg_before && !prev_cfg_bytes.empty()) {
-                    AtomicWriteUtf8NoBom(next_cfg_path, prev_cfg_bytes, nullptr);
-                } else if (!had_cfg_before) {
+                if (had_cfg_before) {
+                    std::string restore_err;
+                    if (!AtomicWriteUtf8NoBom(next_cfg_path, prev_cfg_bytes, &restore_err)) {
+                        io_err += " (rollback restore failed: " + restore_err + ")";
+                    }
+                } else {
                     DeleteFileBestEffortUtf8(next_cfg_path);
                 }
             }
@@ -2605,10 +2827,50 @@ void RegisterConfigRpcMethods(rpc::JsonRpcDispatcher& dispatcher, ConfigStore& s
             }
             yyjson_val* sync_patch = yyjson_obj_get(params, "sync");
             yyjson_val* local_patch = yyjson_obj_get(params, "local");
+
+            std::vector<std::string> replace_sections;
+            if (yyjson_val* replace_val = yyjson_obj_get(params, "replace"); replace_val != nullptr) {
+                if (!yyjson_is_arr(replace_val)) {
+                    resp.error = rpc::RpcError{
+                        rpc::kInvalidParams,
+                        "Invalid params: 'replace' must be an array of non-empty strings"
+                    };
+                    return resp;
+                }
+                yyjson_arr_iter iter = yyjson_arr_iter_with(replace_val);
+                yyjson_val* item = nullptr;
+                while ((item = yyjson_arr_iter_next(&iter)) != nullptr) {
+                    if (!yyjson_is_str(item)) {
+                        resp.error = rpc::RpcError{
+                            rpc::kInvalidParams,
+                            "Invalid params: 'replace' must be an array of non-empty strings"
+                        };
+                        return resp;
+                    }
+                    const std::string_view item_sv(yyjson_get_str(item), yyjson_get_len(item));
+                    if (TrimAsciiWs(item_sv).empty()) {
+                        resp.error = rpc::RpcError{
+                            rpc::kInvalidParams,
+                            "Invalid params: 'replace' entries must be non-empty strings"
+                        };
+                        return resp;
+                    }
+                    replace_sections.emplace_back(item_sv);
+                }
+            }
+
             yyjson_mut_val* result = nullptr;
             int err_code = rpc::kInternalError;
             std::string err_msg;
-            if (!store.PatchConfig(sync_patch, local_patch, out_doc, &result, &err_code, &err_msg)) {
+            if (!store.PatchConfig(
+                    sync_patch,
+                    local_patch,
+                    out_doc,
+                    &result,
+                    &err_code,
+                    &err_msg,
+                    replace_sections
+                )) {
                 resp.error = rpc::RpcError{err_code, std::move(err_msg)};
                 return resp;
             }

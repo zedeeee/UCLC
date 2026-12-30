@@ -16,6 +16,11 @@ class AppSettings {
     static SaveConfigPatch_calls := 0
     static Flush_should_throw := false
     static SaveConfigPatch_should_throw := false
+    static config_obj := Map()
+    static DEBUG_I := 0
+    static last_patch_section := ""
+    static last_patch_map := ""
+    static last_patch_replace := false
 
     static Init() {
         AppSettings.Init_calls += 1
@@ -82,10 +87,26 @@ class AppSettings {
         AppSettings.Rebuild_calls += 1
     }
 
-    static SaveConfigPatch(section, updates_map) {
+    static SaveConfigPatch(section, updates_map, replace_section := false) {
         AppSettings.SaveConfigPatch_calls += 1
         if (AppSettings.SaveConfigPatch_should_throw)
             throw Error("simulated save failure")
+        AppSettings.last_patch_section := section
+        AppSettings.last_patch_map := AppSettings._DeepClone(updates_map)
+        AppSettings.last_patch_replace := replace_section
+        if (Type(AppSettings.config_obj) != "Map")
+            AppSettings.config_obj := Map()
+        sec := String(section)
+        if (replace_section) {
+            AppSettings.config_obj[sec] := AppSettings._DeepClone(updates_map)
+        } else {
+            if (!AppSettings.config_obj.Has(sec) || Type(AppSettings.config_obj[sec]) != "Map")
+                AppSettings.config_obj[sec] := Map()
+            if (Type(updates_map) == "Map") {
+                for k, v in updates_map
+                    AppSettings.config_obj[sec][k] := AppSettings._DeepClone(v)
+            }
+        }
         return true
     }
 }
@@ -100,6 +121,7 @@ class CATIAConnector {
 #Include "..\..\src\ui\UiCommon.ahk"
 #Include "..\..\src\ui\SettingsModel.ahk"
 #Include "..\..\src\ui\SettingsShell.ahk"
+#Include "..\..\src\ui\pages\AdvancedPage.ahk"
 
 class _MockCoreBridge {
     static available := true
@@ -297,6 +319,7 @@ _RunAllTests() {
     _TestUiCommon()
     _TestRegistry()
     _TestSettingsModel()
+    _TestAdvancedPageDebugKey()
     _TestSettingsShell()
 }
 
@@ -549,24 +572,32 @@ _TestSettingsModel() {
 
     bridge_model := SettingsModel(_MockCoreBridge())
     flush_before := AppSettings.Flush_calls
+    rebuild_before := AppSettings.Rebuild_calls
     new_cmds := Map("WB1", [Map("command", "SavedCmd", "desc", "Saved")])
     AssertEq(bridge_model.flush_commands_json(new_cmds, true), true, "flush_commands_json succeeds")
-    AssertEq(AppSettings.Flush_calls, flush_before + 1, "flush calls AppSettings.FlushCommands")
+    AssertEq(AppSettings.Flush_calls, flush_before, "successful core bridge save skips AppSettings.FlushCommands dual-write")
+    AssertEq(AppSettings.Rebuild_calls, rebuild_before + 1, "successful core bridge save refreshes command indexes")
     AssertTrue(AppSettings.commands_obj.Has("WB1"), "flush assigns AppSettings.commands_obj")
     AssertEq(_MockCoreBridge.saved.Length, 1, "core bridge SaveCommands mirrored")
     AssertTrue(_MockCoreBridge.saved[1].Has("WB1"), "core bridge received commands object")
     AssertEq(bridge_model.GetLastCoreSyncError(), "", "core sync error empty on successful sync")
 
     _MockCoreBridge.save_result := { ok: false, fallback: true, error: "disk full" }
-    AssertEq(bridge_model.flush_commands_json(new_cmds, true), true, "flush keeps local success when core sync fails")
+    flush_before_fb := AppSettings.Flush_calls
+    AssertEq(bridge_model.flush_commands_json(new_cmds, true), true, "flush keeps local success when core sync falls back")
+    AssertEq(AppSettings.Flush_calls, flush_before_fb + 1, "fallback core sync writes via AppSettings.FlushCommands")
     AssertEq(bridge_model.GetLastCoreSyncError(), "disk full", "flush captures core sync failure error")
     _MockCoreBridge.save_result := true
+    flush_before_restore := AppSettings.Flush_calls
     AssertEq(bridge_model.flush_commands_json(new_cmds, true), true, "flush succeeds after core sync restored")
+    AssertEq(AppSettings.Flush_calls, flush_before_restore, "restored core sync skips local FlushCommands")
     AssertEq(bridge_model.GetLastCoreSyncError(), "", "core sync error clears on next successful flush")
 
     _MockCoreBridge.available := false
     saved_before := _MockCoreBridge.saved.Length
+    flush_before_unavail := AppSettings.Flush_calls
     AssertEq(bridge_model.flush_commands_json(new_cmds, true), true, "flush succeeds when bridge unavailable")
+    AssertEq(AppSettings.Flush_calls, flush_before_unavail + 1, "unavailable bridge falls back to AppSettings.FlushCommands")
     AssertEq(_MockCoreBridge.saved.Length, saved_before, "unavailable bridge not called")
     _MockCoreBridge.available := true
 
@@ -656,6 +687,31 @@ _TestSettingsModel() {
     empty_items := m.calculate_import_diff("WBT")
     AssertEq(empty_items.Length, 0, "import diff empty data returns empty")
     AssertEq(m.import_items.Length, 0, "import diff empty clears import_items")
+}
+
+_TestAdvancedPageDebugKey() {
+    AppSettings.config_obj := Map("通用", Map("Debug", 0))
+    AppSettings.DEBUG_I := 0
+    AppSettings.SaveConfigPatch_calls := 0
+    AppSettings.SaveConfigPatch_should_throw := false
+    AppSettings.last_patch_section := ""
+    AppSettings.last_patch_map := ""
+    AppSettings.last_patch_replace := false
+
+    page := AdvancedPage()
+    page._loading_settings := false
+    page.shell := { IsValid: (*) => true, ShowModalMsgBox: (*) => "OK" }
+    page.chk_debug := { Value: 1 }
+    page.OnDebugClick()
+
+    AssertEq(AppSettings.SaveConfigPatch_calls, 1, "AdvancedPage OnDebugClick calls SaveConfigPatch once")
+    AssertEq(AppSettings.last_patch_section, "通用", "AdvancedPage patches 通用 section")
+    AssertTrue((AppSettings.last_patch_map is Map) && AppSettings.last_patch_map.Has("DEBUG"), "AdvancedPage patches uppercase DEBUG key")
+    AssertTrue(!AppSettings.last_patch_map.Has("Debug"), "AdvancedPage patch does not use stray Debug key")
+    AssertEq(AppSettings.last_patch_map["DEBUG"], 1, "AdvancedPage DEBUG patch value")
+    AssertTrue(AppSettings.config_obj["通用"].Has("DEBUG") && AppSettings.config_obj["通用"]["DEBUG"] == 1, "AdvancedPage updates config_obj DEBUG via SaveConfigPatch")
+    AssertEq(AppSettings.DEBUG_I, 1, "AdvancedPage updates DEBUG_I scalar")
+    AssertEq(AppSettings.last_patch_replace, false, "AdvancedPage DEBUG patch is incremental")
 }
 
 _TestSettingsShell() {

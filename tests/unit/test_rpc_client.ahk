@@ -326,6 +326,13 @@ _RunAllTests() {
         AssertTrue(DirExist(tmp_cfg_dir . "\backups\v3-pre-migration") != "", "Live Migration: backups\v3-pre-migration exists")
         AssertTrue(FileExist(tmp_cfg_dir . "\local.json") != "", "Live Migration: local.json exists")
 
+        disk_local_migration := JSON.parse(FileRead(tmp_cfg_dir . "\local.json", "UTF-8"))
+        AssertTrue(disk_local_migration.Has("updater_state") && disk_local_migration["updater_state"] is Map, "Live Migration: local.json contains updater_state Map on disk")
+        if (disk_local_migration.Has("updater_state") && disk_local_migration["updater_state"] is Map) {
+            AssertEq(disk_local_migration["updater_state"].Has("LastCheckTime") ? disk_local_migration["updater_state"]["LastCheckTime"] : "", "20261229010000", "Live Migration: .state LastCheckTime moved into local.json.updater_state")
+            AssertEq(disk_local_migration["updater_state"].Has("AvailableUpdateVersion") ? disk_local_migration["updater_state"]["AvailableUpdateVersion"] : "", "v3.3.0", "Live Migration: .state AvailableUpdateVersion moved into local.json.updater_state")
+        }
+
         ; 9b. ConfigGetUpdaterState()
         st := cfg_client.ConfigGetUpdaterState()
         AssertTrue(st is Map && st.Has("updater_state") && st["updater_state"] is Map, "Live UpdaterState: result contains updater_state Map")
@@ -358,6 +365,32 @@ _RunAllTests() {
         AssertEq(Integer(disk_cfg["general"]["debug"]), 0, "Live ConfigPatch: config.json on disk persisted general.debug == 0")
         AssertEq(Integer(disk_local["startup"]), 0, "Live ConfigPatch: local.json on disk persisted startup == 0")
         AssertTrue(!disk_local["updater_state"].Has("AvailableUpdateVersion"), "Live SetUpdaterState: local.json on disk persisted deletion")
+
+        ; 9e. ConfigPatch(replace) wholesale replaces AutoIME and deletes omitted AUTOCAD rule
+        seed_autoime := cfg_client.ConfigPatch(Map("AutoIME", Map("Enabled", 1, "AUTOCAD", "acad.exe", "CATIA", "CNEXT.exe")), "")
+        AssertTrue(seed_autoime is Map, "Live ConfigPatch(replace seed): result is Map")
+        seed_autoime_section := (seed_autoime is Map && seed_autoime.Has("sync") && seed_autoime["sync"] is Map && seed_autoime["sync"].Has("AutoIME") && seed_autoime["sync"]["AutoIME"] is Map) ? seed_autoime["sync"]["AutoIME"] : Map()
+        AssertEq(seed_autoime_section.Has("AUTOCAD") ? seed_autoime_section["AUTOCAD"] : "", "acad.exe", "Live ConfigPatch(replace seed): AutoIME.AUTOCAD seeded")
+        AssertEq(seed_autoime_section.Has("CATIA") ? seed_autoime_section["CATIA"] : "", "CNEXT.exe", "Live ConfigPatch(replace seed): AutoIME.CATIA seeded")
+
+        replace_res := cfg_client.ConfigPatch(Map("AutoIME", Map("Enabled", 1, "CATIA", "CNEXT.exe")), "", 0, ["AutoIME"])
+        AssertTrue(replace_res is Map, "Live ConfigPatch(replace): result is Map")
+        replace_autoime := (replace_res is Map && replace_res.Has("sync") && replace_res["sync"] is Map && replace_res["sync"].Has("AutoIME") && replace_res["sync"]["AutoIME"] is Map) ? replace_res["sync"]["AutoIME"] : Map()
+        AssertEq(replace_autoime.Has("Enabled") ? Integer(replace_autoime["Enabled"]) : -1, 1, "Live ConfigPatch(replace): response AutoIME.Enabled == 1")
+        AssertEq(replace_autoime.Has("CATIA") ? replace_autoime["CATIA"] : "", "CNEXT.exe", "Live ConfigPatch(replace): response AutoIME.CATIA == CNEXT.exe")
+        AssertTrue(!replace_autoime.Has("AUTOCAD"), "Live ConfigPatch(replace): response AutoIME.AUTOCAD deleted")
+
+        cfg3 := cfg_client.ConfigGet()
+        AssertTrue(cfg3 is Map, "Live ConfigPatch(replace): ConfigGet result is Map")
+        cfg3_autoime := (cfg3 is Map && cfg3.Has("sync") && cfg3["sync"] is Map && cfg3["sync"].Has("AutoIME") && cfg3["sync"]["AutoIME"] is Map) ? cfg3["sync"]["AutoIME"] : Map()
+        AssertEq(cfg3_autoime.Has("Enabled") ? Integer(cfg3_autoime["Enabled"]) : -1, 1, "Live ConfigPatch(replace): ConfigGet AutoIME.Enabled == 1")
+        AssertEq(cfg3_autoime.Has("CATIA") ? cfg3_autoime["CATIA"] : "", "CNEXT.exe", "Live ConfigPatch(replace): ConfigGet AutoIME.CATIA persisted")
+        AssertTrue(!cfg3_autoime.Has("AUTOCAD"), "Live ConfigPatch(replace): ConfigGet AutoIME.AUTOCAD deleted")
+        AssertEq((cfg3 is Map && cfg3.Has("sync") && cfg3["sync"].Has("general") && cfg3["sync"]["general"].Has("debug")) ? Integer(cfg3["sync"]["general"]["debug"]) : -1, 0, "Live ConfigPatch(replace): unrelated general.debug preserved")
+
+        disk_cfg_after_replace := JSON.parse(FileRead(tmp_cfg_dir . "\config.json", "UTF-8"))
+        disk_autoime := (disk_cfg_after_replace.Has("AutoIME") && disk_cfg_after_replace["AutoIME"] is Map) ? disk_cfg_after_replace["AutoIME"] : Map()
+        AssertTrue(!disk_autoime.Has("AUTOCAD"), "Live ConfigPatch(replace): config.json on disk omitted AutoIME.AUTOCAD deleted")
 
         ; 10. CommandsGet() & CommandsSave() cross-process round-trip
         cmds0 := cfg_client.CommandsGet()

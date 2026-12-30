@@ -165,6 +165,14 @@ _RunAllTests() {
     AssertEq(cfg_after.data["local"]["startup"], 1, "Mock happy: config reflects local patch")
     AssertEq(cfg_after.data["effective"]["general"]["debug"], 1, "Mock happy: effective reflects sync patch")
     AssertEq(cfg_after.data["effective"]["general"]["startup"], 1, "Mock happy: effective reflects local patch")
+    AssertEq(mock_client.last_replace_sections, "", "Mock happy: 2-arg PatchConfig leaves replace_sections empty")
+
+    patch_replace_res := mock_bridge.PatchConfig(Map("AutoIME", Map("Enabled", 1, "CATIA", "CNEXT.exe")), "", ["AutoIME"])
+    AssertEq(patch_replace_res.ok, true, "Mock happy: PatchConfig(replace).ok == true")
+    AssertEq(patch_replace_res.fallback, false, "Mock happy: PatchConfig(replace).fallback == false")
+    AssertTrue(mock_client.last_replace_sections is Array, "Mock happy: PatchConfig(replace) forwarded replace_sections as Array")
+    AssertEq(mock_client.last_replace_sections.Length, 1, "Mock happy: replace_sections has 1 section")
+    AssertEq(mock_client.last_replace_sections[1], "AutoIME", "Mock happy: replace_sections[1] == AutoIME")
 
     cmds_res := mock_bridge.GetCommands()
     AssertEq(cmds_res.ok, true, "Mock happy: GetCommands().ok == true")
@@ -348,6 +356,7 @@ class MockCoreClient {
     last_set_value := ""
     last_sync_patch := ""
     last_local_patch := ""
+    last_replace_sections := ""
     last_saved_commands := ""
 
     __New() {
@@ -415,11 +424,12 @@ class MockCoreClient {
         return this.config_data
     }
 
-    ConfigPatch(sync_patch := "", local_patch := "") {
+    ConfigPatch(sync_patch := "", local_patch := "", timeout_ms := 0, replace_sections := "") {
         if (this.patch_error != "")
             throw Error(this.patch_error)
         this.last_sync_patch := sync_patch
         this.last_local_patch := local_patch
+        this.last_replace_sections := replace_sections
         if (sync_patch is Map && sync_patch.Has("general") && sync_patch["general"] is Map) {
             debug_val := sync_patch["general"].Has("debug") ? sync_patch["general"]["debug"] : 0
             this.config_data["sync"]["general"]["debug"] := debug_val

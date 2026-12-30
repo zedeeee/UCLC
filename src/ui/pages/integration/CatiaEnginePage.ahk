@@ -165,9 +165,10 @@ class CatiaEnginePage extends ISettingsPage {
         if (!IsObject(intel) || !HasMethod(intel, "CatiaConfigure"))
             return false
         try {
+            use_com_workbench := (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench) ? true : false
             res := intel.CatiaConfigure(Map(
                 "mode", AppSettings.CATIA_Engine_Mode,
-                "use_com_workbench", AppSettings.CATIA_COM_Workbench ? true : false,
+                "use_com_workbench", use_com_workbench,
                 "bifrost_module", AppSettings.CATIA_Bifrost_Module,
                 "bifrost_symbol", AppSettings.CATIA_Bifrost_Symbol
             ))

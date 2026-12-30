@@ -286,8 +286,10 @@ class CatiaEdgeAdvisor {
                 }
             } catch as e {
             }
+            use_com_workbench := (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench) ? true : false
             cfg := Map(
                 "mode", mode,
+                "use_com_workbench", use_com_workbench,
                 "bifrost_dll_path", dll_path,
                 "bifrost_module", module_name,
                 "bifrost_symbol", symbol_name,

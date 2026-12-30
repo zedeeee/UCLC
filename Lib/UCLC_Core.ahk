@@ -3589,11 +3589,13 @@ class CATIAInstance {
             if corrected_id {
                 this.hdr_cache[original_id] := corrected_id
                 Logger.info("GSD分支: Hdr 修正成功 -> " . corrected_id)
-                retry_com := 0
+                retry_handled := false
                 if (AppSettings.IsComMode() && this.pid) {
-                    retry_com := CATIAConnector.start_command(this.pid, corrected_id, false)
+                    retry_res := CommandEngine.ExecuteCatiaCommand(corrected_id, 0, this.pid)
+                    if IsObject(retry_res)
+                        retry_handled := (retry_res.handled || retry_res.sent) ? true : false
                 }
-                if (retry_com == 0 && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+                if (!retry_handled && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
                     ControlSetText("c:" . corrected_id, power_input_hwnd)
                     this.safe_send_enter(power_input_hwnd)
                 }
@@ -3654,6 +3656,115 @@ class CATIAInstance {
 }
 
 class CommandEngine {
+    static _intel_client := ""
+
+    static SetIntelClient(client := "") {
+        this._intel_client := IsObject(client) ? client : ""
+    }
+
+    static GetIntelClient() {
+        return this._intel_client
+    }
+
+    static _HasIntelClient() {
+        return IsObject(this._intel_client)
+            && HasMethod(this._intel_client, "CatiaStartCommand")
+            && HasMethod(this._intel_client, "CatiaGetWorkbench")
+    }
+
+    static _ReadField(obj, key, default_val := "") {
+        if !IsObject(obj)
+            return default_val
+        if (obj is Map)
+            return obj.Has(key) ? obj[key] : default_val
+        if ObjHasOwnProp(obj, key)
+            return obj.%key%
+        if HasProp(obj, key)
+            return obj.%key%
+        return default_val
+    }
+
+    static _IsTransportUnavailable(res) {
+        if !IsObject(res)
+            return false
+        return (this._ReadField(res, "fallback", false) ? true : false)
+            && String(this._ReadField(res, "error", "")) == "transport unavailable"
+    }
+
+    static _ResolveRootAndPid(target_hwnd, explicit_pid := 0) {
+        root_hwnd := 0
+        pid := 0
+        if (target_hwnd) {
+            try {
+                if DllCall("IsWindow", "Ptr", target_hwnd) {
+                    root_hwnd := DllCall("user32\GetAncestor", "Ptr", target_hwnd, "UInt", 2, "Ptr")
+                    if !root_hwnd
+                        root_hwnd := target_hwnd
+                    pid := WinGetPID(root_hwnd)
+                }
+            } catch Error as e {
+                root_hwnd := 0
+                pid := 0
+            }
+        }
+        if (explicit_pid) {
+            try pid := Integer(explicit_pid)
+            catch Error as e
+                pid := 0
+        }
+        return { pid: pid, hwnd: root_hwnd }
+    }
+
+    static _DispatchNativeCommand(header_id, target_hwnd := 0, explicit_pid := 0) {
+        if (!this._HasIntelClient())
+            return { handled: false, sent: false, channel: "", error: "", retry_legacy: true }
+        rp := this._ResolveRootAndPid(target_hwnd, explicit_pid)
+        res := ""
+        try {
+            res := this._intel_client.CatiaStartCommand(header_id, rp.pid, rp.hwnd)
+        } catch Error as e {
+            return { handled: true, sent: false, channel: "", error: e.Message, retry_legacy: false }
+        }
+        if (IsObject(res) && this._ReadField(res, "fallback", false) && String(this._ReadField(res, "error", "")) == "transport unavailable")
+            return { handled: false, sent: false, channel: "", error: String(this._ReadField(res, "error", "")), retry_legacy: true }
+        if (!IsObject(res) || !this._ReadField(res, "ok", false) || this._ReadField(res, "fallback", false)) {
+            err_msg := IsObject(res) ? String(this._ReadField(res, "error", "")) : "invalid native response"
+            if (err_msg == "")
+                err_msg := "native RPC failed"
+            return { handled: true, sent: false, channel: "", error: err_msg, retry_legacy: false }
+        }
+        data := this._ReadField(res, "data", "")
+        dom_ok := this._ReadField(data, "ok", false) ? true : false
+        channel := String(this._ReadField(data, "channel", ""))
+        dom_err := String(this._ReadField(data, "error", ""))
+        return { handled: true, sent: dom_ok, channel: channel, error: dom_err, retry_legacy: false }
+    }
+
+    static ExecuteCatiaCommand(header_id, target_hwnd := 0, explicit_pid := 0) {
+        result := this._DispatchNativeCommand(header_id, target_hwnd, explicit_pid)
+        if (!result.retry_legacy)
+            return result
+        rp := this._ResolveRootAndPid(target_hwnd, explicit_pid)
+        status := 0
+        try {
+            if (rp.hwnd)
+                status := CATIAConnector.start_command(rp.hwnd, header_id, true)
+            else if (rp.pid)
+                status := CATIAConnector.start_command(rp.pid, header_id, false)
+        } catch Error as e {
+            status := -1
+        }
+        return {
+            handled: false,
+            sent: status != 0,
+            channel: "",
+            error: "",
+            retry_legacy: false,
+            legacy_attempted: true,
+            legacy_status: status
+        }
+    }
+
     static resolve_com_target_hwnd(power_input_hwnd := 0) {
         active_hwnd := WinExist("A")
         root_hwnd := active_hwnd ? DllCall("GetAncestor", "Ptr", active_hwnd, "UInt", 2, "Ptr") : 0
@@ -3664,29 +3775,64 @@ class CommandEngine {
         return WinExist("ahk_group GroupCATIA")
     }
 
-    static match_current_workbench(workbench_map, target_hwnd := 0) {
-        ; COM 模式优先通过 app.GetWorkbenchId() 识别工作台（无需工作台工具栏保持吸附）
-        ; Bifrost 模式强制启用 COM 工作台识别，不受 UseCOMWorkbench 旧配置影响
-        if (AppSettings.IsComMode() && (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench)) {
-            try {
-                com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
-                if (com_hwnd) {
-                    app := CATIAConnector.get_app_by_hwnd(com_hwnd)
-                    if (app) {
-                        raw_wb := app.GetWorkbenchId()
-                        if (raw_wb != "") {
-                            mapped_wb := AppSettings.ResolveComWorkbenchId(raw_wb, workbench_map)
-                            if (mapped_wb != "") {
-                                return workbench_map.Has(mapped_wb) ? mapped_wb : "CATAfrGeneralWks"
-                            }
-                            EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 未命中映射表，回退 WebBrowser: " . raw_wb)
+    static _MatchComWorkbenchLegacy(com_hwnd, workbench_map) {
+        try {
+            if (com_hwnd) {
+                app := CATIAConnector.get_app_by_hwnd(com_hwnd)
+                if (app) {
+                    raw_wb := app.GetWorkbenchId()
+                    if (raw_wb != "") {
+                        mapped_wb := AppSettings.ResolveComWorkbenchId(raw_wb, workbench_map)
+                        if (mapped_wb != "") {
+                            return workbench_map.Has(mapped_wb) ? mapped_wb : "CATAfrGeneralWks"
                         }
+                        EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 未命中映射表，回退 WebBrowser: " . raw_wb)
                     }
                 }
-            } catch Error as e {
-                if (AppSettings.CATIA_Engine_Mode == "com_standard")
-                    CATIAConnector._invalidate_standard_cache("GetWorkbenchId 异常")
-                EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 异常，回退 WebBrowser: " . e.Message)
+            }
+        } catch Error as e {
+            if (AppSettings.CATIA_Engine_Mode == "com_standard")
+                CATIAConnector._invalidate_standard_cache("GetWorkbenchId 异常")
+            EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 异常，回退 WebBrowser: " . e.Message)
+        }
+        return ""
+    }
+
+    static match_current_workbench(workbench_map, target_hwnd := 0) {
+        ; COM 模式优先通过 native/Core 或旧 app.GetWorkbenchId() 识别工作台（无需工作台工具栏保持吸附）
+        ; Bifrost 模式强制启用 COM 工作台识别，不受 UseCOMWorkbench 旧配置影响
+        if (AppSettings.IsComMode() && (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench)) {
+            com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
+            if (this._HasIntelClient()) {
+                res := ""
+                try {
+                    rp := this._ResolveRootAndPid(com_hwnd)
+                    res := this._intel_client.CatiaGetWorkbench(rp.pid, rp.hwnd)
+                } catch Error as e {
+                    res := { ok: false, fallback: true, data: "", error: e.Message }
+                }
+                if (this._IsTransportUnavailable(res)) {
+                    legacy_wb := this._MatchComWorkbenchLegacy(com_hwnd, workbench_map)
+                    if (legacy_wb != "")
+                        return legacy_wb
+                } else if (IsObject(res) && this._ReadField(res, "ok", false) && !this._ReadField(res, "fallback", false)) {
+                    data := this._ReadField(res, "data", "")
+                    dom_ok := this._ReadField(data, "ok", false) ? true : false
+                    raw_wb := String(this._ReadField(data, "workbench_id", ""))
+                    if (dom_ok && raw_wb != "") {
+                        mapped_wb := AppSettings.ResolveComWorkbenchId(raw_wb, workbench_map)
+                        if (mapped_wb != "") {
+                            return workbench_map.Has(mapped_wb) ? mapped_wb : "CATAfrGeneralWks"
+                        }
+                        EventFlightRecorder.log("COM_FLOW", "CatiaGetWorkbench 未命中映射表，回退 WebBrowser: " . raw_wb)
+                    }
+                } else if IsObject(res) {
+                    EventFlightRecorder.log("COM_FLOW", "CatiaGetWorkbench 失败，回退 WebBrowser: " . String(this._ReadField(res, "error", "")))
+                }
+            } else {
+                legacy_wb := this._MatchComWorkbenchLegacy(com_hwnd, workbench_map)
+                if (legacy_wb != "")
+                    return legacy_wb
             }
         }
 
@@ -3805,17 +3951,28 @@ class CommandEngine {
         if (AppSettings.IsComMode()) {
             if (!com_target_hwnd)
                 com_target_hwnd := this.resolve_com_target_hwnd(power_input_hwnd)
-            com_status := com_target_hwnd ? CATIAConnector.start_command(com_target_hwnd, target_cmd_id, true) : 0
+            dispatch := this._DispatchNativeCommand(target_cmd_id, com_target_hwnd)
+            if (dispatch.handled) {
+                if (dispatch.sent)
+                    com_status := 1
+            } else if (dispatch.retry_legacy) {
+                com_status := com_target_hwnd ? CATIAConnector.start_command(com_target_hwnd, target_cmd_id, true) : 0
+            }
 
             ; COM 模式下别名命令不向 Power-Input 发回车，必须主动清框防止残留文本粘连
             if (dict_type == "alias" && com_status != 0 && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
                 try ControlSetText("", power_input_hwnd)
             }
-        }
 
-        if (AppSettings.IsComMode() && com_status == -1) {
-            EventFlightRecorder.log("COM_FLOW", "StartCommand 异常 (com_status=-1)，阻断关联回调: " . target_cmd_id)
-            return
+            if (dispatch.handled && !dispatch.sent) {
+                EventFlightRecorder.log("COM_FLOW", "native StartCommand 失败 (fail-closed): " . target_cmd_id . " | " . dispatch.error)
+                return
+            }
+
+            if (com_status == -1) {
+                EventFlightRecorder.log("COM_FLOW", "StartCommand 异常 (com_status=-1)，阻断关联回调: " . target_cmd_id)
+                return
+            }
         }
 
         ; 旧接口模式，或 COM 模式未发射 (com_status == 0：非 ASCII 中文命令 / 冷却 / DLL 缺失) 时走 Power-Input 通道
@@ -3859,12 +4016,63 @@ class CommandEngine {
         }
     }
 
+    static _ResolveHudWorkbenchWebBrowser(com_hwnd) {
+        try {
+            wb_ctrl := ControlGetHwnd("WebBrowser", "ahk_id " . com_hwnd)
+            for button in WinGetControls(wb_ctrl) {
+                button_name := ControlGetText(button, wb_ctrl)
+                if (button_name == "")
+                    continue
+                id := AppSettings.GetWbIdByUI(button_name)
+                if (id != "" && (AppSettings.workbench_list.Has(id) || AppSettings.workbench_mapping.Has(id)))
+                    return {id: id, display: AppSettings.GetWbShortName(id)}
+            }
+            EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 未命中工作台，回退通用工作台")
+        } catch Error as wb_err {
+            EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 回退异常，回退通用工作台: " . wb_err.Message)
+        }
+        return ""
+    }
+
     static resolve_hud_workbench(target_hwnd := 0) {
         fallback := {id: "CATAfrGeneralWks", display: AppSettings.GetWbShortName("CATAfrGeneralWks")}
         com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
         if (!com_hwnd) {
             EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别失败：无目标窗口，回退通用工作台")
             return fallback
+        }
+        if (this._HasIntelClient()) {
+            res := ""
+            try {
+                rp := this._ResolveRootAndPid(com_hwnd)
+                res := this._intel_client.CatiaGetWorkbench(rp.pid, rp.hwnd)
+            } catch Error as e {
+                res := { ok: false, fallback: true, data: "", error: e.Message }
+            }
+            if (!this._IsTransportUnavailable(res)) {
+                if (IsObject(res) && this._ReadField(res, "ok", false) && !this._ReadField(res, "fallback", false)) {
+                    data := this._ReadField(res, "data", "")
+                    dom_ok := this._ReadField(data, "ok", false) ? true : false
+                    raw_wb := String(this._ReadField(data, "workbench_id", ""))
+                    if (dom_ok && raw_wb != "") {
+                        mapped := AppSettings.ResolveComWorkbenchId(raw_wb, AppSettings.workbench_list)
+                        if (mapped != "")
+                            return {id: mapped, display: AppSettings.GetWbShortName(mapped)}
+                        EventFlightRecorder.log("COM_FLOW", "HUD CatiaGetWorkbench 未命中映射表，回退 WebBrowser: " . raw_wb)
+                        wb_res := this._ResolveHudWorkbenchWebBrowser(com_hwnd)
+                        if IsObject(wb_res)
+                            return wb_res
+                    } else if (!dom_ok) {
+                        EventFlightRecorder.log("COM_FLOW", "HUD CatiaGetWorkbench 失败，回退通用工作台: " . String(this._ReadField(data, "error", "")))
+                    } else {
+                        EventFlightRecorder.log("COM_FLOW", "HUD GetWorkbenchId 返回空，回退通用工作台")
+                    }
+                } else if IsObject(res) {
+                    EventFlightRecorder.log("COM_FLOW", "HUD CatiaGetWorkbench 异常，回退通用工作台: " . String(this._ReadField(res, "error", "")))
+                }
+                return fallback
+            }
+            ; 仅在核心传输不可用时降级到传统 CATIAConnector 路径
         }
         try {
             app := CATIAConnector.get_app_by_hwnd(com_hwnd)
@@ -3878,20 +4086,9 @@ class CommandEngine {
                 if (mapped != "")
                     return {id: mapped, display: AppSettings.GetWbShortName(mapped)}
                 EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别未命中映射表，回退 WebBrowser: " . raw_wb)
-                try {
-                    wb_ctrl := ControlGetHwnd("WebBrowser", "ahk_id " . com_hwnd)
-                    for button in WinGetControls(wb_ctrl) {
-                        button_name := ControlGetText(button, wb_ctrl)
-                        if (button_name == "")
-                            continue
-                        id := AppSettings.GetWbIdByUI(button_name)
-                        if (id != "" && (AppSettings.workbench_list.Has(id) || AppSettings.workbench_mapping.Has(id)))
-                            return {id: id, display: AppSettings.GetWbShortName(id)}
-                    }
-                    EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 未命中工作台，回退通用工作台: " . raw_wb)
-                } catch Error as wb_err {
-                    EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 回退异常，回退通用工作台: " . wb_err.Message)
-                }
+                wb_res := this._ResolveHudWorkbenchWebBrowser(com_hwnd)
+                if IsObject(wb_res)
+                    return wb_res
             } else {
                 EventFlightRecorder.log("COM_FLOW", "HUD GetWorkbenchId 返回空，回退通用工作台")
             }
@@ -3968,6 +4165,29 @@ class CommandEngine {
             }
         }
         callback_func := String(callback_func)
+
+        dispatch := this._DispatchNativeCommand(target_cmd_id, target_hwnd)
+        if (dispatch.handled) {
+            if (!dispatch.sent) {
+                code := (dispatch.channel == "" && dispatch.error == "") ? "NOT_READY" : "COM_ERR"
+                EventFlightRecorder.log("HUD", "native StartCommand 失败: " . target_cmd_id . " | " . dispatch.error)
+                return {ok: false, code: code, silent: false, msg: dispatch.error}
+            }
+            if (callback_func != "") {
+                params := []
+                if (Type(callback_args) == "Array") {
+                    for arg in callback_args
+                        params.Push(arg)
+                }
+                if HasMethod(Utilities, callback_func) {
+                    Utilities.%callback_func%(params*)
+                } else if IsSet(%callback_func%) {
+                    %callback_func%(params*)
+                }
+            }
+            EventFlightRecorder.log("HUD", "执行成功: " . target_cmd_id . " (wb=" . wb . ", channel=" . dispatch.channel . ")")
+            return {ok: true, code: "OK", silent: true, msg: ""}
+        }
 
         com_status := 0
         try {

@@ -452,24 +452,24 @@ std::string ComputeSelectionSignature(const SelectionSnapshot& snap) {
                     dir = VecScale(dir, 1.0 / dir_len);
                 }
                 double comps[3] = {dir.x, dir.y, dir.z};
-                for (double& c : comps) {
-                    if (std::fabs(c) <= 1.0e-9) {
-                        c = 0.0;
-                    }
-                }
                 bool flip = false;
                 for (double c : comps) {
-                    if (c > 0.0) {
-                        break;
+                    if (std::fabs(c) <= 1.0e-9) {
+                        continue;
                     }
                     if (c < 0.0) {
                         flip = true;
-                        break;
                     }
+                    break;
                 }
                 if (flip) {
                     for (double& c : comps) {
                         c = -c;
+                    }
+                }
+                for (double& c : comps) {
+                    if (std::fabs(c) <= 1.0e-9) {
+                        c = 0.0;
                     }
                 }
                 key += '~';

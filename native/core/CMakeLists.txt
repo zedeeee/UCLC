@@ -186,6 +186,7 @@ if(BUILD_TESTING)
         tests/test_edge_brep.cpp
         tests/test_edge_com_scanner.cpp
         tests/test_edge_geometry.cpp
+        tests/test_edge_advisor_engine.cpp
     )
 
     target_include_directories(uclc_core_tests SYSTEM PRIVATE

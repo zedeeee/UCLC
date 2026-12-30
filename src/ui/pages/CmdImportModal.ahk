@@ -706,6 +706,12 @@ class CmdImportModal {
                     return
                 }
             }
+            warn_list := this._GetField(scan_data, "warnings", "")
+            if (IsObject(warn_list) && warn_list.Length > 0) {
+                warn_diag := this._FormatScanDiagnostics(scan_data)
+                if (warn_diag != "")
+                    this.ShowModalMsgBox("本机命令库扫描完成（发现 " . total . " 条命令），但存在以下告警：`n`n" . warn_diag, "本机命令库扫描告警", "Icon!")
+            }
         }
 
         parsed := Map()

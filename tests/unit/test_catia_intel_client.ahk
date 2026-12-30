@@ -219,6 +219,23 @@ _RunOfflineClientTests() {
     AssertEq(Integer(mock.LastParams()["pid"]), 111, "Client: CatiaStartCommand forwards pid")
     AssertEq(Integer(mock.LastParams()["hwnd"]), 222, "Client: CatiaStartCommand forwards hwnd")
 
+    ; --- catalog.scan timeout_ms forwarding ---
+    mock3 := MockIntelTransport3Arg()
+    intel3 := CatiaIntelClient(mock3)
+    res := intel3.CatalogScan(Map())
+    AssertTrue(res.ok && !res.fallback, "Client timeout: CatalogScan default success")
+    AssertEq(mock3.LastMethod(), "catalog.scan", "Client timeout: CatalogScan default method")
+    AssertEq(Integer(mock3.calls[1]["timeout_ms"]), 60000, "Client timeout: CatalogScan default timeout_ms == 60000")
+    res := intel3.CatalogScan(Map(), 15000)
+    AssertTrue(res.ok && !res.fallback, "Client timeout: CatalogScan custom success")
+    AssertEq(Integer(mock3.calls[2]["timeout_ms"]), 15000, "Client timeout: CatalogScan forwards custom timeout_ms == 15000")
+    res := intel3.CatalogStatus()
+    AssertTrue(res.ok, "Client timeout: CatalogStatus via 3-arg mock success")
+    AssertEq(Integer(mock3.calls[3]["timeout_ms"]), 0, "Client timeout: non-scan RPC leaves timeout_ms at default 0")
+
+    res := intel.CatalogScan(Map("scan_dlls", false), 15000)
+    AssertTrue(res.ok && !res.fallback, "Client timeout: 2-arg mock still works when timeout_ms passed")
+
     ; --- unavailable transports ---
     unavailable := CatiaIntelClient("")
     res := unavailable.CatalogStatus()
@@ -715,6 +732,23 @@ class MockIntelTransport {
 
     LastParams() {
         return this.calls.Length ? this.calls[this.calls.Length]["params"] : ""
+    }
+}
+
+class MockIntelTransport3Arg {
+    calls := []
+
+    __New() {
+        this.calls := []
+    }
+
+    Call(method, params := "", timeout_ms := 0) {
+        this.calls.Push(Map("method", method, "params", params, "timeout_ms", timeout_ms))
+        return Map("ok", true, "method", method)
+    }
+
+    LastMethod() {
+        return this.calls.Length ? this.calls[this.calls.Length]["method"] : ""
     }
 }
 

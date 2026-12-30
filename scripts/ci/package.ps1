@@ -163,7 +163,8 @@ $forbiddenEntries = @(
     'uclc_core_tests.exe',
     'licenses/doctest',
     'licenses/doctest/LICENSE.txt',
-    'Actions/catia_edge_advisor/vbs'
+    'Actions/catia_edge_advisor/vbs',
+    'Lib/UCLC_UI.ahk'
 )
 
 # --- A. Script Edition (UCLC-<version>-win-x64-ahk.zip) ---
@@ -223,7 +224,25 @@ $ahkRequiredFiles = @(
     'src/shell/overlay/LayeredOverlayHost.ahk',
     'src/kernel/EventBus.ahk',
     'src/kernel/ModuleHost.ahk',
-    'src/modules/desktop_extras/DesktopExtrasModule.ahk'
+    'src/modules/desktop_extras/DesktopExtrasModule.ahk',
+    'src/shell/TrayShell.ahk',
+    'src/shell/InputShell.ahk',
+    'src/ui/UiCommon.ahk',
+    'src/ui/Dialogs.ahk',
+    'src/ui/SettingsModel.ahk',
+    'src/ui/SettingsShell.ahk',
+    'src/ui/UiBootstrap.ahk',
+    'src/ui/pages/CommandsPage.ahk',
+    'src/ui/pages/CmdImportModal.ahk',
+    'src/ui/pages/IntegrationHostPage.ahk',
+    'src/ui/pages/GeneralPage.ahk',
+    'src/ui/pages/AdvancedPage.ahk',
+    'src/ui/pages/integration/CatiaMButtonPage.ahk',
+    'src/ui/pages/integration/AutoImePage.ahk',
+    'src/ui/pages/integration/DesktopExtrasPages.ahk',
+    'src/ui/pages/integration/CatiaEnginePage.ahk',
+    'src/ui/pages/integration/HudSettingsPage.ahk',
+    'src/ui/pages/integration/ActionsPage.ahk'
 )
 Assert-StageContents -StageDir $ahkStage -RequiredFiles $ahkRequiredFiles -ForbiddenEntries @($forbiddenEntries + 'UCLC.exe') -EditionLabel 'ahk'
 

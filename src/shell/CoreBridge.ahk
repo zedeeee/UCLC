@@ -23,7 +23,7 @@ class UclcCoreBridge {
         norm := Map()
         if !IsObject(opts)
             return norm
-        keys := ["exe_path", "pipe_name", "pipe_token", "config_dir", "enable_default_config", "connect_timeout_ms", "io_timeout_ms", "auto_restart", "max_restart_attempts", "client_factory"]
+        keys := ["exe_path", "pipe_name", "pipe_token", "config_dir", "catalog_db", "enable_default_config", "connect_timeout_ms", "io_timeout_ms", "auto_restart", "max_restart_attempts", "client_factory"]
         for key in keys {
             if (opts is Map) {
                 if (opts.Has(key))
@@ -56,6 +56,8 @@ class UclcCoreBridge {
         }
         if (cfg_dir != "")
             eff["config_dir"] := cfg_dir
+        if (this._opts.Has("catalog_db") && String(this._opts["catalog_db"]) != "")
+            eff["catalog_db"] := String(this._opts["catalog_db"])
         return eff
     }
 

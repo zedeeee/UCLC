@@ -1,6 +1,6 @@
 #Requires AutoHotkey v2.0
 #Include "UCLC_Core.ahk"
-#Include "UCLC_UI.ahk"
+#Include "..\src\ui\UiBootstrap.ahk"
 
 class UCLCUpdater {
     static isChecking := false

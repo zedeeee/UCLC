@@ -119,6 +119,7 @@ add_library(uclc_core_lib STATIC
     src/catia/command_capture.cpp
     src/catia/command_catalog.cpp
     src/catia/toolbar_state.cpp
+    src/edge/edge_advisor_engine.cpp
     src/edge/edge_brep.cpp
     src/edge/edge_cache.cpp
     src/edge/edge_com_scanner.cpp

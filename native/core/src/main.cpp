@@ -15,6 +15,7 @@
 #include "catia/command_catalog.hpp"
 #include "catia/toolbar_state.hpp"
 #include "config_store.hpp"
+#include "edge/edge_advisor_engine.hpp"
 #include "json_rpc.hpp"
 #include "parent_watchdog.hpp"
 #include "pipe_server.hpp"
@@ -212,6 +213,7 @@ int main(int argc, char* argv[]) {
         }
     );
     uclc::catia::CatiaPlatform catia_platform;
+    uclc::edge::EdgeAdvisorEngine edge_advisor_engine(catia_platform);
 
     uclc::rpc::RuntimeInfo info;
     info.version = uclc::rpc::kCoreVersion;
@@ -227,6 +229,7 @@ int main(int argc, char* argv[]) {
     uclc::catia::RegisterToolbarRpcMethods(dispatcher, toolbar_detector);
     uclc::catia::RegisterCaptureRpcMethods(dispatcher, command_capture);
     uclc::catia::RegisterCatiaRpcMethods(dispatcher, catia_platform);
+    uclc::edge::RegisterEdgeRpcMethods(dispatcher, edge_advisor_engine);
 
     uclc::ipc::PipeServer server(
         pipe_name,

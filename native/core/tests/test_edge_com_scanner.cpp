@@ -619,3 +619,1071 @@ TEST_CASE("edge_com_scanner: ExtractSafeArrayDoubles handles VT_R8, VT_VARIANT, 
         CHECK(out.empty());
     }
 }
+
+// ============================================================================
+// Offline mock IDispatch graph for Win32CatiaEdgeComPort
+// ============================================================================
+
+namespace {
+
+static int g_mock_disp_alive = 0;
+
+enum MockDispId : DISPID {
+    kIdActiveDocument = 1,
+    kIdGetWorkbenchId,
+    kIdHSOSynchronized,
+    kIdRefreshDisplay,
+    kIdName,
+    kIdSelection,
+    kIdPart,
+    kIdGetWorkbench,
+    kIdBodies,
+    kIdFindObjectByName,
+    kIdCreateReferenceFromBRepName,
+    kIdShapes,
+    kIdTypeName,
+    kIdType,
+    kIdParent,
+    kIdInBooleanOperation,
+    kIdCount,
+    kIdCount2,
+    kIdItem,
+    kIdItem2,
+    kIdClear,
+    kIdAdd,
+    kIdSearch,
+    kIdSelectedElement,
+    kIdValue,
+    kIdReference,
+    kIdDisplayName,
+    kIdGetMeasurable,
+    kIdGeometryName,
+    kIdLength,
+    kIdGetPointsOnCurve,
+    kIdGetPlane,
+    kIdGetAxis,
+    kIdGetPointsOnAxis,
+    kIdMockDispIdCount
+};
+
+const wchar_t* const kMockDispNames[] = {
+    L"ActiveDocument",
+    L"GetWorkbenchId",
+    L"HSOSynchronized",
+    L"RefreshDisplay",
+    L"Name",
+    L"Selection",
+    L"Part",
+    L"GetWorkbench",
+    L"Bodies",
+    L"FindObjectByName",
+    L"CreateReferenceFromBRepName",
+    L"Shapes",
+    L"TypeName",
+    L"Type",
+    L"Parent",
+    L"InBooleanOperation",
+    L"Count",
+    L"Count2",
+    L"Item",
+    L"Item2",
+    L"Clear",
+    L"Add",
+    L"Search",
+    L"SelectedElement",
+    L"Value",
+    L"Reference",
+    L"DisplayName",
+    L"GetMeasurable",
+    L"GeometryName",
+    L"Length",
+    L"GetPointsOnCurve",
+    L"GetPlane",
+    L"GetAxis",
+    L"GetPointsOnAxis"
+};
+
+std::wstring MockUtf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    if (n <= 1) return {};
+    std::wstring w(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+    w.resize(static_cast<std::size_t>(n - 1));
+    return w;
+}
+
+std::string MockWideToUtf8(const wchar_t* s) {
+    if (!s) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, -1, &out[0], n, nullptr, nullptr);
+    out.resize(static_cast<std::size_t>(n - 1));
+    return out;
+}
+
+std::string MockArgString(const VARIANT& v) {
+    if (v.vt == VT_BSTR && v.bstrVal) return MockWideToUtf8(v.bstrVal);
+    if (v.vt == (VT_BYREF | VT_BSTR) && v.pbstrVal && *v.pbstrVal) {
+        return MockWideToUtf8(*v.pbstrVal);
+    }
+    return {};
+}
+
+IDispatch* MockArgDisp(const VARIANT& v) {
+    return v.vt == VT_DISPATCH ? v.pdispVal : nullptr;
+}
+
+void MockSetBool(VARIANT* out, bool value) {
+    if (out) {
+        out->vt = VT_BOOL;
+        out->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+    }
+}
+
+void MockSetI4(VARIANT* out, LONG value) {
+    if (out) {
+        out->vt = VT_I4;
+        out->lVal = value;
+    }
+}
+
+void MockSetR8(VARIANT* out, double value) {
+    if (out) {
+        out->vt = VT_R8;
+        out->dblVal = value;
+    }
+}
+
+void MockSetBstr(VARIANT* out, const std::string& value) {
+    if (out) {
+        out->vt = VT_BSTR;
+        out->bstrVal = SysAllocString(MockUtf8ToWide(value).c_str());
+    }
+}
+
+void MockSetDisp(VARIANT* out, IDispatch* ptr) {
+    if (out) {
+        out->vt = VT_DISPATCH;
+        out->pdispVal = ptr;
+        if (ptr) ptr->AddRef();
+    }
+}
+
+bool MockIsPropPut(WORD flags) {
+    return (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) != 0u;
+}
+
+HRESULT MockFillDoubleArray(DISPPARAMS* params, const std::vector<double>& values) {
+    if (!params || params->cArgs < 1) return E_INVALIDARG;
+    const VARIANT& arg = params->rgvarg[0];
+    if (arg.vt != (VT_BYREF | VT_ARRAY | VT_VARIANT) || !arg.pparray || !*arg.pparray) {
+        return E_INVALIDARG;
+    }
+    SAFEARRAY* sa = *arg.pparray;
+    LONG lo = 0;
+    LONG hi = -1;
+    if (FAILED(SafeArrayGetLBound(sa, 1, &lo)) || FAILED(SafeArrayGetUBound(sa, 1, &hi))) {
+        return E_FAIL;
+    }
+    VARIANT* data = nullptr;
+    if (FAILED(SafeArrayAccessData(sa, reinterpret_cast<void**>(&data)))) return E_FAIL;
+    const LONG capacity = hi - lo + 1;
+    LONG count = static_cast<LONG>(values.size());
+    if (count > capacity) count = capacity;
+    for (LONG i = 0; i < count; ++i) {
+        data[i].vt = VT_R8;
+        data[i].dblVal = values[static_cast<std::size_t>(i)];
+    }
+    SafeArrayUnaccessData(sa);
+    return S_OK;
+}
+
+class MockDispBase : public IDispatch {
+public:
+    MockDispBase() { ++g_mock_disp_alive; }
+    virtual ~MockDispBase() { --g_mock_disp_alive; }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDispatch)) {
+            *ppv = static_cast<IDispatch*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_count_; }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG r = --ref_count_;
+        if (r == 0u) delete this;
+        return r;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT* pctinfo) override {
+        if (pctinfo) *pctinfo = 0u;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo**) override { return E_NOTIMPL; }
+
+    HRESULT STDMETHODCALLTYPE GetIDsOfNames(
+        REFIID, LPOLESTR* rgszNames, UINT cNames, LCID, DISPID* rgDispId
+    ) override {
+        if (!rgszNames || !rgDispId || cNames == 0u) return E_INVALIDARG;
+        constexpr int kNameCount = static_cast<int>(kIdMockDispIdCount) - 1;
+        for (UINT i = 0u; i < cNames; ++i) {
+            int idx = 0;
+            for (; idx < kNameCount; ++idx) {
+                if (_wcsicmp(rgszNames[i], kMockDispNames[idx]) == 0) break;
+            }
+            if (idx == kNameCount) return DISP_E_UNKNOWNNAME;
+            rgDispId[i] = idx + 1;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(
+        DISPID dispIdMember, REFIID, LCID, WORD wFlags,
+        DISPPARAMS* pDispParams, VARIANT* pVarResult, EXCEPINFO*, UINT*
+    ) override {
+        if (pVarResult) VariantInit(pVarResult);
+        return InvokeMember(dispIdMember, wFlags, pDispParams, pVarResult);
+    }
+
+protected:
+    virtual HRESULT InvokeMember(
+        DISPID dispid, WORD flags, DISPPARAMS* params, VARIANT* result
+    ) = 0;
+
+private:
+    ULONG ref_count_ = 1u;
+};
+
+template <typename T>
+class MockPtr {
+public:
+    MockPtr() noexcept = default;
+
+    static MockPtr Adopt(T* p) noexcept {
+        MockPtr r;
+        r.p_ = p;
+        return r;
+    }
+
+    explicit MockPtr(T* p) noexcept : p_(p) { if (p_) p_->AddRef(); }
+    MockPtr(const MockPtr& other) noexcept : p_(other.p_) { if (p_) p_->AddRef(); }
+    MockPtr(MockPtr&& other) noexcept : p_(other.p_) { other.p_ = nullptr; }
+    ~MockPtr() { if (p_) p_->Release(); }
+
+    MockPtr& operator=(const MockPtr& other) noexcept {
+        if (this != &other) {
+            MockPtr tmp(other);
+            Swap(tmp);
+        }
+        return *this;
+    }
+
+    MockPtr& operator=(MockPtr&& other) noexcept {
+        if (this != &other) {
+            MockPtr tmp(std::move(other));
+            Swap(tmp);
+        }
+        return *this;
+    }
+
+    void Swap(MockPtr& other) noexcept {
+        T* const tmp = p_;
+        p_ = other.p_;
+        other.p_ = tmp;
+    }
+
+    void Reset() noexcept {
+        MockPtr tmp;
+        Swap(tmp);
+    }
+
+    T* Get() const noexcept { return p_; }
+    T* operator->() const noexcept { return p_; }
+
+private:
+    T* p_ = nullptr;
+};
+
+template <typename T, typename... Args>
+MockPtr<T> MakeMock(Args&&... args) {
+    return MockPtr<T>::Adopt(new T(std::forward<Args>(args)...));
+}
+
+class MockPropDisp : public MockDispBase {
+public:
+    std::string name;
+    std::string type_name;
+    std::string type_value;
+    std::string display_name;
+    MockPtr<MockDispBase> parent;
+    bool in_boolean_operation = false;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD, DISPPARAMS*, VARIANT* result) override {
+        switch (dispid) {
+            case kIdName: MockSetBstr(result, name); return S_OK;
+            case kIdDisplayName: MockSetBstr(result, display_name.empty() ? name : display_name); return S_OK;
+            case kIdTypeName: MockSetBstr(result, type_name); return S_OK;
+            case kIdType: MockSetBstr(result, type_value.empty() ? type_name : type_value); return S_OK;
+            case kIdParent: MockSetDisp(result, parent.Get()); return S_OK;
+            case kIdInBooleanOperation: MockSetBool(result, in_boolean_operation); return S_OK;
+            default: return DISP_E_UNKNOWNNAME;
+        }
+    }
+};
+
+class MockMeasurable final : public MockDispBase {
+public:
+    std::string geometry_name;
+    double length = 0.0;
+    std::vector<double> curve_points;
+    std::vector<double> plane;
+    std::vector<double> axis;
+    std::vector<double> points_on_axis;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD, DISPPARAMS* params, VARIANT* result) override {
+        switch (dispid) {
+            case kIdGeometryName: MockSetBstr(result, geometry_name); return S_OK;
+            case kIdLength: MockSetR8(result, length); return S_OK;
+            case kIdGetPointsOnCurve: return MockFillDoubleArray(params, curve_points);
+            case kIdGetPlane: return MockFillDoubleArray(params, plane);
+            case kIdGetAxis: return MockFillDoubleArray(params, axis);
+            case kIdGetPointsOnAxis: return MockFillDoubleArray(params, points_on_axis);
+            default: return DISP_E_UNKNOWNNAME;
+        }
+    }
+};
+
+class MockSpaWorkbench final : public MockDispBase {
+public:
+    std::map<std::string, MockPtr<MockMeasurable>> measurables;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD, DISPPARAMS* params, VARIANT* result) override {
+        if (dispid == kIdGetMeasurable && params && params->cArgs >= 1) {
+            if (auto* prop = dynamic_cast<MockPropDisp*>(MockArgDisp(params->rgvarg[0]))) {
+                const std::string key = prop->display_name.empty() ? prop->name : prop->display_name;
+                const auto it = measurables.find(key);
+                if (it != measurables.end()) MockSetDisp(result, it->second.Get());
+            }
+            return S_OK;
+        }
+        return DISP_E_UNKNOWNNAME;
+    }
+};
+
+class MockSelectedElement final : public MockDispBase {
+public:
+    std::string type_str;
+    std::string name;
+    std::string display_name;
+    MockPtr<MockDispBase> ref;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD, DISPPARAMS*, VARIANT* result) override {
+        switch (dispid) {
+            case kIdType: MockSetBstr(result, type_str); return S_OK;
+            case kIdTypeName: MockSetBstr(result, type_str); return S_OK;
+            case kIdName: MockSetBstr(result, name); return S_OK;
+            case kIdDisplayName: MockSetBstr(result, display_name); return S_OK;
+            case kIdSelectedElement: MockSetDisp(result, this); return S_OK;
+            case kIdValue:
+            case kIdReference: MockSetDisp(result, ref.Get()); return S_OK;
+            default: return DISP_E_UNKNOWNNAME;
+        }
+    }
+};
+
+class MockBodies final : public MockPropDisp {
+public:
+    std::vector<MockPtr<MockDispBase>> items;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD flags, DISPPARAMS* params, VARIANT* result) override {
+        if (dispid == kIdCount) {
+            MockSetI4(result, static_cast<LONG>(items.size()));
+            return S_OK;
+        }
+        if (dispid == kIdItem && params && params->cArgs >= 1) {
+            const VARIANT& arg = params->rgvarg[0];
+            if (arg.vt == VT_I4) {
+                const LONG idx = arg.lVal - 1;
+                if (idx >= 0 && idx < static_cast<LONG>(items.size())) {
+                    MockSetDisp(result, items[static_cast<std::size_t>(idx)].Get());
+                }
+            } else {
+                const std::string wanted = MockArgString(arg);
+                for (const auto& item : items) {
+                    if (auto* prop = dynamic_cast<MockPropDisp*>(item.Get())) {
+                        if (prop->name == wanted) {
+                            MockSetDisp(result, item.Get());
+                            break;
+                        }
+                    }
+                }
+            }
+            return S_OK;
+        }
+        return MockPropDisp::InvokeMember(dispid, flags, params, result);
+    }
+};
+
+class MockSelection final : public MockPropDisp {
+public:
+    std::vector<MockPtr<MockDispBase>> items;
+    std::vector<MockPtr<MockDispBase>> search_results;
+    std::vector<std::string> recorded_queries;
+    bool replace_on_search = true;
+    std::function<void(MockSelection*, const std::string&)> on_search;
+
+    void AddObject(IDispatch* obj) {
+        if (!obj) return;
+        if (auto* elem = dynamic_cast<MockSelectedElement*>(obj)) {
+            items.push_back(MockPtr<MockDispBase>(elem));
+        } else if (auto* prop = dynamic_cast<MockPropDisp*>(obj)) {
+            auto wrapper = MakeMock<MockSelectedElement>();
+            wrapper->type_str = prop->type_name;
+            wrapper->name = prop->name;
+            wrapper->display_name = prop->display_name;
+            wrapper->ref = MockPtr<MockDispBase>(prop);
+            items.push_back(MockPtr<MockDispBase>(wrapper.Get()));
+        }
+    }
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD flags, DISPPARAMS* params, VARIANT* result) override {
+        switch (dispid) {
+            case kIdCount:
+            case kIdCount2:
+                MockSetI4(result, static_cast<LONG>(items.size()));
+                return S_OK;
+            case kIdItem:
+            case kIdItem2:
+                if (params && params->cArgs >= 1 && params->rgvarg[0].vt == VT_I4) {
+                    const LONG idx = params->rgvarg[0].lVal - 1;
+                    if (idx >= 0 && idx < static_cast<LONG>(items.size())) {
+                        MockSetDisp(result, items[static_cast<std::size_t>(idx)].Get());
+                    }
+                }
+                return S_OK;
+            case kIdClear:
+                items.clear();
+                return S_OK;
+            case kIdAdd:
+                if (params && params->cArgs >= 1) AddObject(MockArgDisp(params->rgvarg[0]));
+                return S_OK;
+            case kIdSearch:
+                if (params && params->cArgs >= 1) {
+                    const std::string query = MockArgString(params->rgvarg[0]);
+                    recorded_queries.push_back(query);
+                    if (on_search) on_search(this, query);
+                    if (replace_on_search) items = search_results;
+                }
+                return S_OK;
+            default:
+                return MockPropDisp::InvokeMember(dispid, flags, params, result);
+        }
+    }
+};
+
+class MockPart final : public MockPropDisp {
+public:
+    MockPtr<MockBodies> bodies;
+    std::map<std::string, MockPtr<MockDispBase>> find_by_name;
+    std::map<std::string, MockPtr<MockDispBase>> brep_to_ref;
+    MockPtr<MockDispBase> last_brep_ctx;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD flags, DISPPARAMS* params, VARIANT* result) override {
+        if (dispid == kIdBodies || dispid == kIdShapes) {
+            MockSetDisp(result, bodies.Get());
+            return S_OK;
+        }
+        if (dispid == kIdFindObjectByName && params && params->cArgs >= 1) {
+            const auto it = find_by_name.find(MockArgString(params->rgvarg[0]));
+            if (it != find_by_name.end()) MockSetDisp(result, it->second.Get());
+            return S_OK;
+        }
+        if (dispid == kIdCreateReferenceFromBRepName && params && params->cArgs >= 2) {
+            const std::string brep = MockArgString(params->rgvarg[1]);
+            last_brep_ctx = MockPtr<MockDispBase>(
+                dynamic_cast<MockDispBase*>(MockArgDisp(params->rgvarg[0]))
+            );
+            if (brep.find("Pad.1;1") != std::string::npos) {
+                const auto it = brep_to_ref.find("Pad.1;1");
+                if (it != brep_to_ref.end()) MockSetDisp(result, it->second.Get());
+            }
+            return S_OK;
+        }
+        return MockPropDisp::InvokeMember(dispid, flags, params, result);
+    }
+};
+
+class MockDocument final : public MockPropDisp {
+public:
+    MockPtr<MockSelection> selection;
+    MockPtr<MockPart> part;
+    MockPtr<MockSpaWorkbench> spa;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD flags, DISPPARAMS* params, VARIANT* result) override {
+        if (dispid == kIdSelection) {
+            MockSetDisp(result, selection.Get());
+            return S_OK;
+        }
+        if (dispid == kIdPart) {
+            MockSetDisp(result, part.Get());
+            return S_OK;
+        }
+        if (dispid == kIdGetWorkbench) {
+            if (params && params->cArgs >= 1 && MockArgString(params->rgvarg[0]) == "SPAWorkbench") {
+                MockSetDisp(result, spa.Get());
+            }
+            return S_OK;
+        }
+        return MockPropDisp::InvokeMember(dispid, flags, params, result);
+    }
+};
+
+class MockApplication final : public MockDispBase {
+public:
+    MockPtr<MockDocument> doc;
+    bool hso_synchronized = true;
+    bool refresh_display = true;
+
+protected:
+    HRESULT InvokeMember(DISPID dispid, WORD flags, DISPPARAMS* params, VARIANT* result) override {
+        if (dispid == kIdActiveDocument) {
+            MockSetDisp(result, doc.Get());
+            return S_OK;
+        }
+        if (dispid == kIdGetWorkbenchId) {
+            MockSetBstr(result, "PartDesign");
+            return S_OK;
+        }
+        if (dispid == kIdHSOSynchronized || dispid == kIdRefreshDisplay) {
+            bool& slot = (dispid == kIdHSOSynchronized) ? hso_synchronized : refresh_display;
+            if (MockIsPropPut(flags) && params && params->cArgs >= 1) {
+                slot = params->rgvarg[0].boolVal != VARIANT_FALSE;
+            } else {
+                MockSetBool(result, slot);
+            }
+            return S_OK;
+        }
+        return DISP_E_UNKNOWNNAME;
+    }
+};
+
+} // namespace
+
+TEST_CASE("edge_com_scanner: Win32CatiaEdgeComPort::ReadSelectionSnapshot resolves solid body, reuses prev_snap, guards HybridBody collision, and rejects non-solid edges") {
+    const std::string kEdgeDn =
+        "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;1);None:();Cf11:());"
+        "None:(Limits1:();Limits2:());Cf11:());Pad.1_ResultOUT;Z0;G3563)";
+    CHECK(g_mock_disp_alive == 0);
+    {
+        auto provider = std::make_unique<ScannerMockProcessProvider>();
+        provider->instances.push_back(MakeTestInstance(1001u, 100u, 0x1001u));
+        provider->hwnd_to_pid[0x1001u] = 1001u;
+        auto backend = std::make_unique<ScannerMockComBackend>();
+        auto* backend_ptr = backend.get();
+        catia::CatiaPlatform platform(
+            std::move(provider),
+            std::move(backend),
+            std::make_unique<ScannerMockPowerInputSender>()
+        );
+        REQUIRE(platform.Configure(MakeBifrostConfig()));
+        edge::Win32CatiaEdgeComPort port(platform);
+
+        auto app = MakeMock<MockApplication>();
+        auto doc = MakeMock<MockDocument>();
+        auto part = MakeMock<MockPart>();
+        auto sel = MakeMock<MockSelection>();
+        auto bodies = MakeMock<MockBodies>();
+        auto spa = MakeMock<MockSpaWorkbench>();
+        auto body = MakeMock<MockPropDisp>();
+        auto body2 = MakeMock<MockPropDisp>();
+        auto hybrid = MakeMock<MockPropDisp>();
+        auto pad = MakeMock<MockPropDisp>();
+        auto edge_ref = MakeMock<MockPropDisp>();
+        auto elem = MakeMock<MockSelectedElement>();
+        auto measurable = MakeMock<MockMeasurable>();
+
+        backend_ptr->fake_app_ptr = app.Get();
+        app->doc = MockPtr<MockDocument>(doc.Get());
+        doc->name = "Part1";
+        doc->selection = MockPtr<MockSelection>(sel.Get());
+        doc->part = MockPtr<MockPart>(part.Get());
+        doc->spa = MockPtr<MockSpaWorkbench>(spa.Get());
+        part->bodies = MockPtr<MockBodies>(bodies.Get());
+        bodies->items.push_back(MockPtr<MockDispBase>(body.Get()));
+
+        body->name = "PartBody";
+        body->type_name = "Body";
+        body->in_boolean_operation = false;
+        body2->name = "Body.2";
+        body2->type_name = "Body";
+        body2->in_boolean_operation = false;
+        hybrid->name = "PartBody";
+        hybrid->type_name = "HybridBody";
+        pad->name = "Pad.1";
+        pad->type_name = "Pad";
+        pad->parent = MockPtr<MockDispBase>(body.Get());
+        part->find_by_name["Pad.1"] = MockPtr<MockDispBase>(pad.Get());
+
+        edge_ref->name = "Pad.1_ResultOUT";
+        edge_ref->display_name = kEdgeDn;
+        edge_ref->type_name = "RectilinearTriDimFeatEdge";
+        edge_ref->parent = MockPtr<MockDispBase>(pad.Get());
+        elem->type_str = "RectilinearTriDimFeatEdge";
+        elem->name = edge_ref->name;
+        elem->display_name = kEdgeDn;
+        elem->ref = MockPtr<MockDispBase>(edge_ref.Get());
+        sel->items.push_back(MockPtr<MockDispBase>(elem.Get()));
+
+        measurable->geometry_name = "Line";
+        measurable->length = 10.0;
+        measurable->curve_points = {0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 10.0, 0.0, 0.0};
+        spa->measurables[kEdgeDn] = MockPtr<MockMeasurable>(measurable.Get());
+
+        const edge::SelectionSnapshot snap = port.ReadSelectionSnapshot(0x1001u, false, nullptr);
+        REQUIRE(snap.ok);
+        CHECK(snap.is_single_edge);
+        REQUIRE(snap.seed.has_value());
+        CHECK(snap.seed->body_key == "PartBody");
+        CHECK(snap.seed->len == doctest::Approx(10.0));
+        CHECK_FALSE(snap.raw_dn_sig.empty());
+
+        const edge::SelectionSnapshot snap2 = port.ReadSelectionSnapshot(0x1001u, false, &snap);
+        CHECK(snap2.ok);
+        CHECK(snap2.reused);
+
+        part->find_by_name.clear();
+        bodies->items.push_back(MockPtr<MockDispBase>(body2.Get()));
+        edge_ref->parent = MockPtr<MockDispBase>(hybrid.Get());
+        const edge::SelectionSnapshot snap_hb = port.ReadSelectionSnapshot(0x1001u, false, nullptr);
+        CHECK(snap_hb.ok);
+        REQUIRE(snap_hb.seed.has_value());
+        CHECK(snap_hb.seed->body_key.empty());
+
+        elem->type_str = "MonoDimFeatEdge";
+        edge_ref->type_name = "MonoDimFeatEdge";
+        const edge::SelectionSnapshot snap_wire = port.ReadSelectionSnapshot(0x1001u, false, nullptr);
+        CHECK_FALSE(snap_wire.ok);
+        CHECK(snap_wire.reason == "NON_SOLID_EDGE");
+    }
+    CHECK(g_mock_disp_alive == 0);
+}
+
+TEST_CASE("edge_com_scanner: Win32CatiaEdgeComPort::ScanBodyEdges enforces strict ,sel queries, filters non-solid/border edges, and restores state") {
+    CHECK(g_mock_disp_alive == 0);
+    {
+        auto provider = std::make_unique<ScannerMockProcessProvider>();
+        provider->instances.push_back(MakeTestInstance(1001u, 100u, 0x1001u));
+        provider->hwnd_to_pid[0x1001u] = 1001u;
+        auto backend = std::make_unique<ScannerMockComBackend>();
+        auto* backend_ptr = backend.get();
+        catia::CatiaPlatform platform(
+            std::move(provider),
+            std::move(backend),
+            std::make_unique<ScannerMockPowerInputSender>()
+        );
+        REQUIRE(platform.Configure(MakeBifrostConfig()));
+        edge::Win32CatiaEdgeComPort port(platform);
+
+        auto app = MakeMock<MockApplication>();
+        auto doc = MakeMock<MockDocument>();
+        auto part = MakeMock<MockPart>();
+        auto sel = MakeMock<MockSelection>();
+        auto bodies = MakeMock<MockBodies>();
+        auto spa = MakeMock<MockSpaWorkbench>();
+        auto body = MakeMock<MockPropDisp>();
+        auto pad = MakeMock<MockPropDisp>();
+
+        backend_ptr->fake_app_ptr = app.Get();
+        app->hso_synchronized = true;
+        app->refresh_display = true;
+        app->doc = MockPtr<MockDocument>(doc.Get());
+        doc->name = "Part1";
+        doc->selection = MockPtr<MockSelection>(sel.Get());
+        doc->part = MockPtr<MockPart>(part.Get());
+        doc->spa = MockPtr<MockSpaWorkbench>(spa.Get());
+        part->bodies = MockPtr<MockBodies>(bodies.Get());
+        bodies->items.push_back(MockPtr<MockDispBase>(body.Get()));
+        body->name = "PartBody";
+        body->type_name = "Body";
+        body->in_boolean_operation = false;
+        pad->name = "Pad.1";
+        pad->type_name = "Pad";
+        pad->parent = MockPtr<MockDispBase>(body.Get());
+
+        auto make_edge = [&](const std::string& dn, const std::string& type, double len) {
+            auto ref = MakeMock<MockPropDisp>();
+            ref->name = dn;
+            ref->display_name = dn;
+            ref->type_name = type;
+            ref->type_value = type;
+            ref->parent = MockPtr<MockDispBase>(pad.Get());
+            auto m = MakeMock<MockMeasurable>();
+            m->geometry_name = "Line";
+            m->length = len;
+            m->curve_points = {0.0, 0.0, 0.0, len * 0.5, 0.0, 0.0, len, 0.0, 0.0};
+            spa->measurables[dn] = MockPtr<MockMeasurable>(m.Get());
+            auto elem = MakeMock<MockSelectedElement>();
+            elem->type_str = type;
+            elem->name = dn;
+            elem->display_name = dn;
+            elem->ref = MockPtr<MockDispBase>(ref.Get());
+            return elem;
+        };
+
+        auto backup = make_edge(
+            "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;0);None:();Cf11:());None:());Pad.1_ResultOUT;Z0;G3563)",
+            "RectilinearTriDimFeatEdge",
+            10.0
+        );
+        sel->items.push_back(MockPtr<MockDispBase>(backup.Get()));
+        sel->search_results = {
+            MockPtr<MockDispBase>(make_edge(
+                "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;1);None:();Cf11:());None:());Pad.1_ResultOUT;Z0;G3563)",
+                "RectilinearTriDimFeatEdge",
+                10.0
+            ).Get()),
+            MockPtr<MockDispBase>(make_edge(
+                "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;2);None:();Cf11:());None:());Pad.1_ResultOUT;Z0;G3563)",
+                "RectilinearTriDimFeatEdge",
+                8.0
+            ).Get()),
+            MockPtr<MockDispBase>(make_edge(
+                "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;3);None:();Cf11:());None:());Pad.1_ResultOUT;Z0;G3563)",
+                "MonoDimFeatEdge",
+                5.0
+            ).Get()),
+            MockPtr<MockDispBase>(make_edge(
+                "Selection_BorderREdge:(Edge:(Face:(Brp:(Pad.1;4);None:();Cf11:());None:());Pad.1_ResultOUT;Z0;G3563)",
+                "TriDimFeatEdge",
+                5.0
+            ).Get()),
+            MockPtr<MockDispBase>(make_edge(
+                "Selection_WireREdge:(Edge:(Face:(Brp:(Pad.1;5);None:();Cf11:());None:());Pad.1_ResultOUT;Z0;G3563)",
+                "TriDimFeatEdge",
+                5.0
+            ).Get()),
+            MockPtr<MockDispBase>(make_edge(
+                "Selection_REdge:(Edge:(Face:(Brp:(Pad.2;6);None:();Cf11:());None:());Pad.2_ResultOUT;Z0;G3563)",
+                "RectilinearTriDimFeatEdge",
+                6.0
+            ).Get()),
+        };
+
+        edge::EdgeRecord seed;
+        seed.body_key = "PartBody";
+        seed.result_tag = "Pad.1_ResultOUT";
+        seed.display_name = backup->display_name;
+
+        edge::ScanOptions opts;
+        opts.scan_mode = "body";
+        opts.max_edges = 2500;
+        opts.max_ms = 3500.0;
+        opts.scoped_edge_queries = {
+            "Topology.Edge,in,sel",
+            "Topology.Edge,all,sel",
+            "Topology.Edge,in"
+        };
+
+        const edge::PortScanOutput out = port.ScanBodyEdges(0x1001u, seed, opts);
+        REQUIRE_FALSE(sel->recorded_queries.empty());
+        for (const auto& q : sel->recorded_queries) {
+            CHECK(q.find(",in") == std::string::npos);
+            CHECK(q.find(",all") == std::string::npos);
+            REQUIRE(q.size() >= 4u);
+            CHECK(q.compare(q.size() - 4u, 4u, ",sel") == 0);
+        }
+        CHECK(out.scan.ok);
+        CHECK(out.scan.edges.size() == 2u);
+        CHECK(app->hso_synchronized);
+        CHECK(app->refresh_display);
+        REQUIRE(sel->items.size() == 1u);
+        {
+            auto* restored = dynamic_cast<MockSelectedElement*>(sel->items[0].Get());
+            REQUIRE(restored != nullptr);
+            CHECK(restored->display_name == backup->display_name);
+        }
+
+        sel->recorded_queries.clear();
+        sel->search_results.clear();
+        const edge::PortScanOutput out_fail = port.ScanBodyEdges(0x1001u, seed, opts);
+        CHECK_FALSE(out_fail.scan.ok);
+        CHECK(out_fail.scan.reason == "BODY_SEARCH_FAILED");
+        CHECK(app->hso_synchronized);
+        CHECK(app->refresh_display);
+        REQUIRE(sel->items.size() == 1u);
+        {
+            auto* restored = dynamic_cast<MockSelectedElement*>(sel->items[0].Get());
+            REQUIRE(restored != nullptr);
+            CHECK(restored->display_name == backup->display_name);
+        }
+    }
+    CHECK(g_mock_disp_alive == 0);
+}
+
+TEST_CASE("edge_com_scanner: Win32CatiaEdgeComPort::EnsureFaceGeoms resolves Step 1 BRep direct and Step 2 ,sel fallback") {
+    const std::string kEdgeDn =
+        "Selection_REdge:(Edge:(Face:(Brp:(Pad.1;1);None:();Cf11:());"
+        "Face:(Brp:(Pad.1;2);None:();Cf11:());None:(Limits1:();Limits2:());Cf11:());"
+        "Pad.1_ResultOUT;Z0;G3563)";
+    CHECK(g_mock_disp_alive == 0);
+    {
+        auto provider = std::make_unique<ScannerMockProcessProvider>();
+        provider->instances.push_back(MakeTestInstance(1001u, 100u, 0x1001u));
+        provider->hwnd_to_pid[0x1001u] = 1001u;
+        auto backend = std::make_unique<ScannerMockComBackend>();
+        auto* backend_ptr = backend.get();
+        catia::CatiaPlatform platform(
+            std::move(provider),
+            std::move(backend),
+            std::make_unique<ScannerMockPowerInputSender>()
+        );
+        REQUIRE(platform.Configure(MakeBifrostConfig()));
+        edge::Win32CatiaEdgeComPort port(platform);
+
+        auto app = MakeMock<MockApplication>();
+        auto doc = MakeMock<MockDocument>();
+        auto part = MakeMock<MockPart>();
+        auto sel = MakeMock<MockSelection>();
+        auto bodies = MakeMock<MockBodies>();
+        auto spa = MakeMock<MockSpaWorkbench>();
+        auto body = MakeMock<MockPropDisp>();
+        auto ref1 = MakeMock<MockPropDisp>();
+        auto ref2 = MakeMock<MockPropDisp>();
+        auto m1 = MakeMock<MockMeasurable>();
+        auto m2 = MakeMock<MockMeasurable>();
+        auto edge_ref = MakeMock<MockPropDisp>();
+        auto backup = MakeMock<MockSelectedElement>();
+        auto face_elem = MakeMock<MockSelectedElement>();
+
+        backend_ptr->fake_app_ptr = app.Get();
+        app->hso_synchronized = true;
+        app->refresh_display = true;
+        app->doc = MockPtr<MockDocument>(doc.Get());
+        doc->name = "Part1";
+        doc->selection = MockPtr<MockSelection>(sel.Get());
+        doc->part = MockPtr<MockPart>(part.Get());
+        doc->spa = MockPtr<MockSpaWorkbench>(spa.Get());
+        part->bodies = MockPtr<MockBodies>(bodies.Get());
+        bodies->items.push_back(MockPtr<MockDispBase>(body.Get()));
+        body->name = "PartBody";
+        body->type_name = "Body";
+        body->in_boolean_operation = false;
+
+        const std::string kFace1Key = "Brp:(Pad.1;1)";
+        const std::string kFace2Key = "Brp:(Pad.1;2)";
+        const std::string kFace2Dn =
+            "Selection_RSur:(Face:(Brp:(Pad.1;2);None:();Cf11:());Pad.1_ResultOUT;Z0;G3563)";
+
+        ref1->name = "Pad.1;1";
+        ref1->display_name = "Pad.1;1";
+        ref2->name = "Pad.1;2";
+        ref2->display_name = kFace2Dn;
+        part->brep_to_ref["Pad.1;1"] = MockPtr<MockDispBase>(ref1.Get());
+
+        m1->geometry_name = "Plane";
+        m1->plane = {1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+        spa->measurables["Pad.1;1"] = MockPtr<MockMeasurable>(m1.Get());
+        m2->geometry_name = "Cylinder";
+        m2->axis = {0.0, 0.0, 1.0};
+        m2->points_on_axis = {10.0, 20.0, 0.0, 10.0, 20.0, 50.0};
+        spa->measurables[kFace2Dn] = MockPtr<MockMeasurable>(m2.Get());
+
+        edge_ref->name = "Pad.1_ResultOUT";
+        edge_ref->display_name = kEdgeDn;
+        edge_ref->type_name = "RectilinearTriDimFeatEdge";
+        backup->type_str = "RectilinearTriDimFeatEdge";
+        backup->name = edge_ref->name;
+        backup->display_name = kEdgeDn;
+        backup->ref = MockPtr<MockDispBase>(edge_ref.Get());
+        sel->items.push_back(MockPtr<MockDispBase>(backup.Get()));
+
+        face_elem->type_str = "TriDimFeatFace";
+        face_elem->display_name = kFace2Dn;
+        face_elem->ref = MockPtr<MockDispBase>(ref2.Get());
+        sel->on_search = [&](MockSelection* s, const std::string&) {
+            s->search_results.clear();
+            s->search_results.push_back(MockPtr<MockDispBase>(face_elem.Get()));
+        };
+
+        edge::EdgeRecord target;
+        target.body_key = "PartBody";
+        target.result_tag = "Pad.1_ResultOUT";
+        target.display_name = kEdgeDn;
+
+        edge::FaceFetchOptions opts;
+        opts.scoped_face_queries = {"Topology.Face,sel"};
+
+        const edge::PortFaceOutput out1 = port.EnsureFaceGeoms(
+            0x1001u, {target}, {kFace1Key}, opts
+        );
+        REQUIRE(out1.ok);
+        REQUIRE(out1.resolved.count(kFace1Key) == 1u);
+        CHECK(out1.resolved.at(kFace1Key).kind == "plane");
+        CHECK(out1.resolved.at(kFace1Key).normal.z == doctest::Approx(1.0));
+        CHECK(sel->recorded_queries.empty());
+
+        const edge::PortFaceOutput out2 = port.EnsureFaceGeoms(
+            0x1001u, {target}, {kFace1Key, kFace2Key}, opts
+        );
+        REQUIRE(out2.ok);
+        REQUIRE_FALSE(sel->recorded_queries.empty());
+        for (const auto& q : sel->recorded_queries) {
+            CHECK(q.compare(q.size() - 4u, 4u, ",sel") == 0);
+        }
+        REQUIRE(out2.resolved.count(kFace1Key) == 1u);
+        REQUIRE(out2.resolved.count(kFace2Key) == 1u);
+        CHECK(out2.resolved.at(kFace1Key).kind == "plane");
+        CHECK(out2.resolved.at(kFace1Key).normal.z == doctest::Approx(1.0));
+        CHECK(out2.resolved.at(kFace2Key).kind == "cylinder");
+        CHECK(out2.resolved.at(kFace2Key).axis.z == doctest::Approx(1.0));
+        CHECK(out2.resolved.at(kFace2Key).origin.x == doctest::Approx(10.0));
+        CHECK(out2.resolved.at(kFace2Key).origin.y == doctest::Approx(20.0));
+        CHECK(out2.resolved.at(kFace2Key).origin.z == doctest::Approx(0.0));
+        CHECK(app->hso_synchronized);
+        CHECK(app->refresh_display);
+        REQUIRE(sel->items.size() == 1u);
+        {
+            auto* restored = dynamic_cast<MockSelectedElement*>(sel->items[0].Get());
+            REQUIRE(restored != nullptr);
+            CHECK(restored->display_name == backup->display_name);
+        }
+    }
+    CHECK(g_mock_disp_alive == 0);
+}
+
+TEST_CASE("edge_com_scanner: Win32CatiaEdgeComPort::ApplySelection handles replace, append, and NO_MATCHING_EDGES restore") {
+    CHECK(g_mock_disp_alive == 0);
+    {
+        auto provider = std::make_unique<ScannerMockProcessProvider>();
+        provider->instances.push_back(MakeTestInstance(1001u, 100u, 0x1001u));
+        provider->hwnd_to_pid[0x1001u] = 1001u;
+        auto backend = std::make_unique<ScannerMockComBackend>();
+        auto* backend_ptr = backend.get();
+        catia::CatiaPlatform platform(
+            std::move(provider),
+            std::move(backend),
+            std::make_unique<ScannerMockPowerInputSender>()
+        );
+        REQUIRE(platform.Configure(MakeBifrostConfig()));
+        edge::Win32CatiaEdgeComPort port(platform);
+
+        auto app = MakeMock<MockApplication>();
+        auto doc = MakeMock<MockDocument>();
+        auto part = MakeMock<MockPart>();
+        auto sel = MakeMock<MockSelection>();
+        auto bodies = MakeMock<MockBodies>();
+        auto spa = MakeMock<MockSpaWorkbench>();
+        auto body = MakeMock<MockPropDisp>();
+        auto pad = MakeMock<MockPropDisp>();
+
+        backend_ptr->fake_app_ptr = app.Get();
+        app->hso_synchronized = true;
+        app->refresh_display = true;
+        app->doc = MockPtr<MockDocument>(doc.Get());
+        doc->name = "Part1";
+        doc->selection = MockPtr<MockSelection>(sel.Get());
+        doc->part = MockPtr<MockPart>(part.Get());
+        doc->spa = MockPtr<MockSpaWorkbench>(spa.Get());
+        part->bodies = MockPtr<MockBodies>(bodies.Get());
+        bodies->items.push_back(MockPtr<MockDispBase>(body.Get()));
+        body->name = "PartBody";
+        body->type_name = "Body";
+        body->in_boolean_operation = false;
+        pad->name = "Pad.1";
+        pad->type_name = "Pad";
+        pad->parent = MockPtr<MockDispBase>(body.Get());
+
+        auto make_edge = [&](const std::string& dn, double len) {
+            auto ref = MakeMock<MockPropDisp>();
+            ref->name = dn;
+            ref->display_name = dn;
+            ref->type_name = "RectilinearTriDimFeatEdge";
+            ref->parent = MockPtr<MockDispBase>(pad.Get());
+            auto m = MakeMock<MockMeasurable>();
+            m->geometry_name = "Line";
+            m->length = len;
+            m->curve_points = {0.0, 0.0, 0.0, len * 0.5, 0.0, 0.0, len, 0.0, 0.0};
+            spa->measurables[dn] = MockPtr<MockMeasurable>(m.Get());
+            auto elem = MakeMock<MockSelectedElement>();
+            elem->type_str = "RectilinearTriDimFeatEdge";
+            elem->name = dn;
+            elem->display_name = dn;
+            elem->ref = MockPtr<MockDispBase>(ref.Get());
+            return elem;
+        };
+
+        auto backup = make_edge("Selection_REdge:(Backup;Pad.1_ResultOUT)", 10.0);
+        auto t1 = make_edge("Selection_REdge:(TargetA;Pad.1_ResultOUT)", 7.0);
+        auto t2 = make_edge("Selection_REdge:(TargetB;Pad.1_ResultOUT)", 9.0);
+        const std::vector<std::string> kQueries = {"Topology.Edge,sel"};
+
+        sel->items.push_back(MockPtr<MockDispBase>(backup.Get()));
+        std::vector<MockPtr<MockDispBase>> catalog = {
+            MockPtr<MockDispBase>(backup.Get()),
+            MockPtr<MockDispBase>(t1.Get()),
+            MockPtr<MockDispBase>(t2.Get()),
+        };
+        sel->on_search = [&](MockSelection* s, const std::string&) {
+            s->search_results = catalog;
+        };
+
+        const edge::ApplySelectionResult r1 = port.ApplySelection(
+            0x1001u, "PartBody", {t1->display_name, t2->display_name}, false, kQueries
+        );
+        CHECK(r1.ok);
+        CHECK(r1.applied_count == 2);
+        REQUIRE(sel->items.size() == 2u);
+        CHECK(app->hso_synchronized);
+        CHECK(app->refresh_display);
+
+        sel->items.clear();
+        sel->items.push_back(MockPtr<MockDispBase>(backup.Get()));
+        const edge::ApplySelectionResult r2 = port.ApplySelection(
+            0x1001u, "PartBody", {t1->display_name}, true, kQueries
+        );
+        CHECK(r2.ok);
+        CHECK(r2.applied_count == 1);
+        REQUIRE(sel->items.size() == 2u);
+        CHECK(app->hso_synchronized);
+        CHECK(app->refresh_display);
+
+        sel->items.clear();
+        sel->items.push_back(MockPtr<MockDispBase>(backup.Get()));
+        sel->on_search = [&](MockSelection* s, const std::string&) {
+            s->search_results.clear();
+            s->search_results.push_back(MockPtr<MockDispBase>(backup.Get()));
+        };
+        const edge::ApplySelectionResult r3 = port.ApplySelection(
+            0x1001u, "PartBody", {"Selection_REdge:(Missing;NoResult)"}, false, kQueries
+        );
+        CHECK_FALSE(r3.ok);
+        CHECK(r3.reason == "NO_MATCHING_EDGES");
+        REQUIRE(sel->items.size() == 1u);
+        {
+            auto* restored = dynamic_cast<MockSelectedElement*>(sel->items[0].Get());
+            REQUIRE(restored != nullptr);
+            CHECK(restored->display_name == backup->display_name);
+        }
+        CHECK(app->hso_synchronized);
+        CHECK(app->refresh_display);
+    }
+    CHECK(g_mock_disp_alive == 0);
+}

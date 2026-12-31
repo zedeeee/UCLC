@@ -23,6 +23,7 @@ from .win32_mem import (
     get_root_hwnd,
     get_window_class,
     get_window_pid,
+    get_window_rect,
 )
 
 # WinEvent constants
@@ -122,6 +123,22 @@ class _KBDLLHOOKSTRUCT(ctypes.Structure):
 
 _USER32: Any = None
 _USER32_LOCK = threading.Lock()
+_KERNEL32: Any = None
+_KERNEL32_LOCK = threading.Lock()
+
+
+def _get_kernel32() -> Any:
+    global _KERNEL32
+    if _KERNEL32 is not None:
+        return _KERNEL32
+    with _KERNEL32_LOCK:
+        if _KERNEL32 is not None:
+            return _KERNEL32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = ctypes.c_uint32
+        _KERNEL32 = kernel32
+    return _KERNEL32
 
 
 def _get_user32() -> Any:
@@ -196,9 +213,6 @@ def _get_user32() -> Any:
             ctypes.c_ssize_t,
         ]
         user32.PostThreadMessageW.restype = ctypes.c_int
-
-        user32.GetCurrentThreadId.argtypes = []
-        user32.GetCurrentThreadId.restype = ctypes.c_uint32
 
         user32.GetWindowThreadProcessId.argtypes = [
             ctypes.c_void_p,
@@ -275,6 +289,7 @@ class CatiaMenuMonitor:
         self._menu_source_locked = ""
         self._root_hwnd = 0
         self._last_snapshot: tuple[int, Any] | None = None
+        self._last_menu_rect: tuple[int, tuple[int, int, int, int]] | None = None
         self._last_hover_key: tuple[int, int] = (0, 0)
         self._last_hover_ts = 0
 
@@ -372,6 +387,7 @@ class CatiaMenuMonitor:
             self._menu_source_locked = ""
             self._root_hwnd = 0
             self._last_snapshot = None
+            self._last_menu_rect = None
             self._last_hover_key = (0, 0)
             self._last_hover_ts = 0
             self._win_event_hooks = []
@@ -387,7 +403,12 @@ class CatiaMenuMonitor:
             msg = wintypes.MSG()
             # Create the thread message queue before stop() can post to it.
             user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
-            tid = _as_int(user32.GetCurrentThreadId())
+            kernel32 = _get_kernel32()
+            tid = (
+                _as_int(kernel32.GetCurrentThreadId())
+                if kernel32 is not None
+                else 0
+            )
             with self._state_lock:
                 self._running = True
                 self._pump_tid = tid
@@ -744,8 +765,12 @@ class CatiaMenuMonitor:
                     with self._state_lock:
                         self._root_hwnd = root
             elif event_id in (EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTION):
+                if child_int <= 0:
+                    return
                 if self._window_class(hwnd_int) != MENU_WINDOW_CLASS:
                     return
+                with self._state_lock:
+                    self._menu_active = True
                 self._handle_hover_event(hwnd_int, child_int, pid, now_ms)
             elif event_id == EVENT_SYSTEM_MENUEND:
                 with self._state_lock:
@@ -804,7 +829,14 @@ class CatiaMenuMonitor:
     def _handle_hover_event(
         self, hwnd: int, id_child: int, pid: int, now_ms: int
     ) -> None:
+        rect = None
+        try:
+            rect = get_window_rect(int(hwnd))
+        except Exception:
+            rect = None
         with self._state_lock:
+            if rect is not None:
+                self._last_menu_rect = (now_ms, rect)
             same_key = (hwnd, id_child) == self._last_hover_key
             if same_key and (now_ms - self._last_hover_ts) < HOVER_DEDUPE_MS:
                 self._stats["deduped_hovers"] = (
@@ -853,50 +885,85 @@ class CatiaMenuMonitor:
             source_locked = self._menu_source_locked
             root = self._root_hwnd
             snapshot = self._last_snapshot
+            last_menu_rect = self._last_menu_rect
 
-        if not enter and recorded_click is not None:
+        retention = self.snapshot_retention_ms
+
+        def snapshot_fresh(ts: Any) -> bool:
+            try:
+                age = now_ms - int(ts)
+            except (TypeError, ValueError):
+                return False
+            return 0 <= age <= retention
+
+        if enter:
+            result = None
+            if snapshot is not None:
+                snapshot_ts, snapshot_result = snapshot
+                if snapshot_fresh(snapshot_ts):
+                    result = snapshot_result
+            if result is not None:
+                self._dispatch_event("click", result)
+            return
+
+        if recorded_click is not None:
             pos = recorded_click
         else:
             pos = self._cursor_pos()
         if pos is None:
-            pos = recorded_click
+            return
 
+        x, y = int(pos[0]), int(pos[1])
         result = None
-        fresh_used = False
-        if pos is not None:
-            x, y = int(pos[0]), int(pos[1])
-            menu_hwnd = self._window_from_point(x, y)
-            if menu_hwnd and self._window_class(menu_hwnd) == MENU_WINDOW_CLASS:
-                pid = self._pid_for_hwnd(menu_hwnd)
-                if self._is_cnext_pid(pid):
-                    fresh_used = True
-                    source = source_locked or classify_menu_source(
-                        last_r, now_ms, self.rbutton_window_ms
-                    )
-                    if not root:
-                        root = self._capture_root_hwnd(menu_hwnd, None)
-                        if root:
-                            with self._state_lock:
-                                self._root_hwnd = root
-                    result = self._inspect_menu(
-                        pid,
-                        menu_hwnd,
-                        id_child=0,
-                        screen_x=x,
-                        screen_y=y,
-                        source=source,
-                        root_hwnd=root,
-                    )
-                    if result is not None:
-                        snapshot_ts = _now_ms()
-                        with self._state_lock:
-                            self._last_snapshot = (snapshot_ts, result)
-
-        if not fresh_used and result is None and snapshot is not None:
-            snapshot_ts, snapshot_result = snapshot
-            age = now_ms - int(snapshot_ts)
-            if 0 <= age <= self.snapshot_retention_ms:
-                result = snapshot_result
+        menu_hwnd = self._window_from_point(x, y)
+        is_menu = bool(
+            menu_hwnd and self._window_class(menu_hwnd) == MENU_WINDOW_CLASS
+        )
+        menu_pid = self._pid_for_hwnd(menu_hwnd) if is_menu else 0
+        if is_menu and self._is_cnext_pid(menu_pid):
+            source = source_locked or classify_menu_source(
+                last_r, now_ms, self.rbutton_window_ms
+            )
+            if not root:
+                root = self._capture_root_hwnd(menu_hwnd, None)
+                if root:
+                    with self._state_lock:
+                        self._root_hwnd = root
+            inspected = self._inspect_menu(
+                menu_pid,
+                menu_hwnd,
+                id_child=0,
+                screen_x=x,
+                screen_y=y,
+                source=source,
+                root_hwnd=root,
+            )
+            result = inspected
+            if inspected is not None and getattr(inspected, "ok", False):
+                snapshot_ts = _now_ms()
+                with self._state_lock:
+                    self._last_snapshot = (snapshot_ts, inspected)
+            elif snapshot is not None:
+                snapshot_ts, snapshot_result = snapshot
+                if snapshot_fresh(snapshot_ts) and getattr(
+                    snapshot_result, "ok", False
+                ):
+                    result = snapshot_result
+        else:
+            if snapshot is not None and last_menu_rect is not None:
+                snapshot_ts, snapshot_result = snapshot
+                rect_ts, rect = last_menu_rect
+                try:
+                    left, top, right, bottom = rect
+                    inside = left <= x <= right and top <= y <= bottom
+                except (TypeError, ValueError):
+                    inside = False
+                if (
+                    snapshot_fresh(snapshot_ts)
+                    and snapshot_fresh(rect_ts)
+                    and inside
+                ):
+                    result = snapshot_result
 
         if result is not None:
             self._dispatch_event("click", result)

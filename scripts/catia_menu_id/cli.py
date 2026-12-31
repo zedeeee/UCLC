@@ -116,6 +116,58 @@ def _object_to_dict(obj: Any) -> dict:
         return {}
 
 
+def _merge_abi_profiles_with_resolver(
+    abi_profiles: Any, resolver: Any
+) -> list[dict]:
+    profiles: list[dict] = []
+    for entry in abi_profiles or []:
+        if isinstance(entry, dict):
+            profiles.append(entry)
+        else:
+            converted = _object_to_dict(entry)
+            if converted:
+                profiles.append(converted)
+    try:
+        cache = getattr(resolver, "_profile_cache", None)
+    except Exception:
+        cache = None
+    if not isinstance(cache, dict):
+        return profiles
+    seen_pids: set[int] = set()
+    for entry in profiles:
+        if not isinstance(entry, dict) or "pid" not in entry:
+            continue
+        try:
+            seen_pids.add(int(entry.get("pid")))
+        except (TypeError, ValueError):
+            continue
+    for pid, cached in list(cache.items()):
+        try:
+            pid_int = int(pid)
+        except (TypeError, ValueError):
+            continue
+        if pid_int in seen_pids:
+            continue
+        data: dict = {}
+        to_dict = getattr(cached, "to_dict", None)
+        if callable(to_dict):
+            try:
+                converted = to_dict()
+                if isinstance(converted, dict):
+                    data = converted
+            except Exception:
+                data = {}
+        if not data:
+            data = _object_to_dict(cached)
+        if not isinstance(data, dict) or not data:
+            continue
+        if "pid" not in data:
+            data["pid"] = pid_int
+        profiles.append(data)
+        seen_pids.add(pid_int)
+    return profiles
+
+
 def _safe_cnext_pids() -> list[int]:
     try:
         pids = list_cnext_pids()
@@ -502,6 +554,44 @@ def _subscriber_keys(ev: dict) -> list[str]:
     return keys
 
 
+def _non_matched_subscriber_keys(ev: dict) -> list[str]:
+    subs = ev.get("subscribers")
+    keys: list[str] = []
+    if isinstance(subs, dict):
+        for key, value in subs.items():
+            if isinstance(value, dict):
+                if value.get("matched_rep") is True:
+                    continue
+            else:
+                try:
+                    if getattr(value, "matched_rep", False) is True:
+                        continue
+                except Exception:
+                    pass
+            key_text = str(key)
+            if isinstance(value, str) and value.strip():
+                keys.append(f"{key_text}!{value.strip()}")
+            else:
+                keys.append(key_text)
+        return keys
+    if not isinstance(subs, (list, tuple, set)):
+        return keys
+    for sub in subs:
+        if isinstance(sub, dict):
+            if sub.get("matched_rep") is True:
+                continue
+        else:
+            try:
+                if getattr(sub, "matched_rep", False) is True:
+                    continue
+            except Exception:
+                pass
+        key = _subscriber_key(sub)
+        if key:
+            keys.append(key)
+    return keys
+
+
 def _sorted_ids(ids: list[Any]) -> list[Any]:
     unique: list[Any] = []
     for value in ids:
@@ -572,9 +662,7 @@ def build_report(
             if value not in direct_ids:
                 direct_ids.append(value)
 
-        for key in _subscriber_keys(ev):
-            if "header" in key.lower():
-                continue
+        for key in _non_matched_subscriber_keys(ev):
             subscribers[key] = subscribers.get(key, 0) + 1
 
         normalized_events.append(ev)
@@ -644,6 +732,35 @@ def save_report(report: dict, out_path: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _header_id_text(data: dict) -> str:
+    header_id = _pick(data, ("header_id", "direct_id"), None)
+    return str(header_id or "").strip()
+
+
+def _top1_text(data: dict) -> str | None:
+    candidates = data.get("candidates")
+    if isinstance(candidates, (list, tuple)) and candidates:
+        first = candidates[0]
+        if isinstance(first, dict):
+            value = first.get("header_id")
+        else:
+            try:
+                value = getattr(first, "header_id", None)
+            except Exception:
+                value = None
+        text = str(value or "").strip()
+        if text:
+            return text
+    top1 = _pick(
+        data, ("top1", "top1_id", "top1_title", "top1_header_id"), None
+    )
+    if top1 is not None:
+        text = str(top1).strip()
+        if text:
+            return text
+    return None
+
+
 def format_event_line(action: str, result: MenuInspectResult) -> str:
     try:
         data = result.to_dict()
@@ -652,14 +769,12 @@ def format_event_line(action: str, result: MenuInspectResult) -> str:
     if not isinstance(data, dict):
         data = {}
 
-    header_id = _pick(data, ("header_id", "direct_id"), None)
-    top1 = _pick(data, ("top1", "top1_id", "top1_title", "top1_header_id"), None)
-    if header_id is not None:
+    header_id = _header_id_text(data)
+    if header_id:
         id_text = f"header={header_id}"
-    elif top1 is not None:
-        id_text = f"~top1={top1}"
     else:
-        id_text = "~top1=?"
+        top1 = _top1_text(data)
+        id_text = f"~top1={top1}" if top1 is not None else "~top1=?"
 
     source = _pick(data, ("source", "resolver", "via", "strategy"), "-")
     tier = _pick(data, ("tier", "tier_name"), "-")
@@ -760,57 +875,84 @@ def run_check(bin_dir: str | None, catalog_db: str | None) -> int:
             profile = None
         if profile is not None:
             pdict = _object_to_dict(profile)
-            decoded = _find_profile_key(
-                pdict,
-                (
-                    "decoded_fields",
-                    "decoded",
-                    "decoded_offsets",
-                    "fields_decoded",
-                    "offsets",
-                ),
-                ("decoded",),
+            offsets_obj = getattr(profile, "offsets", None)
+            offset_values: dict[str, Any] = {}
+            source_map: dict[str, str] = {}
+            if offsets_obj is not None:
+                raw_sources = getattr(offsets_obj, "sources", None)
+                if isinstance(raw_sources, dict):
+                    source_map = {
+                        str(key): str(value)
+                        for key, value in raw_sources.items()
+                    }
+                to_dict = getattr(offsets_obj, "to_dict", None)
+                if callable(to_dict):
+                    try:
+                        od = to_dict()
+                    except Exception:
+                        od = {}
+                else:
+                    try:
+                        od = dict(vars(offsets_obj))
+                    except TypeError:
+                        od = {}
+                if isinstance(od, dict):
+                    for name, value in od.items():
+                        if str(name).lower() == "sources":
+                            continue
+                        offset_values[str(name)] = value
+            if not offset_values:
+                pd_offsets = pdict.get("offsets")
+                if isinstance(pd_offsets, dict):
+                    for name, value in pd_offsets.items():
+                        if str(name).lower() == "sources":
+                            continue
+                        offset_values[str(name)] = value
+                    if not source_map:
+                        pd_sources = pd_offsets.get("sources")
+                        if isinstance(pd_sources, dict):
+                            source_map = {
+                                str(key): str(value)
+                                for key, value in pd_sources.items()
+                            }
+
+            decoded_count = sum(
+                1 for value in source_map.values() if value == "decoded"
             )
-            fallback_b27 = _find_profile_key(
-                pdict,
-                (
-                    "fallback_b27",
-                    "fallback_b27_fields",
-                    "b27_fields",
-                    "b27",
-                    "fallbacks",
-                ),
-                ("b27", "fallback"),
+            anchored_count = sum(
+                1 for value in source_map.values() if value == "anchored"
             )
-            decoded_count = _count_like(decoded)
-            fallback_count = _count_like(fallback_b27)
+            fallback_count = sum(
+                1 for value in source_map.values() if value == "fallback_b27"
+            )
             print(f"decoded_count: {decoded_count}")
+            print(f"anchored_count: {anchored_count}")
             print(f"fallback_b27_count: {fallback_count}")
 
-            offset_keys = [
-                key
-                for key in pdict
-                if "offset" in str(key).lower() and pdict.get(key) is not None
-            ]
             print("decoded_offsets:")
-            if decoded is not None and not offset_keys:
-                _print_decoded_offsets("offset", decoded)
-            elif decoded is not None:
-                _print_decoded_offsets("decoded", decoded)
-                for key in sorted(offset_keys, key=str):
-                    _print_decoded_offsets(str(key), pdict.get(key))
-            elif offset_keys:
-                for key in sorted(offset_keys, key=str):
-                    _print_decoded_offsets(str(key), pdict.get(key))
+            if offset_values:
+                for name in sorted(offset_values, key=str):
+                    value = offset_values[name]
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        value_text = hex(value)
+                    else:
+                        value_text = str(value)
+                    source = source_map.get(name, "unknown")
+                    print(f"  {name} = {value_text} [{source}]")
             else:
                 print("  (none)")
 
             l_item_vtables = _lookup_profile(pdict, profile, ("l_item_vtables",))
+            l_submenu_vtables = _lookup_profile(
+                pdict, profile, ("l_submenu_vtables",)
+            )
             rep_vtables = _lookup_profile(pdict, profile, ("rep_vtables",))
             l_item_count = _count_like(l_item_vtables)
+            l_submenu_count = _count_like(l_submenu_vtables)
             rep_count = _count_like(rep_vtables)
             print("vtable_counts:")
             print(f"  l_item_vtables: {l_item_count}")
+            print(f"  l_submenu_vtables: {l_submenu_count}")
             print(f"  rep_vtables: {rep_count}")
 
             warnings = _lookup_profile(pdict, profile, ("warnings", "warning", "notes"))
@@ -986,6 +1128,7 @@ def run_cli_monitor(args: argparse.Namespace) -> int:
 
     catalog = None
     monitor = None
+    resolver = None
     abi_profiles: list[dict] = []
     catalog_info: dict = {}
     try:
@@ -1003,6 +1146,7 @@ def run_cli_monitor(args: argparse.Namespace) -> int:
             on_event,
             not args.no_hover,
         )
+        resolver = _resolver
         print(
             f"[INFO] monitoring CATIA menus (duration={args.duration}, "
             f"hover={'off' if args.no_hover else 'on'}); Ctrl+C to stop",
@@ -1032,6 +1176,7 @@ def run_cli_monitor(args: argparse.Namespace) -> int:
             except Exception:
                 pass
 
+    abi_profiles = _merge_abi_profiles_with_resolver(abi_profiles, resolver)
     report = build_report(
         events,
         started_at=started_at,
@@ -1065,14 +1210,16 @@ def _event_row_values(ev: dict) -> tuple[str, ...]:
     action = str(ev.get("action") or "")
     source = _pick(ev, ("source", "resolver", "via", "strategy"), "-")
     tier = _pick(ev, ("tier", "tier_name"), "-")
-    header_id = _pick(ev, ("header_id", "direct_id"), None)
-    if header_id is not None:
-        id_text = str(header_id)
+    header_id = _header_id_text(ev)
+    if header_id:
+        id_text = header_id
     else:
-        top1 = _pick(ev, ("top1", "top1_id", "top1_title"), None)
-        id_text = f"~top1 {top1}" if top1 is not None else "~top1"
+        top1 = _top1_text(ev)
+        id_text = f"~top1={top1}" if top1 is not None else "~top1=?"
     title = _snippet(_pick(ev, ("title", "text", "menu_title", "item_title"), ""), 80)
-    starter = _pick(ev, ("starter", "l_item_class", "starter_class"), "-")
+    starter = _pick(
+        ev, ("starter_name", "starter", "l_item_class", "starter_class"), "-"
+    )
     rep = _pick(ev, ("rep_class",), "-")
     elapsed = _pick(ev, ("elapsed_ms", "elapsed", "duration_ms"), None)
     if isinstance(elapsed, bool):
@@ -1111,6 +1258,7 @@ def run_gui_monitor(args: argparse.Namespace) -> int:
         "abi_profiles": [],
         "catalog_info": {},
         "monitor": None,
+        "resolver": None,
         "catalog": None,
         "catalog_count": 0,
         "pids": [],
@@ -1299,6 +1447,7 @@ def run_gui_monitor(args: argparse.Namespace) -> int:
 
         state["abi_profiles"] = abi_profiles
         state["catalog_info"] = catalog_info
+        state["resolver"] = _resolver
         state["catalog"] = catalog
         state["monitor"] = monitor
         state["pids"] = _safe_cnext_pids()
@@ -1340,10 +1489,13 @@ def run_gui_monitor(args: argparse.Namespace) -> int:
             pass
 
     def _export() -> None:
+        abi_profiles = _merge_abi_profiles_with_resolver(
+            state["abi_profiles"], state.get("resolver")
+        )
         report = build_report(
             state["events"],
             started_at=state["started_at"],
-            abi_profiles=state["abi_profiles"],
+            abi_profiles=abi_profiles,
             catalog_info=state["catalog_info"],
         )
         try:

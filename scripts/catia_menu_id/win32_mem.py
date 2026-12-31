@@ -28,6 +28,7 @@ __all__ = [
     "normalize_menu_label",
     "get_popup_hmenu",
     "menu_item_from_point",
+    "get_window_rect",
     "read_menu_item_info",
     "read_menu_string",
     "read_statusbar_text",
@@ -246,6 +247,8 @@ def _get_user32():
     u.GetClassNameW.restype = ctypes.c_int
     u.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
     u.GetAncestor.restype = wintypes.HWND
+    u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    u.GetWindowRect.restype = wintypes.BOOL
     u.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
     u.EnumChildWindows.restype = wintypes.BOOL
     _USER32 = u
@@ -278,6 +281,8 @@ def _get_oleaut32():
         return None
     ole.SysFreeString.argtypes = [ctypes.c_void_p]
     ole.SysFreeString.restype = None
+    ole.VariantClear.argtypes = [ctypes.POINTER(_VARIANT)]
+    ole.VariantClear.restype = ctypes.c_long
     _OLEAUT32 = ole
     return ole
 
@@ -555,9 +560,12 @@ def format_menu_item_type(ftype: int) -> str:
         (MFT_MENUBREAK, "MFT_MENUBREAK"),
         (MFT_RIGHTJUSTIFY, "MFT_RIGHTJUSTIFY"),
     )
+    names: list[str] = []
     for bit, name in flags:
         if value & bit:
-            return name
+            names.append(name)
+    if names:
+        return "|".join(names)
     return "MFT_STRING"
 
 
@@ -625,6 +633,25 @@ def menu_item_from_point(menu_hwnd: int, hmenu: int, x: int, y: int) -> int:
         return int(u32.MenuItemFromPoint(wintypes.HWND(menu_hwnd), wintypes.HMENU(hmenu), pt))
     except Exception:
         return -1
+
+
+def get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    u32 = _get_user32()
+    if u32 is None or not hwnd:
+        return None
+    try:
+        rect = wintypes.RECT()
+        ok = u32.GetWindowRect(wintypes.HWND(int(hwnd)), ctypes.byref(rect))
+        if not ok:
+            return None
+        return (
+            int(rect.left),
+            int(rect.top),
+            int(rect.right),
+            int(rect.bottom),
+        )
+    except Exception:
+        return None
 
 
 def read_menu_item_info(hmenu: int, pos: int) -> dict | None:
@@ -780,10 +807,11 @@ def _read_com_string(vtable_addr: int, index: int, acc_addr: int, var: _VARIANT)
 
 
 def read_msaa_at_point(x: int, y: int) -> tuple[str, str]:
-    """Return (accName, accValue) for the accessible object at screen (x, y)."""
+    """Return (accName, accDescription/accValue) for the object at (x, y)."""
     try:
         ole32 = _get_ole32()
         oleacc = _get_oleacc()
+        oleaut = _get_oleaut32()
         if ole32 is None or oleacc is None:
             return ("", "")
         try:
@@ -798,42 +826,82 @@ def read_msaa_at_point(x: int, y: int) -> tuple[str, str]:
             var = _VARIANT()
             var.vt = 3  # VT_I4
             acc = ctypes.c_void_p()
-            hr = int(
-                oleacc.AccessibleObjectFromPoint(pt, ctypes.byref(acc), ctypes.byref(var))
-            )
-            if hr != 0 or not acc.value:
-                return ("", "")
-            acc_addr = int(acc.value)
+            vtbl_addr = 0
             try:
-                vtbl_raw = ctypes.cast(
-                    ctypes.c_void_p(acc_addr), ctypes.POINTER(ctypes.c_void_p)
-                )[0]
-                if isinstance(vtbl_raw, ctypes.c_void_p):
-                    vtbl_addr = int(vtbl_raw.value or 0)
-                else:
-                    vtbl_addr = int(vtbl_raw or 0)
-            except Exception:
-                vtbl_addr = 0
-            if not vtbl_addr:
-                return ("", "")
-            name = _read_com_string(vtbl_addr, 10, acc_addr, var)  # get_accName
-            value = _read_com_string(vtbl_addr, 11, acc_addr, var)  # get_accValue
-            try:
-                raw_release = ctypes.cast(
-                    ctypes.c_void_p(vtbl_addr), ctypes.POINTER(ctypes.c_void_p)
-                )[2]
-                if isinstance(raw_release, ctypes.c_void_p):
-                    release_addr = int(raw_release.value or 0)
-                else:
-                    release_addr = int(raw_release or 0)
-                if release_addr:
-                    release_proto = ctypes.WINFUNCTYPE(
-                        ctypes.c_ulong, ctypes.c_void_p
+                hr = int(
+                    oleacc.AccessibleObjectFromPoint(
+                        pt, ctypes.byref(acc), ctypes.byref(var)
                     )
-                    release_proto(release_addr)(ctypes.c_void_p(acc_addr))
-            except Exception:
-                pass
-            return (name, value)
+                )
+                if hr != 0 or not acc.value:
+                    return ("", "")
+                acc_addr = int(acc.value)
+                try:
+                    vtbl_raw = ctypes.cast(
+                        ctypes.c_void_p(acc_addr), ctypes.POINTER(ctypes.c_void_p)
+                    )[0]
+                    if isinstance(vtbl_raw, ctypes.c_void_p):
+                        vtbl_addr = int(vtbl_raw.value or 0)
+                    else:
+                        vtbl_addr = int(vtbl_raw or 0)
+                except Exception:
+                    vtbl_addr = 0
+                if not vtbl_addr:
+                    return ("", "")
+                name = _read_com_string(
+                    vtbl_addr, 10, acc_addr, var
+                )  # get_accName
+                description = _read_com_string(
+                    vtbl_addr, 12, acc_addr, var
+                )  # get_accDescription
+                if not description:
+                    description = _read_com_string(
+                        vtbl_addr, 11, acc_addr, var
+                    )  # get_accValue
+                return (name, description)
+            finally:
+                try:
+                    if oleaut is not None:
+                        oleaut.VariantClear(ctypes.byref(var))
+                except Exception:
+                    pass
+                try:
+                    if acc.value:
+                        release_addr = 0
+                        vtable = vtbl_addr
+                        if not vtable:
+                            try:
+                                raw_vtbl = ctypes.cast(
+                                    ctypes.c_void_p(int(acc.value)),
+                                    ctypes.POINTER(ctypes.c_void_p),
+                                )[0]
+                                if isinstance(raw_vtbl, ctypes.c_void_p):
+                                    vtable = int(raw_vtbl.value or 0)
+                                else:
+                                    vtable = int(raw_vtbl or 0)
+                            except Exception:
+                                vtable = 0
+                        if vtable:
+                            try:
+                                raw_release = ctypes.cast(
+                                    ctypes.c_void_p(vtable),
+                                    ctypes.POINTER(ctypes.c_void_p),
+                                )[2]
+                                if isinstance(raw_release, ctypes.c_void_p):
+                                    release_addr = int(raw_release.value or 0)
+                                else:
+                                    release_addr = int(raw_release or 0)
+                            except Exception:
+                                release_addr = 0
+                        if release_addr:
+                            release_proto = ctypes.WINFUNCTYPE(
+                                ctypes.c_ulong, ctypes.c_void_p
+                            )
+                            release_proto(release_addr)(
+                                ctypes.c_void_p(int(acc.value))
+                            )
+                except Exception:
+                    pass
         finally:
             if need_uninit:
                 try:

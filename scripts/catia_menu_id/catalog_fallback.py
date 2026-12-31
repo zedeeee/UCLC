@@ -436,6 +436,7 @@ class CatalogFallbackResolver:
             title=str(
                 getattr(result, "title_zh", "")
                 or getattr(result, "title", "")
+                or getattr(result, "raw_menu_title", "")
                 or getattr(result, "title_en", "")
                 or ""
             ),

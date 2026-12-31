@@ -154,6 +154,10 @@ class CatiaMenuChainInspector:
         ftype: int = 0,
         header_id: str = "",
         ftype_text: str | None = None,
+        source: str = "unknown",
+        workbench_id: str = "",
+        cso_type: str = "",
+        is_ownerdraw: bool = False,
     ) -> MenuInspectResult:
         started = time.perf_counter()
         try:
@@ -175,6 +179,11 @@ class CatiaMenuChainInspector:
             dw_item_data=dw_item_data,
             header_id=header_id or "",
         )
+        result.source = source
+        result.workbench_id = workbench_id
+        result.cso_type = cso_type
+        result.is_ownerdraw = bool(is_ownerdraw)
+        result.statusbar_text = statusbar_text
         offsets = profile.offsets
         provided_header = bool(header_id)
 
@@ -453,11 +462,19 @@ class CatiaMenuChainInspector:
         hwnd: int = 0,
         x: int | None = None,
         y: int | None = None,
+        screen_x: int | None = None,
+        screen_y: int | None = None,
+        source: str = "unknown",
+        workbench_id: str = "",
+        cso_type: str = "",
         id_child: int = 0,
         timeout_ms: int = 50,
     ) -> MenuInspectResult:
         started = time.perf_counter()
         notes: list[str] = []
+
+        explicit_x = screen_x if screen_x is not None else x
+        explicit_y = screen_y if screen_y is not None else y
 
         if not menu_hwnd and hwnd:
             menu_hwnd = int(hwnd)
@@ -468,23 +485,37 @@ class CatiaMenuChainInspector:
                     f"MN_GETHMENU failed for menu hwnd 0x{int(menu_hwnd):x}"
                 )
         if item_pos < 0:
-            if x is not None and y is not None and menu_hwnd and hmenu:
+            if (
+                explicit_x is not None
+                and explicit_y is not None
+                and menu_hwnd
+                and hmenu
+            ):
                 item_pos = menu_item_from_point(
-                    int(menu_hwnd), int(hmenu), int(x), int(y)
+                    int(menu_hwnd), int(hmenu), int(explicit_x), int(explicit_y)
                 )
                 if item_pos < 0:
                     notes.append(
-                        f"MenuItemFromPoint({x},{y}) returned -1"
+                        f"MenuItemFromPoint({explicit_x},{explicit_y}) returned -1"
                     )
             if item_pos < 0 and id_child > 0:
                 item_pos = int(id_child) - 1
+            if item_pos < 0 and menu_hwnd and hmenu:
+                cx, cy = get_cursor_pos()
+                item_pos = menu_item_from_point(
+                    int(menu_hwnd), int(hmenu), int(cx), int(cy)
+                )
+                if item_pos < 0:
+                    notes.append(f"MenuItemFromPoint({cx},{cy}) returned -1")
 
-        if x is None or y is None:
+        px = explicit_x
+        py = explicit_y
+        if px is None or py is None:
             cx, cy = get_cursor_pos()
-            if x is None:
-                x = cx
-            if y is None:
-                y = cy
+            if px is None:
+                px = cx
+            if py is None:
+                py = cy
 
         info = None
         if hmenu and item_pos >= 0:
@@ -511,12 +542,6 @@ class CatiaMenuChainInspector:
         statusbar_text = (
             read_statusbar_text(int(root_hwnd), timeout_ms) if root_hwnd else ""
         )
-        msaa_name, msaa_value = (
-            read_msaa_at_point(int(x), int(y))
-            if x is not None and y is not None
-            else ("", "")
-        )
-        msaa_text = msaa_name or msaa_value
 
         reader: MemoryReader | None = None
         access_denied = False
@@ -562,7 +587,7 @@ class CatiaMenuChainInspector:
                 is_separator=is_separator,
                 is_submenu=is_submenu,
                 win32_text=win32_text,
-                msaa_text=msaa_text,
+                msaa_text="",
                 statusbar_text=statusbar_text,
                 pid=int(pid or 0),
                 menu_hwnd=int(menu_hwnd or 0),
@@ -570,6 +595,10 @@ class CatiaMenuChainInspector:
                 item_pos=int(item_pos),
                 wid=wid,
                 ftype=ftype,
+                source=source,
+                workbench_id=workbench_id,
+                cso_type=cso_type,
+                is_ownerdraw=is_ownerdraw,
             )
         finally:
             try:
@@ -577,8 +606,24 @@ class CatiaMenuChainInspector:
             except Exception:
                 pass
 
-        result.is_ownerdraw = is_ownerdraw
-        result.statusbar_text = statusbar_text
+        lazy_msaa = result.tier == "failed" or (
+            result.tier == "tier2_ui"
+            and result.method == "statusbar_help"
+            and not result.title
+        )
+        if lazy_msaa and px is not None and py is not None:
+            msaa_name, msaa_desc = read_msaa_at_point(int(px), int(py))
+            if msaa_name or msaa_desc:
+                result.ok = True
+                result.tier = "tier2_ui"
+                result.method = "msaa"
+                result.title = msaa_name or msaa_desc
+                if msaa_desc and not result.help_text:
+                    result.help_text = msaa_desc
+                result.trace.append(
+                    f"lazy tier2 msaa name={msaa_name!r} desc={msaa_desc!r}"
+                )
+
         if notes:
             result.trace = notes + result.trace
         if access_denied and not result.ok:

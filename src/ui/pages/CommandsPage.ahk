@@ -470,7 +470,7 @@ class CommandsPage extends ISettingsPage {
                     this.item_map[itemId] := { type: "Item", category: category, index: index, cmd: cmd }
                 }
 
-                if (catId != 0)
+                if (catId != 0 && filter != "")
                     this.tv_commands.Modify(catId, "Expand")
             }
         }

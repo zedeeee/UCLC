@@ -114,6 +114,7 @@ class AdvancedPage extends ISettingsPage {
     RefreshCoreStatus(*) {
         core_text := "内核状态：离线（优雅降级）"
         catalog_text := "本机命令库：离线（优雅降级）"
+        catalog_tooltip := ""
 
         bridge := this._GetCoreBridge()
         if (IsObject(bridge) && HasMethod(bridge, "GetStatus")) {
@@ -146,7 +147,7 @@ class AdvancedPage extends ISettingsPage {
                     catalog_text := "本机命令库：" . (open ? "已打开" : "未打开")
                     catalog_text .= " · 命令 " . String(count) . " 条 · 快捷方式 " . String(shortcuts) . " 条"
                     if (db_path != "")
-                        catalog_text .= " · " . db_path
+                        catalog_tooltip := db_path
                 } else {
                     err_msg := String(this._ReadField(res, "error", ""))
                     if (err_msg != "")
@@ -159,8 +160,10 @@ class AdvancedPage extends ISettingsPage {
 
         if IsObject(this.txt_core_status)
             this.txt_core_status.Text := core_text
-        if (IsObject(this.txt_catalog_status) && !this._scan_polling)
+        if (IsObject(this.txt_catalog_status) && !this._scan_polling) {
             this.txt_catalog_status.Text := catalog_text
+            this.txt_catalog_status.ToolTip := catalog_tooltip
+        }
     }
 
     OnCatalogScanClick(*) {

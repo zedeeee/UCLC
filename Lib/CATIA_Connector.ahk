@@ -17,6 +17,8 @@ class CATIAConnector {
     static _last_error := ""
     static default_timeout_ms := 1500
     static fail_cooldown_ms := 2000
+    static _last_clear_dead_tick := 0
+    static clear_dead_interval_ms := 30000
 
     ; 常规 COM（ROT 单实例）通道状态
     static _std_app := ""
@@ -54,6 +56,7 @@ class CATIAConnector {
         this._bridge := ""
         this._init_attempted := false
         this._last_error := ""
+        this._last_clear_dead_tick := 0
         this._log("Bifrost 目标参数已更新，桥接实例将在下次连接时重建")
     }
 
@@ -178,6 +181,14 @@ class CATIAConnector {
             this._bridge.clear_dead()
         if (this._std_pid && !ProcessExist(this._std_pid))
             this._invalidate_standard_cache("原 ROT 注册实例已退出")
+    }
+
+    static _maybe_clear_dead(force := false) {
+        if (force || !this._last_clear_dead_tick
+            || (A_TickCount - this._last_clear_dead_tick) >= this.clear_dead_interval_ms) {
+            this._last_clear_dead_tick := A_TickCount
+            this.clear_dead()
+        }
     }
 
     static invalidate_pid(pid, clear_cooldown := true) {
@@ -423,6 +434,7 @@ class CATIAConnector {
             return ""
         if (!this._ensure_loaded())
             return ""
+        this._maybe_clear_dead()
         pid := this._get_pid_by_hwnd(hwnd)
         if (!pid) {
             this._last_error := "无法从窗口句柄解析目标进程 PID"
@@ -448,6 +460,7 @@ class CATIAConnector {
             return ""
         if (!this._ensure_loaded())
             return ""
+        this._maybe_clear_dead()
         app := this._bridge.get_by_pid(pid, timeout_ms)
         if (!app) {
             err := this.format_bifrost_error(this._bridge.get_last_error(pid), this._bridge.get_last_hr(pid))

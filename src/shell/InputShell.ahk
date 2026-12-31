@@ -53,8 +53,6 @@ class UCLCApp {
                 log: (msg) => Logger.info(msg)
             }
         })
-        UiBootstrap.BindDesktopExtrasPages(DesktopExtrasModule)
-        SettingsShell.SetModuleHost(this.shell_bootstrap.host)
         boot_res := this.shell_bootstrap.Start(AppSettings)
         if (!boot_res.ok) {
             for _, err in boot_res.errors {
@@ -74,37 +72,37 @@ class UCLCApp {
         WinEventHook.AddForegroundListener(ObjBindMethod(ActionRegistry, "NotifyForegroundChanged"))
         WinEventHook.Start()
         HudRuntime.SyncWithSettings()
-        ActionRegistry.RegisterResidentTarget("builtin.catia_edge_advisor", CatiaEdgeAdvisor)
         ActionRegistry.Init()
-        ActionRegistry.SyncResidents()
         OnExit((*) => AppSettings.FlushPendingConfig())
         OnExit((*) => ActionRegistry.ShutdownResidents())
         OnExit((*) => HudRuntime.Shutdown())
         OnExit((*) => WinEventHook.Stop())
 
-        if (started) {
-            this.edge_client := EdgeAdvisorClient(this.core_bridge)
-            CatiaEdgeAdvisor.SetIntelClient(this.intel_client)
-            CatiaEdgeAdvisor.SetClient(this.edge_client)
-            SettingsShell.SetCoreBridge(this.core_bridge)
-            SettingsShell.SetIntelClient(this.intel_client)
-            SettingsShell.SetEdgeClient(this.edge_client)
-            CatiaEdgeAdvisor._SyncNativeCatiaConfig()
-        }
+        SubprocessHost.Init(this.core_bridge, A_ScriptHwnd, ObjBindMethod(this, "_OnConfigChangedFromSettings"))
+        SubprocessHost.StartEdgeSupervisor()
+        OnExit((*) => SubprocessHost.ShutdownAll())
 
         ; 启动版本更新检查 (延时3秒执行首次检查，之后每 1 小时循环检查一次)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), -3000)
         SetTimer(() => UCLCUpdater.CheckForUpdate(false), 3600000)
     }
 
+    _OnConfigChangedFromSettings() {
+        try {
+            AppSettings.Init()
+            if (IsObject(UCLCApp._instance) && IsObject(UCLCApp._instance.core_bridge))
+                AppSettings.AttachCoreBridge(UCLCApp._instance.core_bridge)
+        } catch Error as e {
+            Logger.info("热重载配置失败：" . e.Message)
+        }
+        try FeatureMatcher.InitFromConfig()
+        try HudRuntime.SyncWithSettings()
+        try UCLCApp.SyncDesktopExtras()
+        try SubprocessHost.SyncEdge()
+    }
+
     _ShutdownCoreBridge() {
         try CommandEngine.SetIntelClient("")
-        try CatiaEdgeAdvisor.SetClient("")
-        try CatiaEdgeAdvisor.SetIntelClient("")
-        try SettingsShell.SetCoreBridge("")
-        try SettingsShell.SetIntelClient("")
-        try SettingsShell.SetEdgeClient("")
-        try SettingsShell.SetModuleHost("")
         try AppSettings.DetachCoreBridge()
         try StateManager.DetachCoreBridge()
         if (IsObject(this.core_bridge)) {

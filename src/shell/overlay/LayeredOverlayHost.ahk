@@ -707,6 +707,8 @@ class LayeredOverlayWindow {
         if (this._hwnd)
             DllCall("ShowWindow", "Ptr", this._hwnd, "Int", 0)
         this._visible := false
+        if IsObject(this._dib)
+            try this._dib.Release()
         return true
     }
 

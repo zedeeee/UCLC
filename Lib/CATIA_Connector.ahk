@@ -184,9 +184,13 @@ class CATIAConnector {
     }
 
     static _maybe_clear_dead(force := false) {
-        if (force || !this._last_clear_dead_tick
-            || (A_TickCount - this._last_clear_dead_tick) >= this.clear_dead_interval_ms) {
-            this._last_clear_dead_tick := A_TickCount
+        now := A_TickCount
+        if (!force && !this._last_clear_dead_tick) {
+            this._last_clear_dead_tick := now
+            return
+        }
+        if (force || (now - this._last_clear_dead_tick) >= this.clear_dead_interval_ms) {
+            this._last_clear_dead_tick := now
             this.clear_dead()
         }
     }

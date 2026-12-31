@@ -28,6 +28,8 @@ class CommandCaptureHook {
     _window_at_cursor_fn := ""
     _is_catia_fn := ""
     _get_window_info_fn := ""
+    _clock_fn := ""
+    _win_event_dedupe := ""
 
     _on_lbutton_cb := ""
     _on_probe_timer_cb := ""
@@ -47,6 +49,8 @@ class CommandCaptureHook {
         this._sampler_started := false
         this._pending_click := ""
         this._last_error := ""
+        this._clock_fn := ""
+        this._win_event_dedupe := Map()
 
         this._hotkey_fn := ObjBindMethod(this, "_DefaultHotkey")
         this._win_event_install_fn := ObjBindMethod(this, "_DefaultWinEventInstall")
@@ -77,6 +81,7 @@ class CommandCaptureHook {
         fn := this._PickOpt(opts, "get_window_info_fn")
         if IsObject(fn)
             this._get_window_info_fn := fn
+        this._clock_fn := this._PickOpt(opts, "clock_fn")
 
         this._hotif_cb := (*) => this._active
         this._on_lbutton_cb := ObjBindMethod(this, "_OnLButton")
@@ -108,6 +113,8 @@ class CommandCaptureHook {
             return true
         if !IsObject(this._sampler)
             return false
+        if IsObject(this._win_event_dedupe)
+            this._win_event_dedupe.Clear()
         try {
             if HasMethod(this._sampler, "ResetSession")
                 this._sampler.ResetSession()
@@ -266,29 +273,73 @@ class CommandCaptureHook {
         }
     }
 
-    _OnWinEvent(hHook, event, hwnd, *) {
-        if (event != 0x0010)
-            return
-        if !this._active || !hwnd
-            return
-        if !this._IsCatiaHwnd(hwnd)
-            return
-        info := ""
-        try info := this._get_window_info_fn.Call(hwnd)
-        catch Error as e {
+    _OnWinEvent(hHook, event, hwnd, idObject := 0, idChild := 0, *) {
+        try {
+            if (event != 0x0003 && event != 0x0010 && event != 0x8002)
+                return
+            if (idObject != 0 || idChild != 0)
+                return
+            if !this._active || !hwnd
+                return
+            if !this._IsCatiaHwnd(hwnd)
+                return
+            info := ""
+            try info := this._get_window_info_fn.Call(hwnd)
+            catch Error as e {
+                this._last_error := e.Message
+                return
+            }
+            title := Trim(String(this._Pick(info, "title", "")))
+            if (title == "")
+                return
+            if (event == 0x8002 || event == 0x0003) {
+                root_hwnd := Integer(this._Pick(info, "root_hwnd", hwnd))
+                if !root_hwnd
+                    root_hwnd := Integer(hwnd)
+                if (root_hwnd != Integer(hwnd))
+                    return
+                is_visible := this._Pick(info, "is_visible", true) ? true : false
+                if !is_visible
+                    return
+                if (InStr(StrUpper(title), "CATIA V5") == 1)
+                    return
+                if !this._ShouldEmitWinEventSignal(hwnd, title)
+                    return
+            }
+            pid := Integer(this._Pick(info, "pid", 0))
+            if !IsObject(this._sampler)
+                return
+            try this._sampler.EmitDialogOpen(pid, hwnd, title, "")
+            catch Error as e {
+                this._last_error := e.Message
+            }
+        } catch Error as e {
             this._last_error := e.Message
-            return
         }
-        title := Trim(String(this._Pick(info, "title", "")))
-        if (title == "")
-            return
-        pid := Integer(this._Pick(info, "pid", 0))
-        if !IsObject(this._sampler)
-            return
-        try this._sampler.EmitDialogOpen(pid, hwnd, title, "")
-        catch Error as e {
-            this._last_error := e.Message
+    }
+
+    _NowMs() {
+        if IsObject(this._clock_fn) {
+            try return Integer(this._clock_fn.Call())
+            catch Error as e {
+                this._last_error := e.Message
+            }
         }
+        return A_TickCount
+    }
+
+    _ShouldEmitWinEventSignal(hwnd, title) {
+        now_ms := this._NowMs()
+        if !IsObject(this._win_event_dedupe)
+            this._win_event_dedupe := Map()
+        key := Integer(hwnd) . "`n" . title
+        if this._win_event_dedupe.Has(key) {
+            last_ms := Integer(this._win_event_dedupe[key])
+            if (now_ms - last_ms < 800)
+                return false
+        }
+        this._win_event_dedupe[key] := now_ms
+        return true
     }
 
     _OnPollTimer() {
@@ -462,50 +513,69 @@ class CommandCaptureHook {
         pid := 0
         cls := ""
         root := 0
+        is_visible := false
         try title := WinGetTitle(hwnd)
         try pid := WinGetPID(hwnd)
         try cls := WinGetClass(hwnd)
         try root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
         if !root
             root := hwnd
+        try is_visible := DllCall("IsWindowVisible", "Ptr", hwnd, "Int") != 0
         return Map(
             "hwnd", hwnd,
             "root_hwnd", root,
             "pid", pid,
             "title", title,
-            "class", cls
+            "class", cls,
+            "is_visible", is_visible
         )
+    }
+
+    static WinEventIds() {
+        return [0x0003, 0x0010, 0x8002]
     }
 
     _DefaultWinEventInstall(cb) {
         cb_ptr := CallbackCreate(cb, "F", 7)
-        hook_ptr := 0
+        hooks := []
         try {
-            hook_ptr := DllCall("SetWinEventHook"
-                , "UInt", 0x0010
-                , "UInt", 0x0010
-                , "Ptr", 0
-                , "Ptr", cb_ptr
-                , "UInt", 0
-                , "UInt", 0
-                , "UInt", 0
-                , "Ptr")
+            for ev in CommandCaptureHook.WinEventIds() {
+                hook_ptr := DllCall("SetWinEventHook"
+                    , "UInt", ev
+                    , "UInt", ev
+                    , "Ptr", 0
+                    , "Ptr", cb_ptr
+                    , "UInt", 0
+                    , "UInt", 0
+                    , "UInt", 0
+                    , "Ptr")
+                if !hook_ptr
+                    throw Error("SetWinEventHook failed")
+                hooks.Push(hook_ptr)
+            }
         } catch Error as e {
+            for hp in hooks {
+                try DllCall("UnhookWinEvent", "Ptr", hp)
+            }
             try CallbackFree(cb_ptr)
             throw e
         }
-        if !hook_ptr {
-            try CallbackFree(cb_ptr)
-            throw Error("SetWinEventHook failed")
-        }
-        return Map("hook_ptr", hook_ptr, "cb_ptr", cb_ptr)
+        return Map("hooks", hooks, "cb_ptr", cb_ptr)
     }
 
     _DefaultWinEventRemove(handle) {
-        hook_ptr := Integer(this._Pick(handle, "hook_ptr", 0))
         cb_ptr := Integer(this._Pick(handle, "cb_ptr", 0))
-        if hook_ptr {
-            try DllCall("UnhookWinEvent", "Ptr", hook_ptr)
+        hooks := this._Pick(handle, "hooks", "")
+        if (hooks is Array) {
+            for hp in hooks {
+                hook_ptr := Integer(hp)
+                if hook_ptr
+                    try DllCall("UnhookWinEvent", "Ptr", hook_ptr)
+            }
+        } else {
+            hook_ptr := Integer(this._Pick(handle, "hook_ptr", 0))
+            if hook_ptr
+                try DllCall("UnhookWinEvent", "Ptr", hook_ptr)
         }
         if cb_ptr {
             try CallbackFree(cb_ptr)

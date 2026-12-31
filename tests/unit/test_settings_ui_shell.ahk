@@ -317,6 +317,7 @@ _MakeThrowingPageFactory(pages_out, events, page_id) {
 
 _RunAllTests() {
     _TestUiCommon()
+    _TestUiWindowIcon()
     _TestRegistry()
     _TestSettingsModel()
     _TestAdvancedPageDebugKey()
@@ -348,6 +349,47 @@ _TestUiCommon() {
     AssertTrue(is_array_equal([1, 2, 3], [1, 2, 3]), "array equal ints")
     AssertTrue(!is_array_equal([1, 2], [1, 2, 3]), "array unequal length")
     AssertTrue(!is_array_equal(["a", "b"], ["a", "c"]), "array unequal values")
+}
+
+_TestUiWindowIcon() {
+    missing_path := A_Temp . "\uclc_no_such_icon_" . DllCall("GetCurrentProcessId", "UInt") . ".ico"
+    missing := UiWindowIcon.Apply({ Hwnd: 0 }, missing_path)
+    AssertTrue(IsObject(missing) && missing.HasProp("sm") && missing.HasProp("lg"), "UiWindowIcon.Apply returns {sm,lg}")
+    AssertEq(missing.sm, 0, "UiWindowIcon.Apply missing icon sm=0")
+    AssertEq(missing.lg, 0, "UiWindowIcon.Apply missing icon lg=0")
+    UiWindowIcon.Release(missing)
+    AssertEq(missing.sm, 0, "UiWindowIcon.Release zeroes sm")
+    AssertEq(missing.lg, 0, "UiWindowIcon.Release zeroes lg")
+
+    map_handles := Map("sm", 0, "lg", 0)
+    UiWindowIcon.Release(map_handles)
+    AssertEq(map_handles["sm"], 0, "UiWindowIcon.Release Map zeroes sm")
+    AssertEq(map_handles["lg"], 0, "UiWindowIcon.Release Map zeroes lg")
+    UiWindowIcon.Release("")
+    AssertTrue(true, "UiWindowIcon.Release non-object safe")
+
+    repo_root := RTrim(RegExReplace(A_LineFile, "\\tests\\unit\\[^\\]+$", ""), "\")
+    icon_path := repo_root . "\icon\UCLC.ico"
+    AssertTrue(FileExist(icon_path) != "", "UiWindowIcon repo icon exists")
+    handles := UiWindowIcon.Apply({ Hwnd: 0 }, icon_path)
+    AssertTrue(IsObject(handles) && handles.HasProp("sm") && handles.HasProp("lg"), "UiWindowIcon.Apply real icon returns {sm,lg}")
+    AssertTrue(handles.sm != 0, "UiWindowIcon.Apply real icon loads small icon")
+    AssertTrue(handles.lg != 0, "UiWindowIcon.Apply real icon loads large icon")
+    UiWindowIcon.Release(handles)
+    AssertEq(handles.sm, 0, "UiWindowIcon.Release real icon zeroes sm")
+    AssertEq(handles.lg, 0, "UiWindowIcon.Release real icon zeroes lg")
+
+    def_handles := UiWindowIcon.Apply({ Hwnd: 0 })
+    AssertTrue(IsObject(def_handles) && def_handles.HasProp("sm") && def_handles.HasProp("lg"), "UiWindowIcon.Apply default path returns {sm,lg}")
+    UiWindowIcon.Release(def_handles)
+    AssertEq(def_handles.sm, 0, "UiWindowIcon default handles sm zeroed")
+    AssertEq(def_handles.lg, 0, "UiWindowIcon default handles lg zeroed")
+
+    shell_src := FileRead(repo_root . "\src\ui\SettingsShell.ahk", "UTF-8")
+    AssertTrue(InStr(shell_src, "Add(`"Tab3`", `"x10 y10 w530 h405`"") > 0, "SettingsShell Tab3 uses h405")
+    AssertTrue(InStr(shell_src, "this.gui.Show(`"w550 h440`")") > 0, "SettingsShell shows at w550 h440")
+    AssertTrue(InStr(shell_src, "UiWindowIcon.Apply(this)") > 0, "SettingsShell delegates icon apply to UiWindowIcon")
+    AssertTrue(InStr(shell_src, "UiWindowIcon.Release(handles)") > 0, "SettingsShell delegates icon release to UiWindowIcon")
 }
 
 _TestRegistry() {

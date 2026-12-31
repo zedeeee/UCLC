@@ -198,9 +198,9 @@ class ShortcutImportModal {
 
         this.ddl_source := dlg.Add("DropDownList", "x20 y16 w180 Choose1", ["全部来源", "用户自定义 (CATSettings)", "CATIA 默认 (.CATRsc)"])
         this.ddl_source.ToolTip := "按快捷键来源筛选"
-        this.edit_search := dlg.Add("Edit", "x210 y17 w310", "")
+        this.edit_search := dlg.Add("Edit", "x210 y16 w430 h24", "")
         this.edit_search.ToolTip := "搜索命令名 / 命令ID / 工作台 / 快捷键"
-        this.btn_refresh := dlg.Add("Button", "x530 y16 w80 h26", "刷新")
+        this.btn_refresh := dlg.Add("Button", "x650 y16 w90 h26", "刷新")
         this.btn_refresh.ToolTip := "重新读取本机 CATIA 快捷键配置"
 
         this.txt_summary := dlg.Add("Text", "x20 y48 w720 h18", "共 0 条 · 用户自定义 0 条 · 默认 0 条")
@@ -218,8 +218,8 @@ class ShortcutImportModal {
         this.btn_select_importable := dlg.Add("Button", "x20 y468 w110 h28", "全选可导入")
         this.btn_select_importable.ToolTip := "勾选所有状态为可导入或待新增命令的行"
         this.btn_clear_selection := dlg.Add("Button", "x140 y468 w100 h28", "取消全选")
-        this.btn_import_selected := dlg.Add("Button", "x480 y468 w120 h28 Default", "导入选中")
-        this.btn_close := dlg.Add("Button", "x610 y468 w120 h28", "关闭")
+        this.btn_import_selected := dlg.Add("Button", "x490 y468 w120 h28 Default", "导入选中")
+        this.btn_close := dlg.Add("Button", "x620 y468 w120 h28", "关闭")
 
         this.ddl_source.OnEvent("Change", ObjBindMethod(this, "OnFilterChanged"))
         this.edit_search.OnEvent("Change", ObjBindMethod(this, "OnFilterChanged"))

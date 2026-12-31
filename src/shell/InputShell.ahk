@@ -164,8 +164,6 @@ class UCLCApp {
     }
 
     register_hotkeys() {
-        HotIfWinActive("ahk_group GroupCATIA")
-
         customize_hotkey_list_dict := Map()
 
         for workbench, keys_map in AppSettings.hotkey_obj {
@@ -176,8 +174,17 @@ class UCLCApp {
             }
         }
 
-        for each_hotkey in customize_hotkey_list_dict {
-            Hotkey(each_hotkey, ObjBindMethod(CommandEngine, "register_command"))
+        single_key := (*) => WinActive("ahk_group GroupCATIA") && HudRuntime.CanRunSingleKey()
+        try {
+            for each_hotkey in customize_hotkey_list_dict {
+                if (StrLen(each_hotkey) == 1)
+                    HotIf(single_key)
+                else
+                    HotIfWinActive("ahk_group GroupCATIA")
+                Hotkey(each_hotkey, ObjBindMethod(CommandEngine, "register_command"))
+            }
+        } finally {
+            HotIf()
         }
 
         ; 注册基于物理按压态的连击回退路由（逻辑修饰键单向剥离后，死按物理修饰键连击依然 100% 命中）

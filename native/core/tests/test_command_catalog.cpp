@@ -2514,3 +2514,50 @@ TEST_CASE("command_catalog: opening an old v1 schema database migrates cleanly")
     CHECK(reopen_error.empty());
 }
 
+TEST_CASE("command_catalog: duplicate title search prefers active then general workbench") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::string db_path = WideToUtf8Test((temp.path / L"db" / L"catalog.sqlite").wstring());
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+    CHECK(error.empty());
+
+    // Ten commands with the same exact title; CAT001AttrPsp sorts first alphabetically
+    // in CATPspAttrQuery, so an unordered LIMIT would truncate the preferred matches.
+    ExecRawSql(
+        db_path,
+        "INSERT INTO commands(header_id, title_zh, workbench_id, source_layer, confidence) VALUES"
+        "('CAT001AttrPsp', '属性', 'CATPspAttrQuery', 'catnls', 0.95),"
+        "('CAT002AttrGeneral', '属性', 'CATAfrGeneralWks', 'catnls', 0.95),"
+        "('CAT003AttrPart', '属性', 'CATPcfPartWkb', 'catnls', 0.95),"
+        "('CAT004AttrOther', '属性', 'CATAssemblyWkb', 'catnls', 0.95),"
+        "('CAT005AttrOther', '属性', 'CATDraftingWkb', 'catnls', 0.95),"
+        "('CAT006AttrOther', '属性', 'CATGenerativeWkb', 'catnls', 0.95),"
+        "('CAT007AttrOther', '属性', 'CATKinematicsWkb', 'catnls', 0.95),"
+        "('CAT008AttrOther', '属性', 'CATManufacturingWkb', 'catnls', 0.95),"
+        "('CAT009AttrOther', '属性', 'CATSurfacingWkb', 'catnls', 0.95),"
+        "('CAT010AttrOther', '属性', 'CATTolerancingWkb', 'catnls', 0.95);"
+    );
+
+    {
+        const auto hits = catalog.Search("属性", "CATPcfPartWkb", 1);
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CAT003AttrPart");
+        CHECK(hits[0].cmd.workbench_id == "CATPcfPartWkb");
+    }
+    {
+        const auto hits = catalog.Search("属性", "CATShapeDesignWorkbenchWkb", 1);
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CAT002AttrGeneral");
+        CHECK(hits[0].cmd.workbench_id == "CATAfrGeneralWks");
+    }
+    {
+        const auto hits = catalog.Search("属性", "", 1);
+        REQUIRE_FALSE(hits.empty());
+        CHECK(hits[0].cmd.header_id == "CAT002AttrGeneral");
+        CHECK(hits[0].cmd.workbench_id == "CATAfrGeneralWks");
+    }
+}
+

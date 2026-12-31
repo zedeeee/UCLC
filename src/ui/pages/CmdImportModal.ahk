@@ -67,6 +67,11 @@ class CmdImportModal {
         this._captured_dedupe := Map()
         this._captured_counter := 0
         this._capture_additions := []
+        this._scan_timer_fn := ""
+        this._scan_polling := false
+        this._scan_target_wb := ""
+        this._scan_btn_default_text := ""
+        this._scan_is_manual := false
     }
 
     ShowModal() {
@@ -217,6 +222,7 @@ class CmdImportModal {
     }
 
     CloseModal() {
+        this._StopScanPolling()
         this._StopCapture()
         hwnd := this.dlg_hwnd
         if IsObject(this.owner_gui)
@@ -969,10 +975,17 @@ class CmdImportModal {
         dlg.Show("w440 h450")
     }
 
-    OnScanCoreCatalog(*) {
+    _ResolveIntelClient() {
         intel := ""
         if (IsObject(this.shell) && HasMethod(this.shell, "GetIntelClient"))
-            intel := this.shell.GetIntelClient()
+            try intel := this.shell.GetIntelClient()
+        return intel
+    }
+
+    OnScanCoreCatalog(*) {
+        if this._scan_polling
+            return
+        intel := this._ResolveIntelClient()
         if (!IsObject(intel) || !HasMethod(intel, "CatalogList")) {
             this.ShowModalMsgBox("本机命令库不可用：原生 uclc-core.exe 未启动或离线。`n`n您仍可使用 Workshop Exposition 导出文件（.txt）导入命令。", "本机命令库离线", "Iconi")
             return
@@ -1013,65 +1026,234 @@ class CmdImportModal {
         }
 
         if (need_scan) {
-            scan_res := ""
-            try scan_res := intel.CatalogScan(Map("full_rebuild", false, "scan_dlls", false))
-            catch Error as e {
-                this.ShowModalMsgBox("扫描本机命令库失败：" . e.Message, "扫描失败", "Iconx")
-                return
-            }
-            if (!IsObject(scan_res) || !(this._GetField(scan_res, "ok", false))) {
-                scan_err := IsObject(scan_res) ? String(this._GetField(scan_res, "error", "")) : ""
-                if (scan_err == "")
-                    scan_err := "未知错误"
+            this._StartAsyncCatalogScan(intel, Map("full_rebuild", false, "scan_dlls", false), target_wb, false)
+            return
+        }
+        this._LoadCatalogListIntoImport(intel, target_wb)
+    }
+
+    _StartAsyncCatalogScan(intel, params, target_wb, is_manual := false) {
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogScanStart") || !HasMethod(intel, "CatalogScanStatus")) {
+            this.ShowModalMsgBox("扫描本机命令库不可用：原生 uclc-core.exe 未就绪或版本过旧。`n`n您仍可使用 Workshop Exposition 导出文件（.txt）导入命令。", "扫描本机命令库失败", "Iconx")
+            return false
+        }
+        scan_res := ""
+        try scan_res := intel.CatalogScanStart(params)
+        catch Error as e {
+            this.ShowModalMsgBox("扫描本机命令库失败：" . e.Message, "扫描失败", "Iconx")
+            return false
+        }
+        if (!IsObject(scan_res) || !(this._GetField(scan_res, "ok", false))) {
+            scan_err := IsObject(scan_res) ? String(this._GetField(scan_res, "error", "")) : ""
+            if (scan_err == "")
+                scan_err := "未知错误"
+            if InStr(scan_err, "-32601")
+                this.ShowModalMsgBox("扫描本机命令库失败：原生内核版本过旧（不支持异步扫描接口），请重启或更新 uclc-core.exe 后重试。`n`n" . scan_err, "扫描失败", "Iconx")
+            else
                 this.ShowModalMsgBox("扫描本机命令库失败：" . scan_err, "扫描失败", "Iconx")
-                return
-            }
-            scan_data := this._GetField(scan_res, "data", "")
-            if !(this._GetField(scan_data, "ok", true)) {
-                this.ShowModalMsgBox("扫描本机命令库未返回成功状态。", "扫描失败", "Iconx")
-                return
-            }
-            total := 0
-            try total := Integer(this._GetField(scan_data, "commands_total", 0))
-            catch
-                total := 0
-            if (total <= 0) {
-                diag := this._FormatScanDiagnostics(scan_data)
-                prompt := "扫描完成但未发现任何 CATIA 命令。`n是否手动指定 CATEnv 环境文件 (.txt) 或 CATIA 安装目录后重新扫描？"
-                if (diag != "")
-                    prompt := diag . "`n`n" . prompt
-                choice := this.ShowModalMsgBox(prompt, "本机命令库扫描", "YesNo Icon?")
-                empty_msg := "未发现本机 CATIA 命令。`n`n您仍可使用「读取导出文件(.txt)」导入 CATIA Workshop Exposition 导出文件（.txt）来导入命令。"
-                if (choice == "Yes") {
-                    manual_data := this._ManualCatalogRescan(intel)
-                    if !IsObject(manual_data) {
-                        this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
-                        return
-                    }
-                    scan_data := manual_data
-                    try total := Integer(this._GetField(scan_data, "commands_total", 0))
-                    catch
-                        total := 0
-                    if (total <= 0) {
-                        diag2 := this._FormatScanDiagnostics(scan_data)
-                        if (diag2 != "")
-                            empty_msg := diag2 . "`n`n" . empty_msg
-                        this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
-                        return
-                    }
-                } else {
-                    this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
-                    return
-                }
-            }
-            warn_list := this._GetField(scan_data, "warnings", "")
-            if (IsObject(warn_list) && warn_list.Length > 0) {
-                warn_diag := this._FormatScanDiagnostics(scan_data)
-                if (warn_diag != "")
-                    this.ShowModalMsgBox("本机命令库扫描完成（发现 " . total . " 条命令），但存在以下告警：`n`n" . warn_diag, "本机命令库扫描告警", "Icon!")
-            }
+            return false
+        }
+        scan_data := this._GetField(scan_res, "data", "")
+        state := StrLower(Trim(String(this._GetField(scan_data, "state", ""))))
+        if (state == "done") {
+            this._FinishImportScanSuccess(scan_data, target_wb, is_manual)
+            return true
+        }
+        if (state == "error") {
+            this._FinishImportScanError(scan_data)
+            return false
         }
 
+        this._scan_target_wb := target_wb
+        this._scan_is_manual := is_manual ? true : false
+        this._scan_polling := true
+        if IsObject(this.Btn_ScanCore) {
+            if (this._scan_btn_default_text == "")
+                try this._scan_btn_default_text := this.Btn_ScanCore.Text
+            try this.Btn_ScanCore.Enabled := false
+            try this.Btn_ScanCore.Text := "扫描中..."
+        }
+        this._SetScanStatus("本机命令库：正在扫描...")
+        if (this._scan_timer_fn != "") {
+            try SetTimer(this._scan_timer_fn, 0)
+        }
+        this._scan_timer_fn := ObjBindMethod(this, "_PollCatalogScan")
+        SetTimer(this._scan_timer_fn, 250)
+        return true
+    }
+
+    _StopScanPolling() {
+        if (this._scan_timer_fn != "") {
+            try SetTimer(this._scan_timer_fn, 0)
+            this._scan_timer_fn := ""
+        }
+        this._scan_polling := false
+        if IsObject(this.Btn_ScanCore) {
+            try this.Btn_ScanCore.Enabled := true
+            if (this._scan_btn_default_text != "")
+                try this.Btn_ScanCore.Text := this._scan_btn_default_text
+        }
+    }
+
+    _PollCatalogScan() {
+        if (!this._scan_polling)
+            return
+        if (!IsObject(this.dlg) || !this.dlg_hwnd || !WinExist("ahk_id " . this.dlg.Hwnd)) {
+            this._StopScanPolling()
+            return
+        }
+        intel := this._ResolveIntelClient()
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogScanStatus")) {
+            this._StopScanPolling()
+            this.ShowModalMsgBox("扫描本机命令库失败：原生 uclc-core.exe 未就绪或已离线。", "扫描失败", "Iconx")
+            return
+        }
+        status_res := ""
+        try status_res := intel.CatalogScanStatus()
+        catch Error as e {
+            this._StopScanPolling()
+            this.ShowModalMsgBox("扫描本机命令库失败：" . e.Message, "扫描失败", "Iconx")
+            return
+        }
+        if (!IsObject(status_res) || !(this._GetField(status_res, "ok", false))) {
+            scan_err := IsObject(status_res) ? String(this._GetField(status_res, "error", "")) : ""
+            if (scan_err == "")
+                scan_err := "未知错误"
+            this._StopScanPolling()
+            this.ShowModalMsgBox("扫描本机命令库失败：" . scan_err, "扫描失败", "Iconx")
+            return
+        }
+        data := this._GetField(status_res, "data", "")
+        state := StrLower(Trim(String(this._GetField(data, "state", ""))))
+        if (state == "running") {
+            this._UpdateScanProgress(data)
+            return
+        }
+        if (state == "done") {
+            target_wb := this._scan_target_wb
+            is_manual := this._scan_is_manual
+            this._StopScanPolling()
+            this._FinishImportScanSuccess(data, target_wb, is_manual)
+            return
+        }
+        if (state == "error") {
+            this._StopScanPolling()
+            this._FinishImportScanError(data)
+            return
+        }
+        if (state == "idle") {
+            this._StopScanPolling()
+            return
+        }
+        this._UpdateScanProgress(data)
+    }
+
+    _UpdateScanProgress(data) {
+        phase := StrLower(Trim(String(this._GetField(data, "phase", ""))))
+        phase_label := "正在扫描 CATIA 命令库..."
+        if (phase == "discovering")
+            phase_label := "正在发现 CATIA 安装目录..."
+        else if (phase == "enumerating")
+            phase_label := "正在枚举文件..."
+        else if (phase == "scanning")
+            phase_label := "正在扫描文件"
+        else if (phase == "committing")
+            phase_label := "正在写入命令索引..."
+        files_scanned := 0
+        try files_scanned := Integer(this._GetField(data, "files_scanned", 0))
+        files_total := 0
+        try files_total := Integer(this._GetField(data, "files_total", 0))
+        pct := -1
+        if (files_total > 0) {
+            pct := Round(files_scanned * 100 / files_total)
+            if (pct < 0)
+                pct := 0
+            if (pct > 100)
+                pct := 100
+        }
+        if IsObject(this.Btn_ScanCore) {
+            if (pct >= 0)
+                try this.Btn_ScanCore.Text := "扫描中 " . String(pct) . "%"
+            else
+                try this.Btn_ScanCore.Text := "扫描中..."
+        }
+        status_text := "本机命令库：" . phase_label
+        if (pct >= 0)
+            status_text .= " (" . String(files_scanned) . "/" . String(files_total) . ")"
+        this._SetScanStatus(status_text)
+    }
+
+    _SetScanStatus(text) {
+        if (IsObject(this.shell) && HasMethod(this.shell, "SetStatus"))
+            try this.shell.SetStatus(text)
+    }
+
+    _FinishImportScanSuccess(scan_data, target_wb, is_manual := false) {
+        scan_data := this._ExtractScanResult(scan_data)
+        if !(this._GetField(scan_data, "ok", true)) {
+            this.ShowModalMsgBox("扫描本机命令库未返回成功状态。", "扫描失败", "Iconx")
+            return
+        }
+        total := 0
+        try total := Integer(this._GetField(scan_data, "commands_total", 0))
+        catch
+            total := 0
+        if (total <= 0) {
+            empty_msg := "未发现本机 CATIA 命令。`n`n您仍可使用「读取导出文件(.txt)」导入 CATIA Workshop Exposition 导出文件（.txt）来导入命令。"
+            if (is_manual) {
+                diag2 := this._FormatScanDiagnostics(scan_data)
+                if (diag2 != "")
+                    empty_msg := diag2 . "`n`n" . empty_msg
+                this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
+                return
+            }
+            diag := this._FormatScanDiagnostics(scan_data)
+            prompt := "扫描完成但未发现任何 CATIA 命令。`n是否手动指定 CATEnv 环境文件 (.txt) 或 CATIA 安装目录后重新扫描？"
+            if (diag != "")
+                prompt := diag . "`n`n" . prompt
+            choice := this.ShowModalMsgBox(prompt, "本机命令库扫描", "YesNo Icon?")
+            if (choice == "Yes") {
+                intel := this._ResolveIntelClient()
+                if (!this._ManualCatalogRescan(intel, target_wb))
+                    this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
+                return
+            }
+            this.ShowModalMsgBox(empty_msg, "本机命令库为空", "Iconi")
+            return
+        }
+        warn_list := this._GetField(scan_data, "warnings", "")
+        if (IsObject(warn_list) && warn_list.Length > 0) {
+            warn_diag := this._FormatScanDiagnostics(scan_data)
+            if (warn_diag != "")
+                this.ShowModalMsgBox("本机命令库扫描完成（发现 " . total . " 条命令），但存在以下告警：`n`n" . warn_diag, "本机命令库扫描告警", "Icon!")
+        }
+        intel := this._ResolveIntelClient()
+        this._LoadCatalogListIntoImport(intel, target_wb)
+    }
+
+    _FinishImportScanError(scan_data) {
+        scan_err := String(this._GetField(scan_data, "error", ""))
+        if (scan_err == "")
+            scan_err := "未知错误"
+        this.ShowModalMsgBox("扫描本机命令库失败：" . scan_err, "扫描失败", "Iconx")
+    }
+
+    _ExtractScanResult(scan_data) {
+        result := this._GetField(scan_data, "result", "")
+        if (result is Map)
+            return result
+        if (IsObject(result)) {
+            if (result == JSON.null)
+                return Map()
+            out := Map()
+            for k, v in result.OwnProps()
+                out[k] := v
+            return out
+        }
+        return scan_data
+    }
+
+    _LoadCatalogListIntoImport(intel, target_wb) {
         parsed := Map()
         wb_filter := target_wb
         offset := 0
@@ -1178,7 +1360,7 @@ class CmdImportModal {
         return text
     }
 
-    _ManualCatalogRescan(intel) {
+    _ManualCatalogRescan(intel, target_wb) {
         choice := this.ShowModalMsgBox("请选择手动指定的 CATIA 命令库来源：`n`n是：选择 CATEnv 环境文件 (.txt)；否：选择 CATIA 安装目录（如 ...\B28\win_b64）", "手动指定命令库来源", "YesNo Icon?")
         params := ""
         if (choice == "Yes") {
@@ -1187,7 +1369,7 @@ class CmdImportModal {
                 try owner_win.Opt("+OwnDialogs")
             selected_file := FileSelect("", , "选择 CATEnv 环境文件", "CATEnv (*.txt)")
             if (selected_file == "")
-                return ""
+                return false
             params := Map("full_rebuild", false, "scan_dlls", false, "auto_discover", false, "env_files", [selected_file])
         } else if (choice == "No") {
             owner_win := this.dlg
@@ -1195,32 +1377,12 @@ class CmdImportModal {
                 try owner_win.Opt("+OwnDialogs")
             selected_dir := DirSelect(, 3, "选择 CATIA 安装目录（如 ...\B28\win_b64）")
             if (selected_dir == "")
-                return ""
+                return false
             params := Map("full_rebuild", false, "scan_dlls", false, "auto_discover", false, "install_roots", [selected_dir])
         } else {
-            return ""
+            return false
         }
-        if !IsObject(intel)
-            return ""
-        scan_res := ""
-        try scan_res := intel.CatalogScan(params)
-        catch Error as e {
-            this.ShowModalMsgBox("扫描本机命令库失败：" . e.Message, "扫描失败", "Iconx")
-            return ""
-        }
-        if (!IsObject(scan_res) || !(this._GetField(scan_res, "ok", false))) {
-            scan_err := IsObject(scan_res) ? String(this._GetField(scan_res, "error", "")) : ""
-            if (scan_err == "")
-                scan_err := "未知错误"
-            this.ShowModalMsgBox("扫描本机命令库失败：" . scan_err, "扫描失败", "Iconx")
-            return ""
-        }
-        scan_data := this._GetField(scan_res, "data", "")
-        if !(this._GetField(scan_data, "ok", true)) {
-            this.ShowModalMsgBox("扫描本机命令库未返回成功状态。", "扫描失败", "Iconx")
-            return ""
-        }
-        return scan_data
+        return this._StartAsyncCatalogScan(intel, params, target_wb, true)
     }
 
     _BuildImportRowKey(title, old_id, new_id, action) {

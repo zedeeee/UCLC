@@ -93,13 +93,25 @@ class CatiaIntelClient {
         return this._Invoke("catalog.status", Map())
     }
 
-    CatalogScan(opts := "", timeout_ms := 60000) {
+    static _NormalizeCatalogScanParams(opts) {
         p := CatiaIntelClient._ToMap(opts)
         for key in ["full_rebuild", "scan_dlls", "auto_discover"] {
             if (p.Has(key))
                 p[key] := CatiaIntelClient._JsonBool(p[key])
         }
-        return this._Invoke("catalog.scan", p, timeout_ms)
+        return p
+    }
+
+    CatalogScan(opts := "", timeout_ms := 60000) {
+        return this._Invoke("catalog.scan", CatiaIntelClient._NormalizeCatalogScanParams(opts), timeout_ms)
+    }
+
+    CatalogScanStart(opts := "", timeout_ms := 5000) {
+        return this._Invoke("catalog.scan_start", CatiaIntelClient._NormalizeCatalogScanParams(opts), timeout_ms)
+    }
+
+    CatalogScanStatus(timeout_ms := 3000) {
+        return this._Invoke("catalog.scan_status", Map(), timeout_ms)
     }
 
     CatalogSearch(query, workbench_id := "", limit := 20) {

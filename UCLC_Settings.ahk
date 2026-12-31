@@ -62,7 +62,7 @@ RunSettingsSubprocess() {
     started := false
     if (pipe_token != "") {
         try {
-            core_bridge := UclcCoreBridge({ pipe_name: pipe_token, attach_only: true })
+            core_bridge := UclcCoreBridge({ pipe_name: pipe_token, attach_only: true, auto_restart: false })
             g_settings_core_bridge := core_bridge
             started := core_bridge.Start() ? true : false
             if (started) {

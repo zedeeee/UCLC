@@ -265,12 +265,48 @@ _RunAllTests() {
         AssertTrue(heal_ping is Map && heal_ping.Has("pong") && heal_ping["pong"], "Live Crash: Ping() self-heals and returns pong")
         AssertTrue(client.pid > 0 && client.pid != old_pid && client.IsProcessAlive(), "Live Crash: recovered with new live PID")
 
+        ; 7b. attach_only: sys.info populates pid; Stop() must not kill parent core
+        attach_client := UclcRpcClient({ pipe_name: test_pipe, attach_only: true })
+        AssertTrue(attach_client.Start(), "Live AttachOnly: Start() attaches to existing pipe")
+        AssertTrue(attach_client.pid > 0, "Live AttachOnly: sys.info populated positive pid")
+        AssertEq(attach_client.pid, client.pid, "Live AttachOnly: pid matches server core pid")
+        attach_pong := attach_client.Ping()
+        AssertTrue(attach_pong is Map && attach_pong.Has("pong") && attach_pong["pong"], "Live AttachOnly: Ping() works over attached pipe")
+        attach_client.Stop(300)
+        AssertTrue(client.IsProcessAlive(), "Live AttachOnly: Stop() does not kill server core process")
+        attach_after_stop_ping := client.Ping()
+        AssertTrue(attach_after_stop_ping is Map && attach_after_stop_ping.Has("pong") && attach_after_stop_ping["pong"], "Live AttachOnly: server core still responds after attach Stop()")
+
+        ; Re-attach so pid is populated before testing transport-error path below
+        AssertTrue(attach_client.Start(), "Live AttachOnly: re-Start() attaches again")
+        AssertTrue(attach_client.pid > 0, "Live AttachOnly: re-attached pid populated")
+
         ; 8. Graceful Shutdown()
         shutdown_pid := client.pid
         shut_res := client.Shutdown()
         AssertTrue(shut_res is Map && shut_res.Has("shutting_down") && shut_res["shutting_down"], "Live Shutdown: shutting_down is truthy")
         AssertTrue(_WaitPidDead(shutdown_pid, 2000), "Live Shutdown: core process exits within 2000ms")
         AssertTrue(!client.IsProcessAlive(), "Live Shutdown: IsProcessAlive() is false after shutdown")
+
+        ; 8b. attach_only transport error: throws, clears pid, never restarts/spawns
+        attach_dead_msg := ""
+        attach_dead_is_transport := false
+        try {
+            attach_client.Ping()
+        } catch Error as attach_dead_err {
+            attach_dead_msg := attach_dead_err.Message
+            attach_dead_is_transport := (attach_dead_err is UclcRpcTransportError)
+        }
+        AssertTrue(attach_dead_msg != "", "Live AttachOnly error: Ping() on dead core throws")
+        AssertTrue(attach_dead_is_transport, "Live AttachOnly error: throws UclcRpcTransportError")
+        AssertTrue(InStr(attach_dead_msg, "Core process is not running") > 0, "Live AttachOnly error: reports core not running (actual: " . attach_dead_msg . ")")
+        AssertEq(attach_client.pid, 0, "Live AttachOnly error: pid cleared without restart")
+        AssertTrue(!attach_client.IsProcessAlive(), "Live AttachOnly error: attach client has no live process")
+        try {
+            attach_client.Stop(300)
+        } catch Error as attach_cleanup_err {
+            FileAppend("[WARN] Live AttachOnly cleanup Stop() error: " . attach_cleanup_err.Message . "`n", "*", "UTF-8")
+        }
     } finally {
         try {
             client.Stop(300)

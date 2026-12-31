@@ -6,6 +6,7 @@
 #Include "SettingsShell.ahk"
 #Include "..\shell\TrayShell.ahk"
 #Include "pages\CmdImportModal.ahk"
+#Include "pages\ShortcutImportModal.ahk"
 #Include "pages\CommandsPage.ahk"
 #Include "pages\IntegrationHostPage.ahk"
 #Include "pages\GeneralPage.ahk"

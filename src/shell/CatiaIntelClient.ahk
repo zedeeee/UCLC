@@ -132,6 +132,11 @@ class CatiaIntelClient {
         return this._Invoke("catalog.get", Map("header_id", String(header_id)))
     }
 
+    CatalogShortcuts(source := "all", limit := 500, offset := 0) {
+        p := Map("source", String(source), "limit", Integer(limit), "offset", Integer(offset))
+        return this._Invoke("catalog.shortcuts", p)
+    }
+
     ; -------------------------------------------------------------------------
     ; toolbar.*
     ; -------------------------------------------------------------------------

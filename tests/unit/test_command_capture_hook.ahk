@@ -517,22 +517,24 @@ _RunMenuAndPowerInputTests() {
     env.TriggerWinEvent(menu_hwnd, 0x0007)
     AssertEq(intel.ingest_calls.Length, 5, "Menu 0x0007: inactive menu end ignored")
 
-    ; --- click on #32768 menu reads label and emits menu_item immediately ---
-    env.menu_name_by_child[0] := "Open in New Window"
+    ; --- click on #32768 menu reads label and emits menu_item + click immediately ---
+    env.menu_name_by_child[0] := "Open in New Window`tCtrl+N"
     env.cursor_hwnd := menu_hwnd
     AssertTrue(env.TriggerHotkey(), "Menu click: LButton callback available")
-    AssertEq(intel.ingest_calls.Length, 6, "Menu click: menu_item emitted immediately")
+    AssertEq(intel.ingest_calls.Length, 7, "Menu click: menu_item + click emitted immediately")
     sig_click_item := intel.ingest_calls[6]
     AssertEq(sig_click_item["kind"], "menu_item", "Menu click: kind menu_item")
-    AssertEq(sig_click_item["text"], "Open in New Window", "Menu click: label from point adapter")
+    AssertEq(sig_click_item["text"], "Open in New Window", "Menu click: label stripped tab hotkey")
     AssertEq(Integer(sig_click_item["hwnd"]), menu_hwnd, "Menu click: menu hwnd")
+    AssertEq(intel.ingest_calls[7]["kind"], "click", "Menu click: kind click follows menu_item")
     AssertEq(env.ActiveTimerCount(), 1, "Menu click: no debounce timer armed")
     AssertEq(intel.probe_calls.Length, 0, "Menu click: no toolbar probe RPC")
 
     env.menu_name_by_child[0] := ""
     AssertTrue(env.TriggerHotkey(), "Menu click fallback: LButton callback available")
-    AssertEq(intel.ingest_calls.Length, 7, "Menu click fallback: menu_item emitted")
-    AssertEq(intel.ingest_calls[7]["text"], "Pocket", "Menu click fallback: uses last focused label")
+    AssertEq(intel.ingest_calls.Length, 9, "Menu click fallback: menu_item + click emitted")
+    AssertEq(intel.ingest_calls[8]["text"], "Pocket", "Menu click fallback: uses last focused label")
+    AssertEq(intel.ingest_calls[9]["kind"], "click", "Menu click fallback: click follows menu_item")
     AssertEq(env.ActiveTimerCount(), 1, "Menu click fallback: no debounce timer armed")
 
     other_menu := 0x5002
@@ -545,7 +547,7 @@ _RunMenuAndPowerInputTests() {
     )
     env.cursor_hwnd := other_menu
     AssertTrue(env.TriggerHotkey(), "Non-CATIA menu click: callback available")
-    AssertEq(intel.ingest_calls.Length, 7, "Non-CATIA menu click: filtered out")
+    AssertEq(intel.ingest_calls.Length, 9, "Non-CATIA menu click: filtered out")
     AssertEq(env.ActiveTimerCount(), 1, "Non-CATIA menu click: no debounce timer armed")
 
     ; --- dialog_open carries cached workbench_id ---
@@ -559,11 +561,25 @@ _RunMenuAndPowerInputTests() {
     )
     clock.value := 2700
     AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0010), "WB dialog: callback available")
-    AssertEq(intel.ingest_calls.Length, 8, "WB dialog: dialog_open emitted")
-    sig_dialog := intel.ingest_calls[8]
+    AssertEq(intel.ingest_calls.Length, 10, "WB dialog: dialog_open emitted")
+    sig_dialog := intel.ingest_calls[10]
     AssertEq(sig_dialog["kind"], "dialog_open", "WB dialog: kind dialog_open")
     AssertEq(sig_dialog["workbench_id"], "PartDesign", "WB dialog: workbench_id passed")
     AssertEq(intel.wb_calls.Length, 2, "WB dialog: cache reused for same root hwnd")
+
+    ; --- #32768 OBJECT_FOCUS with OBJID_CLIENT (0xFFFFFFFC / -4) is accepted ---
+    env.menu_name_by_child[4] := "&Open in New Window`tCtrl+N"
+    AssertTrue(env.TriggerWinEvent(menu_hwnd, 0x8005, 0xFFFFFFFC, 4), "Menu OBJID_CLIENT focus: callback available")
+    AssertEq(intel.ingest_calls.Length, 11, "Menu OBJID_CLIENT focus: menu_item emitted")
+    AssertEq(intel.ingest_calls[11]["kind"], "menu_item", "Menu OBJID_CLIENT focus: kind menu_item")
+    AssertEq(intel.ingest_calls[11]["text"], "Open in New Window", "Menu OBJID_CLIENT focus: cleaned label")
+
+    ; --- #32768 OBJECT_FOCUS with OBJID_MENU (0xFFFFFFFD / -3) is accepted ---
+    env.menu_name_by_child[5] := "&Paste`tCtrl+V"
+    AssertTrue(env.TriggerWinEvent(menu_hwnd, 0x8005, 0xFFFFFFFD, 5), "Menu OBJID_MENU focus: callback available")
+    AssertEq(intel.ingest_calls.Length, 12, "Menu OBJID_MENU focus: menu_item emitted")
+    AssertEq(intel.ingest_calls[12]["kind"], "menu_item", "Menu OBJID_MENU focus: kind menu_item")
+    AssertEq(intel.ingest_calls[12]["text"], "Paste", "Menu OBJID_MENU focus: cleaned label")
 
     ; --- Power Input Enter ---
     edit_hwnd := 0x5003
@@ -576,8 +592,8 @@ _RunMenuAndPowerInputTests() {
         "text", "c:OpenInNewWnd"
     )
     AssertTrue(env.TriggerEnter(), "Power input: Enter hotkey registered")
-    AssertEq(intel.ingest_calls.Length, 9, "Power input: power_input emitted")
-    sig_power := intel.ingest_calls[9]
+    AssertEq(intel.ingest_calls.Length, 13, "Power input: power_input emitted")
+    sig_power := intel.ingest_calls[13]
     AssertEq(sig_power["kind"], "power_input", "Power input: kind power_input")
     AssertEq(sig_power["text"], "c:OpenInNewWnd", "Power input: command text forwarded")
     AssertEq(sig_power["workbench_id"], "PartDesign", "Power input: workbench_id passed")
@@ -585,10 +601,10 @@ _RunMenuAndPowerInputTests() {
 
     env.focused_input := Map("hwnd", edit_hwnd, "root_hwnd", catia_root, "pid", 4242, "class", "Edit", "text", "Open")
     env.TriggerEnter()
-    AssertEq(intel.ingest_calls.Length, 9, "Power input: text without c: prefix ignored")
+    AssertEq(intel.ingest_calls.Length, 13, "Power input: text without c: prefix ignored")
     env.focused_input := Map("hwnd", edit_hwnd, "root_hwnd", catia_root, "pid", 4242, "class", "Button", "text", "c:OpenInNewWnd")
     env.TriggerEnter()
-    AssertEq(intel.ingest_calls.Length, 9, "Power input: non-Edit control ignored")
+    AssertEq(intel.ingest_calls.Length, 13, "Power input: non-Edit control ignored")
 
     ; --- Stop unregisters both hotkeys and all 6 WinEvent hooks ---
     AssertEq(hook.Stop(), true, "Menu test Stop: returns true")

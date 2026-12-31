@@ -283,6 +283,16 @@ class CommandCaptureHook {
         }
     }
 
+    _CleanMenuLabel(raw) {
+        label := Trim(String(raw))
+        if (label == "")
+            return ""
+        ; Strip Win32 hotkey column after tab ("Open in New Window\tCtrl+N") and accelerator '&'.
+        label := RegExReplace(label, "\t.*$", "")
+        label := StrReplace(label, "&", "")
+        return Trim(label)
+    }
+
     _HandleMenuClick(hwnd, info) {
         label := ""
         fn := this._menu_item_name_fn
@@ -294,7 +304,7 @@ class CommandCaptureHook {
         }
         if (label == "")
             label := this._last_menu_label
-        label := Trim(StrReplace(label, "&", ""))
+        label := this._CleanMenuLabel(label)
         if (label == "")
             return
         pid := Integer(this._Pick(info, "pid", this._menu_pid))
@@ -305,6 +315,12 @@ class CommandCaptureHook {
         if !IsObject(this._sampler)
             return
         try this._sampler.EmitMenuItem(pid, hwnd, label, wb)
+        catch Error as e {
+            this._last_error := e.Message
+        }
+        ; EmitClick starts/finalizes the pending candidate so non-dialog menu commands
+        ; (such as OpenInNewWnd) actually emit a captured event.
+        try this._sampler.EmitClick(pid, hwnd, wb, "#32768")
         catch Error as e {
             this._last_error := e.Message
         }
@@ -470,7 +486,10 @@ class CommandCaptureHook {
     _HandleObjectFocus(hwnd, idObject := 0, idChild := 0) {
         if !this._active || !hwnd
             return
-        if (idObject != 0 || idChild <= 0)
+        obj_id := idObject & 0xFFFFFFFF
+        ; #32768 popup menus emit OBJECT_FOCUS with OBJID_CLIENT (0xFFFFFFFC) or
+        ; OBJID_MENU (0xFFFFFFFD); keep 0 (OBJID_WINDOW) for unit-test mocks.
+        if ((obj_id != 0 && obj_id != 0xFFFFFFFC && obj_id != 0xFFFFFFFD) || idChild <= 0)
             return
         info := ""
         try info := this._get_window_info_fn.Call(hwnd)
@@ -490,7 +509,7 @@ class CommandCaptureHook {
                 this._last_error := e.Message
             }
         }
-        label := Trim(StrReplace(label, "&", ""))
+        label := this._CleanMenuLabel(label)
         if (label == "")
             return
         this._last_menu_label := label
@@ -778,57 +797,9 @@ class CommandCaptureHook {
             return ""
         if !DllCall("IsWindow", "Ptr", hwnd, "Int")
             return ""
-        ; Prefer zero-COM Win32 MN_GETHMENU + GetMenuStringW for #32768 menus to avoid
-        ; x64 VARIANT/ComCall SEH crashes inside oleacc during rapid menu teardown.
-        label := this._ReadWin32MenuItemName(hwnd, idChild)
-        if (label != "")
-            return label
-        ; Safe IDispatch fallback only (never raw vtable ComCall with VARIANT buffer).
-        if (idChild > 0) {
-            for id_obj in [0xFFFFFFFC, 0xFFFFFFFD] {
-                pacc := 0
-                var_child := Buffer(A_PtrSize == 8 ? 24 : 16, 0)
-                hr := -1
-                try hr := DllCall("oleacc\AccessibleObjectFromEvent"
-                    , "Ptr", hwnd
-                    , "UInt", id_obj
-                    , "UInt", idChild
-                    , "Ptr*", &pacc
-                    , "Ptr", var_child
-                    , "Int")
-                catch Error as e {
-                    this._last_error := e.Message
-                }
-                if (hr >= 0 && pacc) {
-                    label := this._ReadAccName(pacc, var_child)
-                    try ObjRelease(pacc)
-                }
-                try DllCall("oleaut32\VariantClear", "Ptr", var_child)
-                if (label != "")
-                    break
-            }
-            return label
-        }
-        pt := Buffer(8, 0)
-        if DllCall("GetCursorPos", "Ptr", pt) {
-            pacc := 0
-            var_child := Buffer(A_PtrSize == 8 ? 24 : 16, 0)
-            hr := -1
-            try hr := DllCall("oleacc\AccessibleObjectFromPoint"
-                , "Int64", NumGet(pt, 0, "Int64")
-                , "Ptr*", &pacc
-                , "Ptr", var_child
-                , "Int")
-            catch Error as e {
-                this._last_error := e.Message
-            }
-            if (hr >= 0 && pacc) {
-                label := this._ReadAccName(pacc, var_child)
-                try ObjRelease(pacc)
-            }
-            try DllCall("oleaut32\VariantClear", "Ptr", var_child)
-        }
-        return label
+        ; Zero-COM Win32 MN_GETHMENU + GetMenuStringW only. CATIA #32768 menus are
+        ; MFT_OWNERDRAW so oleacc/MSAA yields nothing and adds x64 COM crash risk.
+        return this._ReadWin32MenuItemName(hwnd, idChild)
     }
 
     _ReadWin32MenuItemName(hwnd, idChild := 0) {
@@ -860,25 +831,6 @@ class CommandCaptureHook {
             if (len <= 0)
                 return ""
             return StrGet(buf, len, "UTF-16")
-        } catch Error as e {
-            this._last_error := e.Message
-            return ""
-        }
-    }
-
-    _ReadAccName(pacc, var_ptr) {
-        if !pacc
-            return ""
-        try {
-            vt := NumGet(var_ptr, 0, "UShort")
-            child_id := (vt == 3) ? NumGet(var_ptr, 8, "Int") : 0 ; VT_I4 = 3
-            raw_disp := ComObjQuery(pacc, "{00020400-0000-0000-C000-000000000046}")
-            if (!IsObject(raw_disp) || !raw_disp.Ptr)
-                return ""
-            ObjAddRef(raw_disp.Ptr)
-            acc := ComObjFromPtr(raw_disp.Ptr)
-            val := acc.accName[child_id]
-            return IsSet(val) ? String(val) : ""
         } catch Error as e {
             this._last_error := e.Message
             return ""

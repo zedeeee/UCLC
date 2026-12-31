@@ -61,9 +61,12 @@ class CmdImportModal {
         this.lv_captured := ""
         this.btn_capture_add := ""
         this.btn_capture_clear := ""
+        this.chk_show_unresolved := ""
         this._capture_hook := ""
         this._capturing := false
         this._captured_items := []
+        this._visible_captured_items := []
+        this._last_unresolved_label := ""
         this._captured_dedupe := Map()
         this._captured_counter := 0
         this._capture_additions := []
@@ -168,6 +171,7 @@ class CmdImportModal {
         this.btn_capture_toggle := dlg.Add("Button", "x30 y170 w180 h28", "开始捕获 CATIA 命令")
         this.btn_capture_add := dlg.Add("Button", "x218 y170 w140 h28", "加入待导入列表")
         this.btn_capture_clear := dlg.Add("Button", "x366 y170 w100 h28", "清空捕获")
+        this.chk_show_unresolved := dlg.Add("CheckBox", "x478 y175 w120 h20", "显示未识别")
         this.lv_captured := dlg.Add("ListView", "x30 y206 w720 h280 Grid", ["序号", "命令 ID", "中文名称", "英文名称", "工作台", "来源"])
         this.lv_captured.ModifyCol(1, 45)
         this.lv_captured.ModifyCol(2, 170)
@@ -205,6 +209,8 @@ class CmdImportModal {
         this.btn_capture_toggle.OnEvent("Click", ObjBindMethod(this, "OnCaptureToggle"))
         this.btn_capture_add.OnEvent("Click", ObjBindMethod(this, "_OnAddCapturedClick"))
         this.btn_capture_clear.OnEvent("Click", ObjBindMethod(this, "OnClearCapturedClick"))
+        this.chk_show_unresolved.OnEvent("Click", ObjBindMethod(this, "_RenderCapturedList"))
+        this.lv_captured.OnEvent("DoubleClick", ObjBindMethod(this, "OnCapturedRowDoubleClick"))
 
         close_dlg(*) {
             if IsObject(this.owner_gui)
@@ -325,6 +331,7 @@ class CmdImportModal {
         if !(events is Array)
             return
         added := 0
+        last_unresolved_label := ""
         for ev in events {
             if !IsObject(ev)
                 continue
@@ -363,22 +370,60 @@ class CmdImportModal {
                 "source", source
             )
             this._captured_items.Push(item)
-            if IsObject(this.lv_captured) {
-                wb_display := wb
-                if (wb != "") {
-                    try wb_display := AppSettings.GetWbName(wb)
-                }
-                try this.lv_captured.Add("", String(this._captured_counter), header_id, title_zh, title_en, wb_display, source)
-            }
+            if (header_id == "")
+                last_unresolved_label := (raw_label != "") ? raw_label : display_title
             added += 1
         }
+        if (added > 0)
+            this._RenderCapturedList()
+        if (last_unresolved_label != "")
+            this._last_unresolved_label := last_unresolved_label
         if (added > 0 && IsObject(this.txt_capture_status)) {
-            try this.txt_capture_status.Value := "正在捕获：已捕获 " this._captured_items.Length " 条命令（新增 " added " 条）。"
+            status_text := "正在捕获：已捕获 " this._captured_items.Length " 条命令（新增 " added " 条）。"
+            if (last_unresolved_label != "")
+                status_text .= " 未识别: " last_unresolved_label
+            try this.txt_capture_status.Value := status_text
         }
+    }
+
+    _RenderCapturedList(*) {
+        this._visible_captured_items := []
+        if !IsObject(this.lv_captured)
+            return
+        show_unresolved := false
+        if IsObject(this.chk_show_unresolved)
+            show_unresolved := this.chk_show_unresolved.Value ? true : false
+        try this.lv_captured.Opt("-Redraw")
+        try this.lv_captured.Delete()
+        for item in this._captured_items {
+            if !IsObject(item)
+                continue
+            header_id := Trim(String(this._GetField(item, "header_id", "")))
+            if (!show_unresolved && header_id == "")
+                continue
+            raw_label := Trim(String(this._GetField(item, "raw_label", "")))
+            title_zh := Trim(String(this._GetField(item, "title_zh", "")))
+            title_en := Trim(String(this._GetField(item, "title_en", "")))
+            wb := Trim(String(this._GetField(item, "workbench_id", "")))
+            source := Trim(String(this._GetField(item, "source", "")))
+            col_zh := title_zh
+            if (header_id == "" && col_zh == "")
+                col_zh := (raw_label != "") ? raw_label : "(未识别)"
+            wb_display := wb
+            if (wb != "") {
+                try wb_display := AppSettings.GetWbName(wb)
+            }
+            display_index := Integer(this._GetField(item, "index", this._visible_captured_items.Length + 1))
+            try this.lv_captured.Add("", String(display_index), header_id, col_zh, title_en, wb_display, source)
+            this._visible_captured_items.Push(item)
+        }
+        try this.lv_captured.Opt("+Redraw")
     }
 
     OnClearCapturedClick(*) {
         this._captured_items := []
+        this._visible_captured_items := []
+        this._last_unresolved_label := ""
         this._captured_dedupe := Map()
         this._captured_counter := 0
         if IsObject(this.lv_captured)
@@ -506,8 +551,8 @@ class CmdImportModal {
             return
         }
         item := ""
-        if (row <= this._captured_items.Length)
-            item := this._captured_items[row]
+        if (row <= this._visible_captured_items.Length)
+            item := this._visible_captured_items[row]
         header_id := Trim(String(this._GetField(item, "header_id", "")))
         if (header_id == "" && IsObject(this.lv_captured))
             header_id := Trim(String(this.lv_captured.GetText(row, 2)))
@@ -565,6 +610,146 @@ class CmdImportModal {
         this.render_import_lv()
         if (IsObject(this.shell) && HasMethod(this.shell, "SetStatus"))
             try this.shell.SetStatus("已将捕获的命令 " header_id " 加入待导入列表")
+    }
+
+    OnCapturedRowDoubleClick(*) {
+        row := 0
+        if IsObject(this.lv_captured)
+            try row := this.lv_captured.GetNext(0)
+        if (row <= 0 || row > this._visible_captured_items.Length)
+            return
+        item := this._visible_captured_items[row]
+        query := Trim(String(this._GetField(item, "raw_label", "")))
+        if (query == "")
+            query := Trim(String(this._GetField(item, "title_zh", "")))
+        if (query == "")
+            query := Trim(String(this._GetField(item, "title_en", "")))
+        if (query == "")
+            query := Trim(String(this._GetField(item, "header_id", "")))
+        if (query == "") {
+            this.ShowModalMsgBox("该捕获项缺少可搜索的关键字。", "切换候选命令", "Iconi")
+            return
+        }
+        intel := this._ResolveIntelClient()
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogSearch")) {
+            this.ShowModalMsgBox("本机命令库不可用：原生 uclc-core.exe 未启动或离线。", "切换候选命令", "Iconi")
+            return
+        }
+        wb := Trim(String(this._GetField(item, "workbench_id", "")))
+        res := ""
+        try res := intel.CatalogSearch(query, wb, 20)
+        catch Error as e {
+            this.ShowModalMsgBox("查询本机命令库失败：" . e.Message, "切换候选命令", "Iconx")
+            return
+        }
+        if (!IsObject(res) || !this._GetField(res, "ok", false)) {
+            err_msg := IsObject(res) ? String(this._GetField(res, "error", "")) : ""
+            if (err_msg == "")
+                err_msg := "未知错误"
+            this.ShowModalMsgBox("查询本机命令库失败：" . err_msg, "切换候选命令", "Iconx")
+            return
+        }
+        candidates := []
+        for h in this._ExtractCatalogHits(res) {
+            if !IsObject(h)
+                continue
+            cmd := this._GetField(h, "command", h)
+            if !IsObject(cmd)
+                continue
+            hid := Trim(String(this._GetField(cmd, "header_id", "")))
+            if (hid == "")
+                continue
+            candidates.Push(Map(
+                "header_id", hid,
+                "title_zh", Trim(String(this._GetField(cmd, "title_zh", ""))),
+                "title_en", Trim(String(this._GetField(cmd, "title_en", ""))),
+                "workbench_id", Trim(String(this._GetField(cmd, "workbench_id", ""))),
+                "score", this._GetField(h, "score", 0)
+            ))
+        }
+        if (candidates.Length == 0) {
+            this.ShowModalMsgBox("未在本机命令库中找到与「" query "」匹配的命令。", "切换候选命令", "Iconi")
+            return
+        }
+        chosen := this._ShowCandidatePicker(candidates, query)
+        if !IsObject(chosen)
+            return
+        item["header_id"] := chosen["header_id"]
+        item["title_zh"] := chosen["title_zh"]
+        item["title_en"] := chosen["title_en"]
+        item["workbench_id"] := chosen["workbench_id"]
+        new_title := chosen["title_zh"]
+        if (new_title == "")
+            new_title := chosen["title_en"]
+        if (new_title == "")
+            new_title := chosen["header_id"]
+        item["title"] := new_title
+        this._RenderCapturedList()
+        if (IsObject(this.shell) && HasMethod(this.shell, "SetStatus"))
+            try this.shell.SetStatus("已将捕获项关联到命令 " chosen["header_id"])
+    }
+
+    _ShowCandidatePicker(candidates, query) {
+        owner_win := this.dlg
+        owner_hwnd := this.dlg_hwnd ? this.dlg_hwnd : this.owner_hwnd
+        picker := Gui("+Owner" owner_hwnd " -MinimizeBox -MaximizeBox", "选择候选命令")
+        UIFont.Apply(picker)
+        icon_handles := ""
+        try icon_handles := UiWindowIcon.Apply(picker)
+        picker.Add("Text", "x12 y12 w650 h20", "关键字：" query "（双击或选中后点击确定，将用所选候选替换该行）")
+        lv := picker.Add("ListView", "x12 y38 w654 h278 Grid -Multi", ["命令ID", "中文名称", "英文名称", "工作台", "匹配度"])
+        lv.ModifyCol(1, 180)
+        lv.ModifyCol(2, 160)
+        lv.ModifyCol(3, 160)
+        lv.ModifyCol(4, 100)
+        lv.ModifyCol(5, 60)
+        for c in candidates {
+            wb_display := c["workbench_id"]
+            if (wb_display != "") {
+                try wb_display := AppSettings.GetWbName(wb_display)
+            }
+            score_txt := ""
+            try score_txt := Format("{:.2f}", c["score"])
+            lv.Add("", c["header_id"], c["title_zh"], c["title_en"], wb_display, score_txt)
+        }
+        confirmed := false
+        chosen := ""
+        close_picker(*) {
+            if IsObject(owner_win)
+                try owner_win.Opt("-Disabled")
+            handles := icon_handles
+            icon_handles := ""
+            UiWindowIcon.Release(handles)
+            try picker.Destroy()
+        }
+        do_confirm(*) {
+            sel := 0
+            try sel := lv.GetNext(0)
+            if (sel <= 0)
+                try sel := lv.GetNext(0, "F")
+            if (sel <= 0 || sel > candidates.Length)
+                return
+            chosen := candidates[sel]
+            confirmed := true
+            close_picker()
+        }
+        btn_ok := picker.Add("Button", "x444 y330 w100 h28 Default", "确定")
+        btn_cancel := picker.Add("Button", "x556 y330 w100 h28", "取消")
+        btn_ok.OnEvent("Click", do_confirm)
+        btn_cancel.OnEvent("Click", close_picker)
+        lv.OnEvent("DoubleClick", do_confirm)
+        picker.OnEvent("Close", close_picker)
+        picker.OnEvent("Escape", close_picker)
+        picker_hwnd := picker.Hwnd
+        if IsObject(owner_win)
+            try owner_win.Opt("+Disabled")
+        if (lv.GetCount() > 0)
+            try lv.Modify(1, "Select Focus Vis")
+        picker.Show("w678 h372 Center")
+        try WinWaitClose(picker_hwnd)
+        if (confirmed && IsObject(chosen))
+            return chosen
+        return ""
     }
 
     _GetField(obj, key, default_val := "") {

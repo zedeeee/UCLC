@@ -72,14 +72,22 @@ class UCLCApp {
         WinEventHook.AddForegroundListener(ObjBindMethod(ActionRegistry, "NotifyForegroundChanged"))
         WinEventHook.Start()
         HudRuntime.SyncWithSettings()
+        ActionRegistry.RegisterResidentTarget("builtin.catia_edge_advisor", CatiaEdgeAdvisor)
         ActionRegistry.Init()
+        ActionRegistry.SyncResidents()
         OnExit((*) => AppSettings.FlushPendingConfig())
         OnExit((*) => ActionRegistry.ShutdownResidents())
         OnExit((*) => HudRuntime.Shutdown())
         OnExit((*) => WinEventHook.Stop())
 
+        if (started) {
+            this.edge_client := EdgeAdvisorClient(this.core_bridge)
+            CatiaEdgeAdvisor.SetIntelClient(this.intel_client)
+            CatiaEdgeAdvisor.SetClient(this.edge_client)
+            CatiaEdgeAdvisor._SyncNativeCatiaConfig()
+        }
+
         SubprocessHost.Init(this.core_bridge, A_ScriptHwnd, ObjBindMethod(this, "_OnConfigChangedFromSettings"))
-        SubprocessHost.StartEdgeSupervisor()
         OnExit((*) => SubprocessHost.ShutdownAll())
 
         ; 启动版本更新检查 (延时3秒执行首次检查，之后每 1 小时循环检查一次)
@@ -98,11 +106,14 @@ class UCLCApp {
         try FeatureMatcher.InitFromConfig()
         try HudRuntime.SyncWithSettings()
         try UCLCApp.SyncDesktopExtras()
-        try SubprocessHost.SyncEdge()
+        try ActionRegistry.SyncResidents()
+        try CatiaEdgeAdvisor._SyncNativeCatiaConfig()
     }
 
     _ShutdownCoreBridge() {
         try CommandEngine.SetIntelClient("")
+        try CatiaEdgeAdvisor.SetClient("")
+        try CatiaEdgeAdvisor.SetIntelClient("")
         try AppSettings.DetachCoreBridge()
         try StateManager.DetachCoreBridge()
         if (IsObject(this.core_bridge)) {

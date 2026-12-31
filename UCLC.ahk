@@ -27,6 +27,7 @@ try ProcessSetPriority("High")
 #Include Lib\HUD\GdipLayeredRenderer.ahk
 #Include Lib\HUD\BlindTypingInput.ahk
 #Include Lib\UCLC_Actions.ahk
+#Include Actions\catia_edge_advisor\CatiaEdgeAdvisor.ahk
 #Include src\shell\TrayShell.ahk
 #Include src\shell\SubprocessHost.ahk
 #Include Lib\UCLC_Updater.ahk

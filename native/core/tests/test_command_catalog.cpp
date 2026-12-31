@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -357,6 +358,23 @@ SyntheticTree BuildSyntheticTree(const std::filesystem::path& base) {
     tree.settings_dir_utf8 = WideToUtf8Test(settings.wstring());
     tree.db_path_utf8 = WideToUtf8Test((base / L"db" / L"catalog.sqlite").wstring());
     return tree;
+}
+
+uclc::catia::ScanProgressSnapshot WaitForScanCompletion(
+    uclc::catia::CommandCatalog& catalog,
+    std::uint64_t expected_job_id,
+    int timeout_ms = 10000
+) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const uclc::catia::ScanProgressSnapshot status = catalog.GetScanStatus();
+        if (!status.running && status.job_id == expected_job_id &&
+            (status.state == "done" || status.state == "error")) {
+            return status;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return catalog.GetScanStatus();
 }
 
 } // namespace
@@ -1580,3 +1598,357 @@ TEST_CASE("command_catalog: prunes non-EN/ZH language subdirs under msgcatalog")
     CHECK(env_header->title_zh == "凸台");
     CHECK_FALSE(catalog.GetByHeaderId("CATJapaneseOnlyHeader").has_value());
 }
+
+TEST_CASE("command_catalog: whole-fileset cache hit skips parsing on unchanged rescan") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+    CHECK(error.empty());
+
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.auto_discover = false;
+    opts.full_rebuild = false;
+    opts.scan_dlls = true;
+
+    ScanStats first;
+    REQUIRE(catalog.Scan(opts, &first, &error));
+    CHECK(error.empty());
+    CHECK_FALSE(first.cache_hit);
+    CHECK(first.files_scanned == 8u);
+    CHECK(first.commands_total == 7u);
+    CHECK(first.aliases_total == 2u);
+    CHECK(first.shortcuts_total == 2u);
+    REQUIRE(first.scanned_roots.size() == 2u);
+    CHECK(first.warnings.empty());
+
+    const std::string last_scan_before = catalog.GetStatus().last_scan_utc;
+
+    ScanStats second;
+    REQUIRE(catalog.Scan(opts, &second, &error));
+    CHECK(error.empty());
+    CHECK(second.cache_hit);
+    CHECK(second.files_scanned == 0u);
+    CHECK(second.commands_total == 7u);
+    CHECK(second.aliases_total == 2u);
+    CHECK(second.shortcuts_total == 2u);
+    REQUIRE(second.scanned_roots.size() == 2u);
+    CHECK(second.scanned_roots[0] == first.scanned_roots[0]);
+    CHECK(second.scanned_roots[1] == first.scanned_roots[1]);
+    CHECK(second.warnings.empty());
+    CHECK(catalog.GetStatus().last_scan_utc == last_scan_before);
+
+    const auto pad = catalog.GetByHeaderId("CATPadHdr");
+    REQUIRE(pad.has_value());
+    CHECK(pad->title_zh == "拉伸凸台");
+    const auto hits = catalog.Search("PadExtrude");
+    REQUIRE_FALSE(hits.empty());
+    CHECK(hits[0].cmd.header_id == "CATPadHdr");
+}
+
+TEST_CASE("command_catalog: cache invalidates on modified, added, deleted files and option changes") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+    const std::filesystem::path install = temp.path / L"install";
+    const std::filesystem::path en =
+        install / L"win_b64" / L"resources" / L"msgcatalog" / L"English";
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.auto_discover = false;
+    opts.full_rebuild = false;
+    opts.scan_dlls = true;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK_FALSE(stats.cache_hit);
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(stats.cache_hit);
+
+    WriteBytes(
+        en / L"Sketcher.CATNls",
+        "CATSketchHdr.Title = \"Sketch Pro\";\n"
+        "CATSketchHdr.ShortHelp = \"Create a sketch profile in depth\";\n"
+        "CATSketchExtraHdr.Title = \"Sketch Extra\";\n"
+        "OpenInNewWnd.Title = \"Open in New Window\";\n"
+        "OpenInNewWnd.ShortHelp = \"Open document in a new window\";\n"
+    );
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK_FALSE(stats.cache_hit);
+    REQUIRE(catalog.GetByHeaderId("CATSketchExtraHdr").has_value());
+    const auto sketch = catalog.GetByHeaderId("CATSketchHdr");
+    REQUIRE(sketch.has_value());
+    CHECK(sketch->title_en == "Sketch Pro");
+
+    WriteBytes(en / L"Extra.CATNls", "CATAddedFileHdr.Title = \"Added From New File\";\n");
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK_FALSE(stats.cache_hit);
+    REQUIRE(catalog.GetByHeaderId("CATAddedFileHdr").has_value());
+
+    std::error_code ec;
+    std::filesystem::remove(en / L"Sketcher.CATNls", ec);
+    REQUIRE_FALSE(ec);
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK_FALSE(stats.cache_hit);
+    CHECK_FALSE(catalog.GetByHeaderId("CATSketchHdr").has_value());
+    CHECK_FALSE(catalog.GetByHeaderId("CATSketchExtraHdr").has_value());
+    CHECK(catalog.GetByHeaderId("CATAddedFileHdr").has_value());
+
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(stats.cache_hit);
+    opts.scan_dlls = false;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK_FALSE(stats.cache_hit);
+    CHECK_FALSE(catalog.GetByHeaderId("CATDllOnlyHdr").has_value());
+    CHECK(catalog.GetByHeaderId("CATPadHdr").has_value());
+}
+
+TEST_CASE("command_catalog: full_rebuild bypasses cache hit") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.auto_discover = false;
+    opts.full_rebuild = false;
+    opts.scan_dlls = true;
+
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK_FALSE(stats.cache_hit);
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(stats.cache_hit);
+
+    opts.full_rebuild = true;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK_FALSE(stats.cache_hit);
+    CHECK(stats.files_scanned == 8u);
+    CHECK(stats.commands_total == 7u);
+    CHECK(stats.aliases_total == 2u);
+    CHECK(stats.shortcuts_total == 2u);
+}
+
+TEST_CASE("command_catalog: async scan_start and scan_status lifecycle") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    uclc::rpc::RuntimeInfo info;
+    info.pid = 4545u;
+    info.parent_pid = 1440u;
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+    RegisterCatalogRpcMethods(dispatcher, catalog);
+
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.scan_status","params":null,"id":1})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "state"))) == "idle");
+        CHECK(yyjson_is_false(yyjson_obj_get(result, "running")));
+        CHECK(yyjson_is_null(yyjson_obj_get(result, "result")));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "job_id")) == 0u);
+        CHECK(yyjson_is_str(yyjson_obj_get(result, "phase")));
+        CHECK(yyjson_is_str(yyjson_obj_get(result, "error")));
+        CHECK(yyjson_is_uint(yyjson_obj_get(result, "files_scanned")));
+        CHECK(yyjson_is_uint(yyjson_obj_get(result, "files_total")));
+        CHECK(yyjson_is_uint(yyjson_obj_get(result, "elapsed_ms")));
+    }
+
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.scan_status","params":[1],"id":2})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "state"))) == "idle");
+    }
+
+    const std::string start_req =
+        std::string("{\"jsonrpc\":\"2.0\",\"method\":\"catalog.scan_start\",\"params\":{") +
+        "\"install_roots\":[\"" + JsonEscape(tree.install_root_utf8) + "\"]," +
+        "\"settings_dirs\":[\"" + JsonEscape(tree.settings_dir_utf8) + "\"]," +
+        "\"auto_discover\":false,\"scan_dlls\":true},\"id\":3}";
+
+    std::uint64_t job_id = 0;
+    {
+        const auto res = dispatcher.Dispatch(start_req);
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_is_true(yyjson_obj_get(result, "started")));
+        CHECK(yyjson_is_false(yyjson_obj_get(result, "already_running")));
+        CHECK(yyjson_is_true(yyjson_obj_get(result, "running")));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "state"))) == "running");
+        job_id = yyjson_get_uint(yyjson_obj_get(result, "job_id"));
+        CHECK(job_id >= 1u);
+        CHECK(yyjson_is_uint(yyjson_obj_get(result, "files_scanned")));
+        CHECK(yyjson_is_uint(yyjson_obj_get(result, "files_total")));
+        CHECK(yyjson_is_uint(yyjson_obj_get(result, "elapsed_ms")));
+        CHECK(yyjson_is_null(yyjson_obj_get(result, "result")));
+        CHECK(yyjson_is_str(yyjson_obj_get(result, "error")));
+    }
+
+    std::string final_state;
+    for (int attempt = 0; attempt < 5000; ++attempt) {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.scan_status","params":{},"id":4})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        const std::string_view state(yyjson_get_str(yyjson_obj_get(result, "state")));
+        if (state == "done" || state == "error") {
+            CHECK(yyjson_get_uint(yyjson_obj_get(result, "job_id")) == job_id);
+            CHECK(yyjson_is_false(yyjson_obj_get(result, "running")));
+            CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "phase"))) == "done");
+            CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(result, "error"))).empty());
+            yyjson_val* scan_result = yyjson_obj_get(result, "result");
+            REQUIRE(yyjson_is_obj(scan_result));
+            CHECK(yyjson_is_true(yyjson_obj_get(scan_result, "ok")));
+            CHECK(yyjson_get_uint(yyjson_obj_get(scan_result, "files_scanned")) == 8u);
+            CHECK(yyjson_get_uint(yyjson_obj_get(scan_result, "commands_total")) == 7u);
+            CHECK(yyjson_get_uint(yyjson_obj_get(scan_result, "aliases_total")) == 2u);
+            CHECK(yyjson_get_uint(yyjson_obj_get(scan_result, "shortcuts_total")) == 2u);
+            CHECK(yyjson_is_false(yyjson_obj_get(scan_result, "cache_hit")));
+            yyjson_val* roots = yyjson_obj_get(scan_result, "scanned_roots");
+            REQUIRE(yyjson_is_arr(roots));
+            CHECK(yyjson_arr_size(roots) == 2u);
+            CHECK(yyjson_is_arr(yyjson_obj_get(scan_result, "warnings")));
+            final_state = std::string(state);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(final_state == "done");
+
+    std::uint64_t second_job_id = 0;
+    {
+        const auto res = dispatcher.Dispatch(start_req);
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_is_true(yyjson_obj_get(result, "started")));
+        CHECK(yyjson_is_false(yyjson_obj_get(result, "already_running")));
+        second_job_id = yyjson_get_uint(yyjson_obj_get(result, "job_id"));
+        CHECK(second_job_id == job_id + 1u);
+    }
+    {
+        const ScanProgressSnapshot done = WaitForScanCompletion(catalog, second_job_id);
+        REQUIRE(done.state == "done");
+        REQUIRE(done.result.has_value());
+        CHECK(done.result->cache_hit);
+        CHECK(done.result->files_scanned == 0u);
+        CHECK(done.result->commands_total == 7u);
+    }
+
+    // Concurrent start while running (or immediately after finish) stays clean.
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.auto_discover = false;
+    opts.scan_dlls = true;
+    const AsyncScanStartResult first = catalog.StartAsyncScan(opts);
+    REQUIRE(first.started);
+    const AsyncScanStartResult second = catalog.StartAsyncScan(opts);
+    CHECK((second.started || second.already_running));
+    std::uint64_t latest_job = 0;
+    if (second.already_running) {
+        CHECK_FALSE(second.started);
+        CHECK(second.status.running);
+        CHECK(second.status.job_id == first.status.job_id);
+        latest_job = first.status.job_id;
+    } else {
+        CHECK(second.started);
+        CHECK(second.status.job_id == first.status.job_id + 1u);
+        latest_job = second.status.job_id;
+    }
+    const ScanProgressSnapshot done = WaitForScanCompletion(catalog, latest_job);
+    CHECK(done.state == "done");
+    CHECK_FALSE(done.running);
+    REQUIRE(done.result.has_value());
+    CHECK(done.result->commands_total == 7u);
+}
+
+TEST_CASE("command_catalog: Close during and after async scan does not deadlock") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.auto_discover = false;
+    opts.scan_dlls = true;
+
+    const AsyncScanStartResult started = catalog.StartAsyncScan(opts);
+    REQUIRE(started.started);
+    const auto begin = std::chrono::steady_clock::now();
+    catalog.Close();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - begin
+    ).count();
+    CHECK(elapsed_ms < 5000);
+    CHECK_FALSE(catalog.GetStatus().open);
+    CHECK_FALSE(catalog.GetScanStatus().running);
+
+    {
+        CommandCatalog scoped(tree.db_path_utf8);
+        std::string scoped_error;
+        REQUIRE(scoped.Open(&scoped_error));
+        const AsyncScanStartResult scoped_start = scoped.StartAsyncScan(opts);
+        REQUIRE(scoped_start.started);
+    }
+}
+

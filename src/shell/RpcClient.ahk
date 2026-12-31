@@ -303,6 +303,30 @@ class UclcRpcClient {
 
         if (this.attach_only) {
             if (this._WaitPipeUntilReady(eff_timeout, false)) {
+                this.pid := 0
+                this._pid_ctime := 0
+                try {
+                    this._next_id += 1
+                    req_id := this._next_id
+                    req_obj := Map(
+                        "jsonrpc", "2.0",
+                        "id", req_id,
+                        "method", "sys.info",
+                        "params", Map()
+                    )
+                    req_frame := UclcRpcClient.EncodeFrame(JSON.stringify(req_obj, 0))
+                    info := this._CallOnce(req_id, req_frame, Integer(Min(eff_timeout, 1500)))
+                    if (info is Map && info.Has("pid")) {
+                        probe_pid := Integer(info["pid"])
+                        if (probe_pid > 0) {
+                            this.pid := probe_pid
+                            this._pid_ctime := UclcRpcClient._GetProcessCreationTime(probe_pid)
+                        }
+                    }
+                } catch Error as probe_err {
+                    this.pid := 0
+                    this._pid_ctime := 0
+                }
                 this._last_error := ""
                 return true
             }
@@ -437,7 +461,7 @@ class UclcRpcClient {
         if (eff_timeout <= 0)
             eff_timeout := 3000
 
-        allow_restart := this.auto_restart && (method != "sys.shutdown")
+        allow_restart := this.auto_restart && !this.attach_only && (method != "sys.shutdown")
         max_retries := allow_restart ? Max(0, Integer(this.max_restart_attempts)) : 0
 
         if (!this.IsProcessAlive()) {

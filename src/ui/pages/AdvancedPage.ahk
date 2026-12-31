@@ -14,6 +14,9 @@ class AdvancedPage extends ISettingsPage {
     txt_catalog_status := ""
     btn_catalog_scan := ""
     btn_core_refresh := ""
+    _scan_timer_fn := ""
+    _scan_polling := false
+    _scan_default_btn_text := "立即扫描本机 CATIA 命令库"
 
     Meta() {
         return { id: "advanced", title: "高级", order: 40 }
@@ -67,6 +70,21 @@ class AdvancedPage extends ISettingsPage {
             this.shell := shell
         this._SyncDebugControl()
         this.RefreshCoreStatus()
+        if (!this._scan_polling) {
+            intel := this._GetIntelClient()
+            if (IsObject(intel) && HasMethod(intel, "CatalogScanStatus")) {
+                try {
+                    res := intel.CatalogScanStatus()
+                    if (IsObject(res) && (this._ReadField(res, "ok", false) ? true : false)) {
+                        data := this._ReadField(res, "data", "")
+                        state := StrLower(Trim(String(this._ReadField(data, "state", ""))))
+                        if (state == "running")
+                            this._BeginScanPolling(data)
+                    }
+                } catch {
+                }
+            }
+        }
     }
 
     OnManageKnowledgeClick(*) {
@@ -141,54 +159,208 @@ class AdvancedPage extends ISettingsPage {
 
         if IsObject(this.txt_core_status)
             this.txt_core_status.Text := core_text
-        if IsObject(this.txt_catalog_status)
+        if (IsObject(this.txt_catalog_status) && !this._scan_polling)
             this.txt_catalog_status.Text := catalog_text
     }
 
     OnCatalogScanClick(*) {
+        if this._scan_polling
+            return
         intel := this._GetIntelClient()
-        if (!IsObject(intel) || !HasMethod(intel, "CatalogScan")) {
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogScanStart") || !HasMethod(intel, "CatalogScanStatus")) {
             this.RefreshCoreStatus()
             this._ShowModal("本机命令库扫描不可用：uclc-core 未就绪（已优雅降级）。", "扫描本机命令库", "Icon! 16")
             return
         }
-        res := this._RunCatalogScan(Map("full_rebuild", false, "scan_dlls", false))
-        if !IsObject(res) {
+        this._StartAsyncCatalogScan(Map("full_rebuild", false, "scan_dlls", false))
+    }
+
+    _StartAsyncCatalogScan(params_map) {
+        intel := this._GetIntelClient()
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogScanStart") || !HasMethod(intel, "CatalogScanStatus")) {
+            this.RefreshCoreStatus()
+            this._ShowModal("本机命令库扫描不可用：uclc-core 未就绪（已优雅降级）。", "扫描本机命令库", "Icon! 16")
+            return
+        }
+        res := ""
+        try {
+            res := intel.CatalogScanStart(params_map)
+        } catch Error as err {
+            this.RefreshCoreStatus()
+            this._ShowModal("扫描本机命令库失败：" . err.Message, "扫描失败", "Icon! 16")
+            return
+        }
+        if (!IsObject(res) || !(this._ReadField(res, "ok", false))) {
+            err_msg := IsObject(res) ? String(this._ReadField(res, "error", "")) : ""
+            if (err_msg == "")
+                err_msg := "未知错误"
+            this.RefreshCoreStatus()
+            if InStr(err_msg, "-32601")
+                this._ShowModal("本机命令库扫描不可用：原生内核版本过旧（不支持 catalog.scan_start），请重启或更新 uclc-core 后重试。`n`n" . err_msg, "扫描失败", "Icon! 16")
+            else
+                this._ShowModal("扫描本机命令库失败：" . err_msg, "扫描失败", "Icon! 16")
+            return
+        }
+        data := this._ReadField(res, "data", "")
+        state := StrLower(Trim(String(this._ReadField(data, "state", ""))))
+        if (state == "done") {
+            this._FinishCatalogScanSuccess(data)
+            return
+        }
+        if (state == "error") {
+            this._FinishCatalogScanError(data)
+            return
+        }
+        this._BeginScanPolling(data)
+    }
+
+    _BeginScanPolling(initial_data := "") {
+        this._scan_polling := true
+        if IsObject(this.btn_catalog_scan) {
+            try this.btn_catalog_scan.Enabled := false
+            try this.btn_catalog_scan.Text := "扫描中..."
+        }
+        if IsObject(this.txt_catalog_status)
+            try this.txt_catalog_status.Text := this._FormatScanProgress(initial_data)
+        if (this._scan_timer_fn != "") {
+            try SetTimer(this._scan_timer_fn, 0)
+        }
+        this._scan_timer_fn := ObjBindMethod(this, "_PollCatalogScan")
+        SetTimer(this._scan_timer_fn, 250)
+    }
+
+    _StopScanPolling() {
+        if (this._scan_timer_fn != "") {
+            try SetTimer(this._scan_timer_fn, 0)
+            this._scan_timer_fn := ""
+        }
+        this._scan_polling := false
+        if IsObject(this.btn_catalog_scan) {
+            try this.btn_catalog_scan.Text := this._scan_default_btn_text
+            try this.btn_catalog_scan.Enabled := true
+        }
+    }
+
+    _PollCatalogScan() {
+        if (!this._scan_polling || !this._IsShellValid()) {
+            this._StopScanPolling()
+            return
+        }
+        intel := this._GetIntelClient()
+        if (!IsObject(intel) || !HasMethod(intel, "CatalogScanStatus")) {
+            this._StopScanPolling()
+            this.RefreshCoreStatus()
+            this._ShowModal("扫描本机命令库失败：uclc-core 未就绪（已优雅降级）。", "扫描失败", "Icon! 16")
+            return
+        }
+        res := ""
+        try {
+            res := intel.CatalogScanStatus()
+        } catch Error as err {
+            this._StopScanPolling()
+            this.RefreshCoreStatus()
+            this._ShowModal("扫描本机命令库失败：" . err.Message, "扫描失败", "Icon! 16")
+            return
+        }
+        if (!IsObject(res) || !(this._ReadField(res, "ok", false))) {
+            err_msg := IsObject(res) ? String(this._ReadField(res, "error", "")) : ""
+            if (err_msg == "")
+                err_msg := "未知错误"
+            this._StopScanPolling()
+            this.RefreshCoreStatus()
+            this._ShowModal("扫描本机命令库失败：" . err_msg, "扫描失败", "Icon! 16")
+            return
+        }
+        data := this._ReadField(res, "data", "")
+        state := StrLower(Trim(String(this._ReadField(data, "state", ""))))
+        if (state == "running") {
+            if IsObject(this.txt_catalog_status)
+                try this.txt_catalog_status.Text := this._FormatScanProgress(data)
+            if IsObject(this.btn_catalog_scan)
+                try this.btn_catalog_scan.Text := "扫描中..."
+            return
+        }
+        if (state == "done") {
+            this._StopScanPolling()
+            this._FinishCatalogScanSuccess(data)
+            return
+        }
+        if (state == "error") {
+            this._StopScanPolling()
+            this._FinishCatalogScanError(data)
+            return
+        }
+        if (state == "idle") {
+            this._StopScanPolling()
             this.RefreshCoreStatus()
             return
         }
-        ok := this._ReadField(res, "ok", false) ? true : false
-        if (ok) {
-            data := this._ReadField(res, "data", "")
-            total := this._ReadField(data, "commands_total", 0)
-            this.RefreshCoreStatus()
-            summary := this._FormatScanSummary(data)
-            if (total == 0) {
-                ans := this._ShowModal(summary . "`n`n未发现任何 CATIA 命令。是否手动指定 CATIA 安装目录或 CATEnv 环境文件后重新扫描？", "扫描本机命令库", "YesNo Icon?")
-                if (ans == "Yes")
-                    this._PromptManualCatalogSource()
-                return
-            }
-            this._ShowModal(summary, "扫描本机命令库", "Iconi")
+        if IsObject(this.txt_catalog_status)
+            try this.txt_catalog_status.Text := this._FormatScanProgress(data)
+    }
+
+    _FinishCatalogScanSuccess(data) {
+        result := this._ExtractScanResult(data)
+        total := this._ReadField(result, "commands_total", 0)
+        this.RefreshCoreStatus()
+        summary := this._FormatScanSummary(result)
+        if (total == 0) {
+            ans := this._ShowModal(summary . "`n`n未发现任何 CATIA 命令。是否手动指定 CATIA 安装目录或 CATEnv 环境文件后重新扫描？", "扫描本机命令库", "YesNo Icon?")
+            if (ans == "Yes")
+                this._PromptManualCatalogSource()
             return
         }
-        err_msg := String(this._ReadField(res, "error", ""))
+        this._ShowModal(summary, "扫描本机命令库", "Iconi")
+    }
+
+    _FinishCatalogScanError(data) {
+        err_msg := String(this._ReadField(data, "error", ""))
         if (err_msg == "")
             err_msg := "未知错误"
         this.RefreshCoreStatus()
         this._ShowModal("扫描本机命令库失败：" . err_msg, "扫描失败", "Icon! 16")
     }
 
-    _RunCatalogScan(params_map) {
-        intel := this._GetIntelClient()
-        if (!IsObject(intel) || !HasMethod(intel, "CatalogScan"))
-            return ""
-        try {
-            return intel.CatalogScan(params_map)
-        } catch Error as err {
-            this._ShowModal("扫描本机命令库失败：" . err.Message, "扫描失败", "Icon! 16")
-            return ""
+    _ExtractScanResult(data) {
+        result := this._ReadField(data, "result", "")
+        if (result is Map)
+            return result
+        if (IsObject(result)) {
+            if (result == JSON.null)
+                return Map()
+            out := Map()
+            for k, v in result.OwnProps()
+                out[k] := v
+            return out
         }
+        return data
+    }
+
+    _FormatScanProgress(data) {
+        phase := StrLower(Trim(String(this._ReadField(data, "phase", ""))))
+        phase_label := "扫描中..."
+        if (phase == "discovering")
+            phase_label := "正在发现 CATIA 安装目录..."
+        else if (phase == "enumerating")
+            phase_label := "正在枚举文件..."
+        else if (phase == "scanning")
+            phase_label := "正在扫描文件"
+        else if (phase == "committing")
+            phase_label := "正在写入命令索引..."
+        files_scanned := 0
+        try files_scanned := Integer(this._ReadField(data, "files_scanned", 0))
+        files_total := 0
+        try files_total := Integer(this._ReadField(data, "files_total", 0))
+        elapsed_ms := 0
+        try elapsed_ms := Integer(this._ReadField(data, "elapsed_ms", 0))
+        if (elapsed_ms < 0)
+            elapsed_ms := 0
+        elapsed_s := Format("{:.1f}", elapsed_ms / 1000.0)
+        if (phase == "scanning" && files_total > 0)
+            return "本机命令库：" . phase_label . " (" . String(files_scanned) . "/" . String(files_total) . ") · " . elapsed_s . "s"
+        if (files_scanned > 0)
+            return "本机命令库：" . phase_label . " (" . String(files_scanned) . ") · " . elapsed_s . "s"
+        return "本机命令库：" . phase_label . " · " . elapsed_s . "s"
     }
 
     _PromptManualCatalogSource() {
@@ -213,24 +385,8 @@ class AdvancedPage extends ISettingsPage {
         } else {
             return ""
         }
-        res := this._RunCatalogScan(params)
-        if !IsObject(res) {
-            this.RefreshCoreStatus()
-            return ""
-        }
-        ok := this._ReadField(res, "ok", false) ? true : false
-        if (!ok) {
-            err_msg := String(this._ReadField(res, "error", ""))
-            if (err_msg == "")
-                err_msg := "未知错误"
-            this.RefreshCoreStatus()
-            this._ShowModal("扫描本机命令库失败：" . err_msg, "扫描失败", "Icon! 16")
-            return ""
-        }
-        data := this._ReadField(res, "data", "")
-        this.RefreshCoreStatus()
-        this._ShowModal(this._FormatScanSummary(data), "扫描本机命令库", "Iconi")
-        return data
+        this._StartAsyncCatalogScan(params)
+        return ""
     }
 
     _FormatScanSummary(data) {
@@ -238,7 +394,10 @@ class AdvancedPage extends ISettingsPage {
         files_scanned := this._ReadField(data, "files_scanned", 0)
         elapsed := this._ReadField(data, "elapsed_ms", 0)
         auto_discovered := this._ReadField(data, "auto_discovered", false) ? true : false
+        cache_hit := this._ReadField(data, "cache_hit", false) ? true : false
         text := "扫描完成：共发现 " . String(total) . " 条命令，扫描 " . String(files_scanned) . " 个文件，耗时 " . String(elapsed) . " ms。"
+        if (cache_hit)
+            text .= "（命令库未变更，命中缓存）"
         text .= "`n自动发现：" . (auto_discovered ? "是" : "否")
 
         max_items := 8

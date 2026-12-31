@@ -49,6 +49,7 @@ class UclcRpcClient {
     connect_timeout_ms := 2500
     io_timeout_ms := 3000
     auto_restart := true
+    attach_only := false
     max_restart_attempts := 2
     _next_id := 0
     _last_error := ""
@@ -250,17 +251,26 @@ class UclcRpcClient {
             this.connect_timeout_ms := Integer(UclcRpcClient._OptGet(options, "connect_timeout_ms", this.connect_timeout_ms))
             this.io_timeout_ms := Integer(UclcRpcClient._OptGet(options, "io_timeout_ms", this.io_timeout_ms))
             this.auto_restart := UclcRpcClient._OptGet(options, "auto_restart", this.auto_restart) ? true : false
+            this.attach_only := UclcRpcClient._OptGet(options, "attach_only", this.attach_only) ? true : false
             this.max_restart_attempts := Integer(UclcRpcClient._OptGet(options, "max_restart_attempts", this.max_restart_attempts))
         }
     }
 
     __Delete() {
         try {
-            if (this.pid > 0)
+            if (this.attach_only) {
+                this.pid := 0
+                this._pid_ctime := 0
+            } else if (this.pid > 0) {
                 this.Stop(300)
+            }
         } catch Error as del_err {
             this._last_error := del_err.Message
         }
+    }
+
+    GetPipeToken() {
+        return this.pipe_token
     }
 
     IsProcessAlive() {
@@ -290,6 +300,15 @@ class UclcRpcClient {
         eff_timeout := (timeout_ms > 0) ? Integer(timeout_ms) : Integer(this.connect_timeout_ms)
         if (eff_timeout <= 0)
             eff_timeout := 2500
+
+        if (this.attach_only) {
+            if (this._WaitPipeUntilReady(eff_timeout, false)) {
+                this._last_error := ""
+                return true
+            }
+            this._last_error := Format("Existing pipe '{}' did not become ready within {}ms (attach_only)", this.pipe_path, eff_timeout)
+            throw UclcRpcTransportError(this._last_error)
+        }
 
         if (this.IsProcessAlive()) {
             if (this._WaitPipeUntilReady(eff_timeout, false)) {
@@ -361,6 +380,12 @@ class UclcRpcClient {
     }
 
     Stop(graceful_timeout_ms := 500) {
+        if (this.attach_only) {
+            this.pid := 0
+            this._pid_ctime := 0
+            return true
+        }
+
         if (!this.IsProcessAlive()) {
             this.pid := 0
             this._pid_ctime := 0

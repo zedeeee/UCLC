@@ -196,8 +196,12 @@ class SettingsPageRegistry {
 }
 
 class SettingsShellGui extends Gui {
+    _icon_sm := 0
+    _icon_lg := 0
+
     __New(tab_titles, version_str := "") {
         super.__New("-Resize -MaximizeBox", "UCLC 配置管理")
+        this._ApplyWindowIcon()
         UIFont.Apply(this)
 
         titles := tab_titles
@@ -211,6 +215,49 @@ class SettingsShellGui extends Gui {
         part1_width := 550 - (StrLen(RegExReplace(ver_str, "[^\x00-\xff]", "xx")) * 7.5 + 20)
         this.SB.SetParts(part1_width)
         this.SB.SetText(ver_str, 2)
+    }
+
+    _ApplyWindowIcon() {
+        icon_path := A_ScriptDir . "\icon\UCLC.ico"
+        if !FileExist(icon_path)
+            return
+        sm_cx := DllCall("GetSystemMetrics", "Int", 49, "Int")
+        sm_cy := DllCall("GetSystemMetrics", "Int", 50, "Int")
+        lg_cx := DllCall("GetSystemMetrics", "Int", 11, "Int")
+        lg_cy := DllCall("GetSystemMetrics", "Int", 12, "Int")
+        if (sm_cx <= 0 || sm_cy <= 0) {
+            sm_cx := 16
+            sm_cy := 16
+        }
+        if (lg_cx <= 0 || lg_cy <= 0) {
+            lg_cx := 32
+            lg_cy := 32
+        }
+        h_sm := DllCall("LoadImageW", "Ptr", 0, "Str", icon_path, "UInt", 1, "Int", sm_cx, "Int", sm_cy, "UInt", 0x0010, "Ptr")
+        h_lg := DllCall("LoadImageW", "Ptr", 0, "Str", icon_path, "UInt", 1, "Int", lg_cx, "Int", lg_cy, "UInt", 0x0010, "Ptr")
+        if (h_sm) {
+            this._icon_sm := h_sm
+            try DllCall("SendMessageW", "Ptr", this.Hwnd, "UInt", 0x0080, "Ptr", 0, "Ptr", h_sm)
+        }
+        if (h_lg) {
+            this._icon_lg := h_lg
+            try DllCall("SendMessageW", "Ptr", this.Hwnd, "UInt", 0x0080, "Ptr", 1, "Ptr", h_lg)
+        }
+    }
+
+    ReleaseIcons() {
+        if (this._icon_sm) {
+            try DllCall("DestroyIcon", "Ptr", this._icon_sm)
+            this._icon_sm := 0
+        }
+        if (this._icon_lg) {
+            try DllCall("DestroyIcon", "Ptr", this._icon_lg)
+            this._icon_lg := 0
+        }
+    }
+
+    __Delete() {
+        try this.ReleaseIcons()
     }
 }
 
@@ -710,6 +757,8 @@ class SettingsShell {
         }
         if IsObject(this.gui) {
             try this.gui.Destroy()
+            if HasMethod(this.gui, "ReleaseIcons")
+                try this.gui.ReleaseIcons()
         }
         if (SettingsShell.instance == this)
             SettingsShell.instance := ""

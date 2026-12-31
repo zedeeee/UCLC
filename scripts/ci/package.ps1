@@ -174,6 +174,7 @@ New-Item -ItemType Directory -Path $ahkStage -Force | Out-Null
 
 $ahkCopyItems = @(
     'UCLC.ahk',
+    'UCLC_Settings.ahk',
     'Lib',
     'src',
     'Actions',
@@ -206,6 +207,7 @@ $injected = [regex]::Replace($coreContent, $anchorPattern, "`${1}`"$safeVersion`
 
 $ahkRequiredFiles = @(
     'UCLC.ahk',
+    'UCLC_Settings.ahk',
     'Lib/UCLC_Core.ahk',
     'Lib/Bifrost/Bifrost64.dll',
     'Lib/Bifrost/Bifrost.ahk',
@@ -227,6 +229,7 @@ $ahkRequiredFiles = @(
     'src/kernel/ModuleHost.ahk',
     'src/modules/desktop_extras/DesktopExtrasModule.ahk',
     'src/shell/TrayShell.ahk',
+    'src/shell/SubprocessHost.ahk',
     'src/shell/InputShell.ahk',
     'src/ui/UiCommon.ahk',
     'src/ui/Dialogs.ahk',
@@ -245,16 +248,19 @@ $ahkRequiredFiles = @(
     'src/ui/pages/integration/HudSettingsPage.ahk',
     'src/ui/pages/integration/ActionsPage.ahk'
 )
-Assert-StageContents -StageDir $ahkStage -RequiredFiles $ahkRequiredFiles -ForbiddenEntries @($forbiddenEntries + 'UCLC.exe') -EditionLabel 'ahk'
+Assert-StageContents -StageDir $ahkStage -RequiredFiles $ahkRequiredFiles -ForbiddenEntries @($forbiddenEntries + 'UCLC.exe' + 'UCLC_Settings.exe') -EditionLabel 'ahk'
 
-$stagedEntryAhk = Join-Path $ahkStage 'UCLC.ahk'
-Invoke-CapturedGuiTool `
-    -FilePath $env:AHK64_PATH `
-    -ArgumentList @('/validate', '/ErrorStdOut=UTF-8', ('"' + $stagedEntryAhk + '"')) `
-    -WorkingDirectory $ahkStage `
-    -TempDir $env:RUNNER_TEMP `
-    -Label 'ahk-stage-validate'
-Write-Host "[OK] Validated injected staging script '$stagedEntryAhk'"
+foreach ($entryRel in @('UCLC.ahk', 'UCLC_Settings.ahk')) {
+    $stagedEntryAhk = Join-Path $ahkStage $entryRel
+    $valLabel = ($entryRel -replace '\.ahk$', '') -replace '[^A-Za-z0-9-]', '-'
+    Invoke-CapturedGuiTool `
+        -FilePath $env:AHK64_PATH `
+        -ArgumentList @('/validate', '/ErrorStdOut=UTF-8', ('"' + $stagedEntryAhk + '"')) `
+        -WorkingDirectory $ahkStage `
+        -TempDir $env:RUNNER_TEMP `
+        -Label "ahk-stage-validate-$($valLabel.ToLowerInvariant())"
+    Write-Host "[OK] Validated injected staging script '$stagedEntryAhk'"
+}
 
 $zipAhkName = "$pkgAhkName.zip"
 $zipAhkRel = "dist/$zipAhkName"
@@ -289,44 +295,50 @@ try {
         $winFileVer = "0.0.0.$clampedRun"
     }
 
-    $compileEntry = Join-Path $compileSrc 'UCLC.ahk'
-    $entryContent = [System.IO.File]::ReadAllText($compileEntry, [System.Text.Encoding]::UTF8)
-    $entryNewline = if ($entryContent.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $directivesHeader = ";@Ahk2Exe-SetFileVersion $winFileVer$entryNewline;@Ahk2Exe-SetProductVersion $version$entryNewline"
-    [System.IO.File]::WriteAllText($compileEntry, $directivesHeader + $entryContent, $utf8NoBom)
-
+    $compileTargets = @(
+        @{ Script = 'UCLC.ahk'; Exe = 'UCLC.exe'; Label = 'ahk2exe-compile-uclc' },
+        @{ Script = 'UCLC_Settings.ahk'; Exe = 'UCLC_Settings.exe'; Label = 'ahk2exe-compile-settings' }
+    )
     $compileIcon = Join-Path $compileSrc 'icon/UCLC.ico'
     if (-not (Test-Path -LiteralPath $compileIcon -PathType Leaf)) {
         throw "Required compiler icon missing: '$compileIcon'."
     }
 
-    $exeOut = Join-Path $exeStage 'UCLC.exe'
-    $ahk2ExeArgs = @(
-        '/in', ('"' + $compileEntry + '"'),
-        '/out', ('"' + $exeOut + '"'),
-        '/icon', ('"' + $compileIcon + '"'),
-        '/base', ('"' + $env:AHK64_PATH + '"'),
-        '/ahk', ('"' + $env:AHK64_PATH + '"'),
-        '/silent', 'verbose'
-    )
-    Invoke-CapturedGuiTool `
-        -FilePath $env:AHK2EXE_PATH `
-        -ArgumentList $ahk2ExeArgs `
-        -WorkingDirectory $compileSrc `
-        -TempDir $env:RUNNER_TEMP `
-        -Label 'ahk2exe-compile'
+    foreach ($target in $compileTargets) {
+        $compileEntry = Join-Path $compileSrc $target.Script
+        $entryContent = [System.IO.File]::ReadAllText($compileEntry, [System.Text.Encoding]::UTF8)
+        $entryNewline = if ($entryContent.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $directivesHeader = ";@Ahk2Exe-SetFileVersion $winFileVer$entryNewline;@Ahk2Exe-SetProductVersion $version$entryNewline"
+        [System.IO.File]::WriteAllText($compileEntry, $directivesHeader + $entryContent, $utf8NoBom)
 
-    if (-not (Test-Path -LiteralPath $exeOut -PathType Leaf)) {
-        throw "Compilation assertion failed: '$exeOut' was not produced."
-    }
+        $exeOut = Join-Path $exeStage $target.Exe
+        $ahk2ExeArgs = @(
+            '/in', ('"' + $compileEntry + '"'),
+            '/out', ('"' + $exeOut + '"'),
+            '/icon', ('"' + $compileIcon + '"'),
+            '/base', ('"' + $env:AHK64_PATH + '"'),
+            '/ahk', ('"' + $env:AHK64_PATH + '"'),
+            '/silent', 'verbose'
+        )
+        Invoke-CapturedGuiTool `
+            -FilePath $env:AHK2EXE_PATH `
+            -ArgumentList $ahk2ExeArgs `
+            -WorkingDirectory $compileSrc `
+            -TempDir $env:RUNNER_TEMP `
+            -Label $target.Label
 
-    $exeVerInfo = (Get-Item -LiteralPath $exeOut).VersionInfo
-    Write-Host "[INFO] Compiled UCLC.exe metadata: FileVersion='$($exeVerInfo.FileVersion)' ProductVersion='$($exeVerInfo.ProductVersion)'"
-    if ($exeVerInfo.FileVersion -ne $winFileVer) {
-        throw "Compiled UCLC.exe FileVersion mismatch: expected '$winFileVer', got '$($exeVerInfo.FileVersion)'."
-    }
-    if ($exeVerInfo.ProductVersion -ne $version) {
-        throw "Compiled UCLC.exe ProductVersion mismatch: expected '$version', got '$($exeVerInfo.ProductVersion)'."
+        if (-not (Test-Path -LiteralPath $exeOut -PathType Leaf)) {
+            throw "Compilation assertion failed: '$exeOut' was not produced."
+        }
+
+        $exeVerInfo = (Get-Item -LiteralPath $exeOut).VersionInfo
+        Write-Host "[INFO] Compiled $($target.Exe) metadata: FileVersion='$($exeVerInfo.FileVersion)' ProductVersion='$($exeVerInfo.ProductVersion)'"
+        if ($exeVerInfo.FileVersion -ne $winFileVer) {
+            throw "Compiled $($target.Exe) FileVersion mismatch: expected '$winFileVer', got '$($exeVerInfo.FileVersion)'."
+        }
+        if ($exeVerInfo.ProductVersion -ne $version) {
+            throw "Compiled $($target.Exe) ProductVersion mismatch: expected '$version', got '$($exeVerInfo.ProductVersion)'."
+        }
     }
 } finally {
     if (Test-Path -LiteralPath $compileSrc) {
@@ -360,6 +372,7 @@ Copy-WhitelistedLicenses -RepoRoot $repoRoot -StageDir $exeStage
 
 $exeRequiredFiles = @(
     'UCLC.exe',
+    'UCLC_Settings.exe',
     'Lib/Bifrost/Bifrost64.dll',
     'bin/uclc-core.exe',
     'data/commands.example.json',

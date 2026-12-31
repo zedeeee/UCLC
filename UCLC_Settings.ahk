@@ -3,6 +3,12 @@
 #NoTrayIcon
 SetTitleMatchMode 2
 
+;@Ahk2Exe-SetName UCLC_Settings
+;@Ahk2Exe-SetDescription UCLC Settings UI
+;@Ahk2Exe-SetProductName UCLC
+;@Ahk2Exe-SetCopyright Copyright (c) zedeeee (MIT License)
+;@Ahk2Exe-SetOrigFilename UCLC_Settings.exe
+
 ; ============================================================================
 ; UCLC 设置中心独立子进程入口
 ; 由主进程（托盘「设置...」或热键）按需拉起：

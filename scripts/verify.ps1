@@ -3,7 +3,9 @@ param(
     [string]$AhkPath = '',
     [switch]$SkipUnitTests,
     [switch]$StrictCatch,
-    [switch]$SkipModal
+    [switch]$SkipModal,
+    [switch]$WithNative,
+    [switch]$SkipNative
 )
 
 Set-StrictMode -Version Latest
@@ -106,11 +108,47 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-Write-Host '[STEP 4] AutoHotkey /validate'
+if ($SkipNative) {
+    Write-Host '[STEP 4] native core skipped (-SkipNative)'
+} elseif ($WithNative) {
+    Write-Host '[STEP 4] native core build & CTest'
+    $buildNativeScript = Join-Path $PSScriptRoot 'build-native.ps1'
+    & $buildNativeScript
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] verify.ps1: native core build/test failed (exit $LASTEXITCODE)"
+        exit 1
+    }
+} else {
+    $nativeBuildDir = Join-Path $repoRoot 'native\core\build'
+    $ctestFile = Join-Path $nativeBuildDir 'CTestTestfile.cmake'
+    if ((Test-Path -LiteralPath $ctestFile -PathType Leaf) -and ($null -ne (Get-Command 'ctest' -ErrorAction SilentlyContinue))) {
+        Write-Host '[STEP 4] native core CTest'
+        & ctest --test-dir $nativeBuildDir --output-on-failure
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[FAIL] verify.ps1: native core CTest failed (exit $LASTEXITCODE)"
+            exit 1
+        }
+    } else {
+        Write-Host '[STEP 4] native core skipped (not built; pass -WithNative to build and test)'
+    }
+}
+
+Write-Host '[STEP 5] AutoHotkey /validate'
 $validateTargets = @(
     'UCLC.ahk',
     'scripts\pe_factory_cli.ahk',
-    'tests\probes\test_select_parallel_edges.ahk'
+    'tests\probes\test_select_parallel_edges.ahk',
+    'src\shell\RpcClient.ahk',
+    'src\shell\CoreBridge.ahk',
+    'src\shell\ShellBootstrap.ahk',
+    'src\shell\CatiaIntelClient.ahk',
+    'src\shell\EdgeAdvisorClient.ahk',
+    'src\kernel\EventBus.ahk',
+    'src\kernel\ModuleHost.ahk',
+    'src\modules\desktop_extras\DesktopExtrasModule.ahk',
+    'src\shell\overlay\GdipRuntime.ahk',
+    'src\shell\overlay\LayeredOverlayHost.ahk',
+    'src\ui\UiCommon.ahk'
 )
 foreach ($target in $validateTargets) {
     $targetPath = Join-Path $repoRoot $target
@@ -132,9 +170,9 @@ foreach ($target in $validateTargets) {
 }
 
 if ($SkipUnitTests) {
-    Write-Host '[STEP 5] unit tests skipped (-SkipUnitTests)'
+    Write-Host '[STEP 6] unit tests skipped (-SkipUnitTests)'
 } else {
-    Write-Host '[STEP 5] unit tests (tests\unit\**\test_*.ahk)'
+    Write-Host '[STEP 6] unit tests (tests\unit\**\test_*.ahk)'
     $unitDir = Join-Path $repoRoot 'tests\unit'
     $tests = @()
     if (Test-Path -LiteralPath $unitDir -PathType Container) {
@@ -149,30 +187,43 @@ if ($SkipUnitTests) {
     }
     $passed = 0
     $failed = 0
-    foreach ($testFile in $tests) {
-        $rel = $testFile.FullName.Substring($repoRoot.Length + 1).Replace('\', '/')
-        $testArgs = @('/ErrorStdOut=UTF-8', ('"' + $testFile.FullName + '"'))
-        $code = Invoke-Ahk -FilePath $AhkPath -Arguments $testArgs -WorkDir $repoRoot -Label $rel
-        $lastMatch = ''
-        foreach ($line in $script:LastAhkOutput) {
-            if ($line -match 'PASS:|\[SUMMARY\]|\[FAIL\]|\[ERROR\]') {
-                $lastMatch = $line.Trim()
+    $hadRequireLiveCore = Test-Path -LiteralPath 'Env:UCLC_REQUIRE_LIVE_CORE'
+    $prevRequireLiveCore = if ($hadRequireLiveCore) { $env:UCLC_REQUIRE_LIVE_CORE } else { $null }
+    try {
+        if ($WithNative -and -not $SkipNative) {
+            $env:UCLC_REQUIRE_LIVE_CORE = '1'
+        }
+        foreach ($testFile in $tests) {
+            $rel = $testFile.FullName.Substring($repoRoot.Length + 1).Replace('\', '/')
+            $testArgs = @('/ErrorStdOut=UTF-8', ('"' + $testFile.FullName + '"'))
+            $code = Invoke-Ahk -FilePath $AhkPath -Arguments $testArgs -WorkDir $repoRoot -Label $rel
+            $lastMatch = ''
+            foreach ($line in $script:LastAhkOutput) {
+                if ($line -match 'PASS:|\[SUMMARY\]|\[FAIL\]|\[ERROR\]') {
+                    $lastMatch = $line.Trim()
+                }
+            }
+            if ($code -eq 0) {
+                $passed++
+                if ($lastMatch.Length -gt 0) {
+                    Write-Host "[PASS] $rel (exit 0) :: $lastMatch"
+                } else {
+                    Write-Host "[PASS] $rel (exit 0)"
+                }
+            } else {
+                $failed++
+                if ($lastMatch.Length -gt 0) {
+                    Write-Host "[FAIL] $rel (exit $code) :: $lastMatch"
+                } else {
+                    Write-Host "[FAIL] $rel (exit $code)"
+                }
             }
         }
-        if ($code -eq 0) {
-            $passed++
-            if ($lastMatch.Length -gt 0) {
-                Write-Host "[PASS] $rel (exit 0) :: $lastMatch"
-            } else {
-                Write-Host "[PASS] $rel (exit 0)"
-            }
+    } finally {
+        if ($hadRequireLiveCore) {
+            $env:UCLC_REQUIRE_LIVE_CORE = $prevRequireLiveCore
         } else {
-            $failed++
-            if ($lastMatch.Length -gt 0) {
-                Write-Host "[FAIL] $rel (exit $code) :: $lastMatch"
-            } else {
-                Write-Host "[FAIL] $rel (exit $code)"
-            }
+            Remove-Item -LiteralPath 'Env:UCLC_REQUIRE_LIVE_CORE' -ErrorAction SilentlyContinue
         }
     }
     Write-Host "[SUMMARY] unit tests: $passed passed, $failed failed, $($tests.Count) total"

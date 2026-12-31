@@ -1,10 +1,10 @@
 #Requires AutoHotkey v2.0
 #Include "..\..\Lib\HUD\DpiMonitorHelper.ahk"
-#Include "..\..\Lib\HUD\GdipLayeredRenderer.ahk"
+#Include "..\..\src\shell\overlay\LayeredOverlayHost.ahk"
 #Include "CatiaPathProbe.ahk"
 
-; 备用宿主：当 _HudLayeredHost 不可用时使用（绝不裸调 Gui(）
-class _AdvisorLayeredHost extends Gui {
+; 内联阈值编辑弹窗宿主（绝不裸调 Gui()）
+class _AdvisorEditHost extends Gui {
     __New(options := "") {
         super.__New(options)
     }
@@ -20,14 +20,13 @@ class EdgeAdvisorHud {
         this._callbacks := callbacks
         this._destroyed := false
         this._released := false
-        this._runtime_acquired := false
         this._visible := false
         this._main_shown := false
         this._submenu_visible := false
         this._submenu_shown := false
         this._submenu_pinned := false
         this._sub_hide_pending := false
-        this._sub_hide_timer_fn := ObjBindMethod(this, "_OnSubHideTimer")
+        this._sub_hide_timer_fn := WeakCallback(this, "_OnSubHideTimer")
         this._similar_btn_rect := { x: 0, y: 0, w: 0, h: 0 }
         this._tip_active := false
         this._tip_last := ""
@@ -43,7 +42,7 @@ class EdgeAdvisorHud {
         this._edit_ctrl := 0
         this._edit_field := ""
         this._edit_pending := ""
-        this._edit_open_timer_fn := ObjBindMethod(this, "_OpenEditPopupDeferred")
+        this._edit_open_timer_fn := WeakCallback(this, "_OpenEditPopupDeferred")
         this._graphic_dir := ""
         cfg_dir := ""
         if IsObject(cfg) {
@@ -64,8 +63,8 @@ class EdgeAdvisorHud {
         this._icon_cache := Map()
         this._main_hover := ""
         this._sub_hover := ""
-        this._main_hits := []
-        this._sub_hits := []
+        this._main_hits := HitRegionRegistry()
+        this._sub_hits := HitRegionRegistry()
         this._main_rect := { x: 0, y: 0, w: 0, h: 0, scale: 1.0 }
         this._sub_rect := { x: 0, y: 0, w: 0, h: 0, scale: 1.0 }
         this._anchor := { x: 0, y: 0 }
@@ -77,29 +76,38 @@ class EdgeAdvisorHud {
         this._font_text := 0
         this._font_bold := 0
         this._font_small := 0
-        this._fmt_near := 0
-        this._fmt_center := 0
-        this._fmt_far := 0
 
-        this._main_gui := ""
-        this._sub_gui := ""
-        this._main_hwnd := 0
-        this._sub_hwnd := 0
-        this._dib_main := this._NewDibSlot()
-        this._dib_sub := this._NewDibSlot()
+        this._res := ""
+        this._win_main := ""
+        this._win_sub := ""
 
-        this._cb_down := ObjBindMethod(this, "_OnLButtonDown")
-        this._cb_move := ObjBindMethod(this, "_OnMouseMove")
-        this._cb_leave := ObjBindMethod(this, "_OnMouseLeave")
-        this._cb_edit_key := ObjBindMethod(this, "_OnEditKeyDown")
-        this._cb_edit_blur := ObjBindMethod(this, "_OnEditBlur")
-        this._cb_mouseact := ObjBindMethod(this, "_OnMouseActivate")
+        this._cb_edit_key := WeakCallback(this, "_OnEditKeyDown")
+        this._cb_edit_blur := WeakCallback(this, "_OnEditBlur")
+        this._cb_main_down := WeakCallback(this, "_OnMainMouseDown")
+        this._cb_main_move := WeakCallback(this, "_OnMainMouseMove")
+        this._cb_main_leave := WeakCallback(this, "_OnMainMouseLeave")
+        this._cb_sub_down := WeakCallback(this, "_OnSubMouseDown")
+        this._cb_sub_move := WeakCallback(this, "_OnSubMouseMove")
+        this._cb_sub_leave := WeakCallback(this, "_OnSubMouseLeave")
 
-        _GdipRuntime.Acquire()
-        this._runtime_acquired := true
         try {
-            this._InitFormats()
-            this._CreateHosts()
+            this._res := GdipResourceCache()
+            this._win_main := LayeredOverlayWindow({
+                present_mode: "ulw",
+                click_through: false,
+                dwm_mode: "none",
+                on_mouse_down: this._cb_main_down,
+                on_mouse_move: this._cb_main_move,
+                on_mouse_leave: this._cb_main_leave
+            })
+            this._win_sub := LayeredOverlayWindow({
+                present_mode: "ulw",
+                click_through: false,
+                dwm_mode: "none",
+                on_mouse_down: this._cb_sub_down,
+                on_mouse_move: this._cb_sub_move,
+                on_mouse_leave: this._cb_sub_leave
+            })
         } catch as e {
             this._ReleaseAll()
             throw Error("EdgeAdvisorHud 初始化失败: " . e.Message)
@@ -134,8 +142,7 @@ class EdgeAdvisorHud {
         this._main_rect := rect
         this._scale := (rect.scale > 0) ? rect.scale : 1.0
 
-        this._RenderMain(rect.w, rect.h, this._scale)
-        this._PresentLayered(this._main_hwnd, this._dib_main, rect.x, rect.y, rect.w, rect.h, this._main_shown)
+        this._RenderMain(rect.w, rect.h, this._scale, rect.x, rect.y)
         this._main_shown := true
         this._visible := true
 
@@ -153,10 +160,10 @@ class EdgeAdvisorHud {
         this._CancelSubHide()
         this._CloseEditPopup()
         this._ClearTip()
-        if (this._main_hwnd)
-            try DllCall("ShowWindow", "Ptr", this._main_hwnd, "Int", 0)
-        if (this._sub_hwnd)
-            try DllCall("ShowWindow", "Ptr", this._sub_hwnd, "Int", 0)
+        if IsObject(this._win_main)
+            try this._win_main.Hide()
+        if IsObject(this._win_sub)
+            try this._win_sub.Hide()
         this._visible := false
         this._main_shown := false
         this._submenu_shown := false
@@ -171,7 +178,7 @@ class EdgeAdvisorHud {
     }
 
     _ScheduleSubHide(delay_ms := 350) {
-        if (this._destroyed || this._submenu_pinned || !this._submenu_shown)
+        if (this._destroyed || this._submenu_pinned || !this._submenu_shown || !IsObject(this._sub_hide_timer_fn))
             return
         this._sub_hide_pending := true
         try SetTimer(this._sub_hide_timer_fn, -Max(100, delay_ms))
@@ -179,7 +186,8 @@ class EdgeAdvisorHud {
 
     _CancelSubHide() {
         this._sub_hide_pending := false
-        try SetTimer(this._sub_hide_timer_fn, 0)
+        if IsObject(this._sub_hide_timer_fn)
+            try SetTimer(this._sub_hide_timer_fn, 0)
     }
 
     _OnSubHideTimer() {
@@ -316,8 +324,7 @@ class EdgeAdvisorHud {
             rect := DpiMonitorHelper.ComputeHudRect(this._anchor.x, this._anchor.y, this._MainLogicalWidth(), EdgeAdvisorHud.MAIN_H, 14, 20, wa)
             this._main_rect := rect
             this._scale := (rect.scale > 0) ? rect.scale : 1.0
-            this._RenderMain(rect.w, rect.h, this._scale)
-            this._PresentLayered(this._main_hwnd, this._dib_main, rect.x, rect.y, rect.w, rect.h, this._main_shown)
+            this._RenderMain(rect.w, rect.h, this._scale, rect.x, rect.y)
             if (this._submenu_visible)
                 this._ShowSubmenuAtCurrent()
         }
@@ -665,9 +672,8 @@ class EdgeAdvisorHud {
         if (y + sub_h > wa.bottom - margin) {
             y := mr.y - gap - sub_h
         }
-        x := Max(wa.left + margin, Min(x, Max(wa.left + margin, wa.right - margin - sub_w)))
-        y := Max(wa.top + margin, Min(y, Max(wa.top + margin, wa.bottom - margin - sub_h)))
-        return { x: x, y: y, w: sub_w, h: sub_h, scale: scale }
+        clamped := OverlayClampHelper.ClampRectToWorkArea(x, y, sub_w, sub_h, wa, margin)
+        return { x: clamped.x, y: clamped.y, w: sub_w, h: sub_h, scale: scale }
     }
 
     _ShowSubmenuAtCurrent() {
@@ -679,15 +685,14 @@ class EdgeAdvisorHud {
         sh := Round(lay.h * scale)
         rect := this._ComputeSubmenuRect(sw, sh, scale)
         this._sub_rect := rect
-        this._RenderSub(sw, sh, scale)
-        this._PresentLayered(this._sub_hwnd, this._dib_sub, rect.x, rect.y, sw, sh, this._submenu_shown)
+        this._RenderSub(sw, sh, scale, rect.x, rect.y)
         this._submenu_shown := true
         this._submenu_visible := true
     }
 
     _HideSubWindowOnly() {
-        if (this._sub_hwnd)
-            try DllCall("ShowWindow", "Ptr", this._sub_hwnd, "Int", 0)
+        if IsObject(this._win_sub)
+            try this._win_sub.Hide()
         this._submenu_shown := false
     }
 
@@ -697,8 +702,7 @@ class EdgeAdvisorHud {
         r := this._main_rect
         if (r.w <= 0 || r.h <= 0)
             return
-        this._RenderMain(r.w, r.h, this._scale)
-        this._PresentLayered(this._main_hwnd, this._dib_main, r.x, r.y, r.w, r.h, true)
+        this._RenderMain(r.w, r.h, this._scale, r.x, r.y)
     }
 
     _RedrawSubOnly() {
@@ -707,68 +711,31 @@ class EdgeAdvisorHud {
         r := this._sub_rect
         if (r.w <= 0 || r.h <= 0)
             return
-        this._RenderSub(r.w, r.h, this._scale)
-        this._PresentLayered(this._sub_hwnd, this._dib_sub, r.x, r.y, r.w, r.h, true)
+        this._RenderSub(r.w, r.h, this._scale, r.x, r.y)
     }
 
-    _RenderMain(w, h, scale) {
-        if (!this._EnsureDib(this._dib_main, w, h))
-            return
-        pBmp := 0
-        st := DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", w * 4, "Int", 0x000E200B, "Ptr", this._dib_main.p_bits, "Ptr*", &pBmp)
-        if (st != 0 || !pBmp)
-            return
-        pGfx := 0
-        st := DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pBmp, "Ptr*", &pGfx)
-        if (st != 0 || !pGfx) {
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
-            return
-        }
-        try {
-            DllCall("gdiplus\GdipGraphicsClear", "Ptr", pGfx, "UInt", 0)
-            DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", pGfx, "Int", 4)
-            DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", pGfx, "Int", 5)
-            this._EnsureFonts(scale)
-            this._PaintMain(pGfx, w, h, scale)
-        } finally {
-            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
-        }
+    _RenderMain(w, h, scale, x, y) {
+        if (!IsObject(this._win_main))
+            return false
+        this._EnsureFonts(scale)
+        return this._win_main.RenderAndPresent(w, h, x, y, ObjBindMethod(this, "_PaintMain", scale), 5, 0)
     }
 
-    _RenderSub(w, h, scale) {
-        if (!this._EnsureDib(this._dib_sub, w, h))
-            return
-        pBmp := 0
-        st := DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", w * 4, "Int", 0x000E200B, "Ptr", this._dib_sub.p_bits, "Ptr*", &pBmp)
-        if (st != 0 || !pBmp)
-            return
-        pGfx := 0
-        st := DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", pBmp, "Ptr*", &pGfx)
-        if (st != 0 || !pGfx) {
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
-            return
-        }
-        try {
-            DllCall("gdiplus\GdipGraphicsClear", "Ptr", pGfx, "UInt", 0)
-            DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", pGfx, "Int", 4)
-            DllCall("gdiplus\GdipSetTextRenderingHint", "Ptr", pGfx, "Int", 5)
-            this._EnsureFonts(scale)
-            this._PaintSub(pGfx, w, h, scale)
-        } finally {
-            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", pGfx)
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
-        }
+    _RenderSub(w, h, scale, x, y) {
+        if (!IsObject(this._win_sub))
+            return false
+        this._EnsureFonts(scale)
+        return this._win_sub.RenderAndPresent(w, h, x, y, ObjBindMethod(this, "_PaintSub", scale), 5, 0)
     }
 
-    _PaintMain(gfx, w, h, scale) {
-        this._main_hits := []
+    _PaintMain(scale, canvas, w, h) {
+        this._main_hits.Clear()
         this._similar_btn_rect := { x: 0, y: 0, w: 0, h: 0 }
         r := Round(6 * scale)
         ; 半透明圆角底板 + CATIA 浅蓝灰渐变
-        this._FillRoundRectGradient(gfx, 0, 0, w, h, r, 0xF2F6F8FD, 0xF3C6CCE3)
-        this._StrokeRoundRect(gfx, 0.5, 0.5, w - 1, h - 1, r, 0xFF7F86A4, Max(1, 1 * scale))
-        this._FillRoundRect(gfx, 1 * scale, 1 * scale, w - 2 * scale, Max(1, 1 * scale), 2 * scale, 0x88FFFFFF)
+        canvas.FillRoundRectGradient(0, 0, w, h, r, 0xF2F6F8FD, 0xF3C6CCE3, 1, this._res)
+        canvas.StrokeRoundRect(0.5, 0.5, w - 1, h - 1, r, 0xFF7F86A4, Max(1, 1 * scale))
+        canvas.FillRoundRect(1 * scale, 1 * scale, w - 2 * scale, Max(1, 1 * scale), 2 * scale, 0x88FFFFFF, this._res)
 
         btns := this._VisibleButtons()
         pad := Round(7 * scale)
@@ -781,12 +748,12 @@ class EdgeAdvisorHud {
             bw := Round(btn.w * scale)
             hovered := (this._main_hover == btn.id)
             if (hovered) {
-                this._FillRoundRectGradient(gfx, bx, by, bw, bh, Round(4 * scale), 0xFF4B82C4, 0xFF2D5C9B)
-                this._StrokeRoundRect(gfx, bx, by, bw, bh, Round(4 * scale), 0xFF234A7D, Max(1, Round(1 * scale)))
+                canvas.FillRoundRectGradient(bx, by, bw, bh, Round(4 * scale), 0xFF4B82C4, 0xFF2D5C9B, 1, this._res)
+                canvas.StrokeRoundRect(bx, by, bw, bh, Round(4 * scale), 0xFF234A7D, Max(1, Round(1 * scale)))
                 fg := 0xFFFFFFFF
             } else {
-                this._FillRoundRect(gfx, bx, by, bw, bh, Round(4 * scale), 0x66FFFFFF)
-                this._StrokeRoundRect(gfx, bx, by, bw, bh, Round(4 * scale), 0x55A6ADC4, Max(1, Round(1 * scale)))
+                canvas.FillRoundRect(bx, by, bw, bh, Round(4 * scale), 0x66FFFFFF, this._res)
+                canvas.StrokeRoundRect(bx, by, bw, bh, Round(4 * scale), 0x55A6ADC4, Max(1, Round(1 * scale)))
                 fg := 0xFF22304F
             }
 
@@ -794,29 +761,29 @@ class EdgeAdvisorHud {
             if (btn.label == "") {
                 ix := bx + Round((bw - icon_size) / 2)
                 iy := by + Round((bh - icon_size) / 2)
-                this._DrawIcon(gfx, btn.icon, btn.fallback, ix, iy, icon_size, fg)
+                this._DrawIcon(canvas, btn.icon, btn.fallback, ix, iy, icon_size, fg)
             } else {
                 ix := bx + Round(6 * scale)
                 iy := by + Round((bh - icon_size) / 2)
-                this._DrawIcon(gfx, btn.icon, btn.fallback, ix, iy, icon_size, fg)
+                this._DrawIcon(canvas, btn.icon, btn.fallback, ix, iy, icon_size, fg)
                 tx := bx + Round(30 * scale)
                 tw := bw - Round(34 * scale)
-                this._DrawText(gfx, btn.label, this._font_text, tx, by, tw, bh, this._fmt_near, fg)
+                canvas.DrawText(btn.label, this._font_text, tx, by, tw, bh, fg, this._res.fmt_near, this._res)
             }
-            this._main_hits.Push({ id: btn.id, x: bx, y: by, w: bw, h: bh })
+            this._main_hits.Add({ id: btn.id, x: bx, y: by, w: bw, h: bh })
             if (btn.id == "similar")
                 this._similar_btn_rect := { x: bx, y: by, w: bw, h: bh }
             bx += bw + gap
         }
     }
 
-    _PaintSub(gfx, w, h, scale) {
-        this._sub_hits := []
+    _PaintSub(scale, canvas, w, h) {
+        this._sub_hits.Clear()
         lay := this._SubLayout()
         r := Round(6 * scale)
-        this._FillRoundRectGradient(gfx, 0, 0, w, h, r, 0xF6F8FAFF, 0xF5C8CEE5)
-        this._StrokeRoundRect(gfx, 0.5, 0.5, w - 1, h - 1, r, 0xFF7F86A4, Max(1, Round(1 * scale)))
-        this._FillRoundRect(gfx, 1 * scale, 1 * scale, w - 2 * scale, Max(1, Round(1 * scale)), 2 * scale, 0x88FFFFFF)
+        canvas.FillRoundRectGradient(0, 0, w, h, r, 0xF6F8FAFF, 0xF5C8CEE5, 1, this._res)
+        canvas.StrokeRoundRect(0.5, 0.5, w - 1, h - 1, r, 0xFF7F86A4, Max(1, Round(1 * scale)))
+        canvas.FillRoundRect(1 * scale, 1 * scale, w - 2 * scale, Max(1, Round(1 * scale)), 2 * scale, 0x88FFFFFF, this._res)
 
         row_x := Round(lay.row_x * scale)
         row_w := Round(lay.row_w * scale)
@@ -827,48 +794,48 @@ class EdgeAdvisorHud {
             ry := Round(lay.item_ys[idx] * scale)
             hov := (this._sub_hover == ("mode:" . item.id))
             if (hov) {
-                this._FillRoundRectGradient(gfx, row_x, ry, row_w, row_h, Round(3 * scale), 0xFF4B82C4, 0xFF2D5C9B)
-                this._StrokeRoundRect(gfx, row_x, ry, row_w, row_h, Round(3 * scale), 0xFF234A7D, Max(1, Round(1 * scale)))
-                this._FillRect(gfx, row_x + Round(1 * scale), ry + Round(1 * scale), Round(3 * scale), row_h - Round(2 * scale), 0xFFFF7300)
+                canvas.FillRoundRectGradient(row_x, ry, row_w, row_h, Round(3 * scale), 0xFF4B82C4, 0xFF2D5C9B, 1, this._res)
+                canvas.StrokeRoundRect(row_x, ry, row_w, row_h, Round(3 * scale), 0xFF234A7D, Max(1, Round(1 * scale)))
+                canvas.FillRect(row_x + Round(1 * scale), ry + Round(1 * scale), Round(3 * scale), row_h - Round(2 * scale), 0xFFFF7300, this._res)
                 fg := 0xFFFFFFFF
             } else {
-                this._FillRoundRect(gfx, row_x, ry, row_w, row_h, Round(3 * scale), 0x22FFFFFF)
+                canvas.FillRoundRect(row_x, ry, row_w, row_h, Round(3 * scale), 0x22FFFFFF, this._res)
                 fg := 0xFF1E2940
             }
             ix := row_x + Round(8 * scale)
             iy := ry + Round((row_h - isz) / 2)
-            this._DrawIcon(gfx, item.icon, item.fallback, ix, iy, isz, fg)
+            this._DrawIcon(canvas, item.icon, item.fallback, ix, iy, isz, fg)
             tx := row_x + Round(32 * scale)
             tw := row_w - Round(38 * scale)
-            this._DrawText(gfx, item.label, this._font_text, tx, ry, tw, row_h, this._fmt_near, fg)
-            this._sub_hits.Push({ kind: "mode", id: item.id, x: row_x, y: ry, w: row_w, h: row_h })
+            canvas.DrawText(item.label, this._font_text, tx, ry, tw, row_h, fg, this._res.fmt_near, this._res)
+            this._sub_hits.Add({ kind: "mode", id: item.id, x: row_x, y: ry, w: row_w, h: row_h })
         }
 
         if (lay.show_params) {
             py := Round(lay.param_y * scale)
             ph := Round(lay.ctrl_h * scale)
-            this._PaintParamGroup(gfx, lay, lay.ctrl_x, py, ph, scale, "angle", "∠")
-            this._PaintParamGroup(gfx, lay, lay.ctrl_x + lay.group_w + lay.group_gap, py, ph, scale, "len", "L")
+            this._PaintParamGroup(canvas, lay, lay.ctrl_x, py, ph, scale, "angle", "∠")
+            this._PaintParamGroup(canvas, lay, lay.ctrl_x + lay.group_w + lay.group_gap, py, ph, scale, "len", "L")
         }
 
         lpy := Round(lay.loop_ctrl_y * scale)
         lph := Round(lay.ctrl_h * scale)
-        this._PaintLoopGroup(gfx, lay, lay.ctrl_x, lpy, lph, scale, "a", "A侧")
-        this._PaintLoopGroup(gfx, lay, lay.ctrl_x + lay.group_w + lay.group_gap, lpy, lph, scale, "b", "B侧")
+        this._PaintLoopGroup(canvas, lay, lay.ctrl_x, lpy, lph, scale, "a", "A侧")
+        this._PaintLoopGroup(canvas, lay, lay.ctrl_x + lay.group_w + lay.group_gap, lpy, lph, scale, "b", "B侧")
 
         ; 底部提示 + 动态状态行
         hint_y := Round(lay.hint_y * scale)
-        this._DrawText(gfx, "点击替换选区 | Shift+点击追加", this._font_small, Round(12 * scale), hint_y, Round((EdgeAdvisorHud.SUB_W - 24) * scale), Round(16 * scale), this._fmt_near, 0xFF59627E)
+        canvas.DrawText("点击替换选区 | Shift+点击追加", this._font_small, Round(12 * scale), hint_y, Round((EdgeAdvisorHud.SUB_W - 24) * scale), Round(16 * scale), 0xFF59627E, this._res.fmt_near, this._res)
 
         status := (this._status_text != "") ? this._status_text : "请选择相似边匹配模式"
         status_fg := 0xFF255D9E
         if (InStr(status, "失败") || InStr(status, "超限") || InStr(status, "超时") || InStr(status, "异常"))
             status_fg := 0xFFB03A2E
         status_y := Round(lay.status_y * scale)
-        this._DrawText(gfx, "● " . status, this._font_bold, Round(12 * scale), status_y, Round((EdgeAdvisorHud.SUB_W - 22) * scale), Round(20 * scale), this._fmt_near, status_fg)
+        canvas.DrawText("● " . status, this._font_bold, Round(12 * scale), status_y, Round((EdgeAdvisorHud.SUB_W - 22) * scale), Round(20 * scale), status_fg, this._res.fmt_near, this._res)
     }
 
-    _PaintParamGroup(gfx, lay, gx_logical, py, ph, scale, field, label) {
+    _PaintParamGroup(canvas, lay, gx_logical, py, ph, scale, field, label) {
         gx := Round(gx_logical * scale)
         gw := Round(lay.group_w * scale)
         lbl_w := Round(18 * scale)
@@ -880,7 +847,7 @@ class EdgeAdvisorHud {
         val_w := Max(Round(20 * scale), plus_x - gap - val_x)
         is_angle := (field == "angle")
 
-        this._DrawText(gfx, label, this._font_bold, gx, py, lbl_w, ph, this._fmt_center, 0xFF2A3555)
+        canvas.DrawText(label, this._font_bold, gx, py, lbl_w, ph, 0xFF2A3555, this._res.fmt_center, this._res)
 
         dec_enabled := true
         inc_enabled := true
@@ -902,8 +869,8 @@ class EdgeAdvisorHud {
         }
         dec_hov := (this._sub_hover == ("param:" . field . "_dec"))
         inc_hov := (this._sub_hover == ("param:" . field . "_inc"))
-        this._DrawMiniBtn(gfx, dec_x, py, btn_w, ph, "−", dec_hov, dec_enabled, false, scale)
-        this._DrawMiniBtn(gfx, plus_x, py, btn_w, ph, "+", inc_hov, inc_enabled, false, scale)
+        this._DrawMiniBtn(canvas, dec_x, py, btn_w, ph, "−", dec_hov, dec_enabled, false, scale)
+        this._DrawMiniBtn(canvas, plus_x, py, btn_w, ph, "+", inc_hov, inc_enabled, false, scale)
 
         val_text := ""
         val_tip := ""
@@ -919,14 +886,14 @@ class EdgeAdvisorHud {
         }
         val_hov := (this._sub_hover == ("param:" . field . "_val"))
         editing := (this._edit_field == field && IsObject(this._edit_popup))
-        this._DrawValueCapsule(gfx, val_x, py, val_w, ph, val_text, val_hov, editing, true, scale)
+        this._DrawValueCapsule(canvas, val_x, py, val_w, ph, val_text, val_hov, editing, true, scale)
 
-        this._sub_hits.Push({ kind: "param", id: field . "_dec", enabled: dec_enabled, x: dec_x, y: py, w: btn_w, h: ph, tip: dec_tip })
-        this._sub_hits.Push({ kind: "param", id: field . "_val", enabled: true, x: val_x, y: py, w: val_w, h: ph, tip: val_tip })
-        this._sub_hits.Push({ kind: "param", id: field . "_inc", enabled: inc_enabled, x: plus_x, y: py, w: btn_w, h: ph, tip: inc_tip })
+        this._sub_hits.Add({ kind: "param", id: field . "_dec", enabled: dec_enabled, x: dec_x, y: py, w: btn_w, h: ph, tip: dec_tip })
+        this._sub_hits.Add({ kind: "param", id: field . "_val", enabled: true, x: val_x, y: py, w: val_w, h: ph, tip: val_tip })
+        this._sub_hits.Add({ kind: "param", id: field . "_inc", enabled: inc_enabled, x: plus_x, y: py, w: btn_w, h: ph, tip: inc_tip })
     }
 
-    _PaintLoopGroup(gfx, lay, gx_logical, py, ph, scale, side, label) {
+    _PaintLoopGroup(canvas, lay, gx_logical, py, ph, scale, side, label) {
         gx := Round(gx_logical * scale)
         gw := Round(lay.group_w * scale)
         lbl_w := Round(26 * scale)
@@ -941,12 +908,12 @@ class EdgeAdvisorHud {
         active := info.active ? true : false
         closed_full := info.closed_full ? true : false
         lbl_fg := active ? 0xFF2A3555 : 0xFF9AA3B8
-        this._DrawText(gfx, label, this._font_small, gx, py, lbl_w, ph, this._fmt_center, lbl_fg)
+        canvas.DrawText(label, this._font_small, gx, py, lbl_w, ph, lbl_fg, this._res.fmt_center, this._res)
 
         dec_hov := (this._sub_hover == ("loop:" . side . "_dec"))
         inc_hov := (this._sub_hover == ("loop:" . side . "_inc"))
-        this._DrawMiniBtn(gfx, dec_x, py, btn_w, ph, "−", dec_hov, info.can_dec, active && info.can_dec, scale)
-        this._DrawMiniBtn(gfx, plus_x, py, btn_w, ph, "+", inc_hov, info.can_inc, active && info.can_inc, scale)
+        this._DrawMiniBtn(canvas, dec_x, py, btn_w, ph, "−", dec_hov, info.can_dec, active && info.can_dec, scale)
+        this._DrawMiniBtn(canvas, plus_x, py, btn_w, ph, "+", inc_hov, info.can_inc, active && info.can_inc, scale)
 
         cnt_text := ""
         if (!active)
@@ -957,75 +924,75 @@ class EdgeAdvisorHud {
             cnt_text := info.count . "/" . info.max
         pr := Round(ph / 2)
         if (!active) {
-            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFF1F3F8)
-            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFFF1F3F8, this._res)
+            canvas.StrokeRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
             cnt_fg := 0xFF9AA3B8
         } else if (closed_full) {
-            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFFFF3DA)
-            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFD79A3A, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFFFFF3DA, this._res)
+            canvas.StrokeRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFFD79A3A, Max(1, Round(1 * scale)))
             cnt_fg := 0xFF8A5A10
         } else if (info.count > 0) {
-            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFDCE9FB)
-            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFF6F93C4, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFFDCE9FB, this._res)
+            canvas.StrokeRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFF6F93C4, Max(1, Round(1 * scale)))
             cnt_fg := 0xFF1F4E8C
         } else {
-            this._FillRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFEDF0F7)
-            this._StrokeRoundRect(gfx, cnt_x, py, cnt_w, ph, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFFEDF0F7, this._res)
+            canvas.StrokeRoundRect(cnt_x, py, cnt_w, ph, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
             cnt_fg := 0xFF33405F
         }
-        this._DrawText(gfx, cnt_text, this._font_small, cnt_x, py, cnt_w, ph, this._fmt_center, cnt_fg)
+        canvas.DrawText(cnt_text, this._font_small, cnt_x, py, cnt_w, ph, cnt_fg, this._res.fmt_center, this._res)
 
         dec_tip := ""
         if (!active)
             dec_tip := "Loop 未激活"
         else if (info.count <= 0)
             dec_tip := "已是最小（0）"
-        this._sub_hits.Push({ kind: "loop", id: side . "_dec", side: side, delta: -1, enabled: info.can_dec, x: dec_x, y: py, w: btn_w, h: ph, tip: dec_tip })
-        this._sub_hits.Push({ kind: "loop", id: side . "_inc", side: side, delta: 1, enabled: info.can_inc, x: plus_x, y: py, w: btn_w, h: ph, tip: info.inc_tip })
+        this._sub_hits.Add({ kind: "loop", id: side . "_dec", side: side, delta: -1, enabled: info.can_dec, x: dec_x, y: py, w: btn_w, h: ph, tip: dec_tip })
+        this._sub_hits.Add({ kind: "loop", id: side . "_inc", side: side, delta: 1, enabled: info.can_inc, x: plus_x, y: py, w: btn_w, h: ph, tip: info.inc_tip })
     }
 
-    _DrawMiniBtn(gfx, x, y, w, h, label, hovered, enabled, emphasis, scale) {
+    _DrawMiniBtn(canvas, x, y, w, h, label, hovered, enabled, emphasis, scale) {
         pr := Round(3 * scale)
         if (!enabled) {
-            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFF1F3F8)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(x, y, w, h, pr, 0xFFF1F3F8, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
             fg := 0xFFA6AEC0
         } else if (hovered) {
-            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
+            canvas.FillRoundRectGradient(x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B, 1, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
             fg := 0xFFFFFFFF
         } else if (emphasis) {
-            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFFE1EDFB, 0xFFCEDBEF)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF7A9CCB, Max(1, Round(1 * scale)))
+            canvas.FillRoundRectGradient(x, y, w, h, pr, 0xFFE1EDFB, 0xFFCEDBEF, 1, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFF7A9CCB, Max(1, Round(1 * scale)))
             fg := 0xFF1F4E8C
         } else {
-            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFEDF0F7)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(x, y, w, h, pr, 0xFFEDF0F7, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
             fg := 0xFF33405F
         }
-        this._DrawText(gfx, label, this._font_text, x, y, w, h, this._fmt_center, fg)
+        canvas.DrawText(label, this._font_text, x, y, w, h, fg, this._res.fmt_center, this._res)
     }
 
-    _DrawValueCapsule(gfx, x, y, w, h, text, hovered, active, enabled, scale) {
+    _DrawValueCapsule(canvas, x, y, w, h, text, hovered, active, enabled, scale) {
         pr := Round(h / 2)
         if (!enabled) {
-            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFF1F3F8)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(x, y, w, h, pr, 0xFFF1F3F8, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFFC4C9D7, Max(1, Round(1 * scale)))
             fg := 0xFF9AA3B8
         } else if (active) {
-            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
+            canvas.FillRoundRectGradient(x, y, w, h, pr, 0xFF4B82C4, 0xFF2D5C9B, 1, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFF234A7D, Max(1, Round(1 * scale)))
             fg := 0xFFFFFFFF
         } else if (hovered) {
-            this._FillRoundRectGradient(gfx, x, y, w, h, pr, 0xFF6E9FD8, 0xFF4072B0)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFF2D5C9B, Max(1, Round(1 * scale)))
+            canvas.FillRoundRectGradient(x, y, w, h, pr, 0xFF6E9FD8, 0xFF4072B0, 1, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFF2D5C9B, Max(1, Round(1 * scale)))
             fg := 0xFFFFFFFF
         } else {
-            this._FillRoundRect(gfx, x, y, w, h, pr, 0xFFEDF0F7)
-            this._StrokeRoundRect(gfx, x, y, w, h, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
+            canvas.FillRoundRect(x, y, w, h, pr, 0xFFEDF0F7, this._res)
+            canvas.StrokeRoundRect(x, y, w, h, pr, 0xFFA7AEC4, Max(1, Round(1 * scale)))
             fg := 0xFF33405F
         }
-        this._DrawText(gfx, text, this._font_small, x, y, w, h, this._fmt_center, fg)
+        canvas.DrawText(text, this._font_small, x, y, w, h, fg, this._res.fmt_center, this._res)
     }
 
     _LoopActive() {
@@ -1086,296 +1053,25 @@ class EdgeAdvisorHud {
         return s
     }
 
-    ; ---------------- GDI+ 绘制基元 ----------------
-
-    _NewDibSlot() {
-        return { hdc: 0, hbm: 0, hbm_old: 0, p_bits: 0, w: 0, h: 0 }
-    }
-
-    _EnsureDib(slot, w, h) {
-        if (slot.w == w && slot.h == h && slot.hdc && slot.hbm)
-            return true
-        this._ReleaseDib(slot)
-        hdc := DllCall("CreateCompatibleDC", "Ptr", 0, "Ptr")
-        if (!hdc)
-            return false
-        bi := Buffer(40, 0)
-        NumPut("UInt", 40, bi, 0)
-        NumPut("Int", w, bi, 4)
-        NumPut("Int", -h, bi, 8)
-        NumPut("UShort", 1, bi, 12)
-        NumPut("UShort", 32, bi, 14)
-        NumPut("UInt", 0, bi, 16)
-        bits := 0
-        hbm := DllCall("CreateDIBSection", "Ptr", hdc, "Ptr", bi.Ptr, "UInt", 0, "Ptr*", &bits, "Ptr", 0, "UInt", 0, "Ptr")
-        if (!hbm || !bits) {
-            DllCall("DeleteDC", "Ptr", hdc)
-            return false
-        }
-        old := DllCall("SelectObject", "Ptr", hdc, "Ptr", hbm, "Ptr")
-        slot.hdc := hdc
-        slot.hbm := hbm
-        slot.hbm_old := old
-        slot.p_bits := bits
-        slot.w := w
-        slot.h := h
-        return true
-    }
-
-    _ReleaseDib(slot) {
-        if !IsObject(slot)
-            return
-        if (slot.hbm) {
-            if (slot.hdc && slot.hbm_old)
-                try DllCall("SelectObject", "Ptr", slot.hdc, "Ptr", slot.hbm_old, "Ptr")
-            try DllCall("DeleteObject", "Ptr", slot.hbm)
-            slot.hbm := 0
-            slot.hbm_old := 0
-        }
-        if (slot.hdc) {
-            try DllCall("DeleteDC", "Ptr", slot.hdc)
-            slot.hdc := 0
-        }
-        slot.p_bits := 0
-        slot.w := 0
-        slot.h := 0
-    }
-
-    _PresentLayered(hwnd, slot, x, y, w, h, was_visible) {
-        if (!hwnd || !IsObject(slot) || !slot.hdc)
-            return
-        pt_dst := Buffer(8, 0)
-        NumPut("Int", x, pt_dst, 0)
-        NumPut("Int", y, pt_dst, 4)
-        sz := Buffer(8, 0)
-        NumPut("Int", w, sz, 0)
-        NumPut("Int", h, sz, 4)
-        pt_src := Buffer(8, 0)
-        blend := Buffer(4, 0)
-        NumPut("UChar", 0, blend, 0)
-        NumPut("UChar", 0, blend, 1)
-        NumPut("UChar", 255, blend, 2)
-        NumPut("UChar", 1, blend, 3)
-        ; 禁止激活（SWP_NOACTIVATE=0x10），并保持置顶
-        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", -1, "Int", x, "Int", y, "Int", w, "Int", h, "UInt", 0x0010)
-        DllCall("UpdateLayeredWindow", "Ptr", hwnd, "Ptr", 0, "Ptr", pt_dst.Ptr, "Ptr", sz.Ptr, "Ptr", slot.hdc, "Ptr", pt_src.Ptr, "UInt", 0, "Ptr", blend.Ptr, "UInt", 2)
-        if (!was_visible)
-            DllCall("ShowWindow", "Ptr", hwnd, "Int", 4) ; SW_SHOWNOACTIVATE
-    }
-
-    _Brush(argb) {
-        b := 0
-        st := DllCall("gdiplus\GdipCreateSolidFill", "UInt", argb, "Ptr*", &b)
-        return (st == 0 && b) ? b : 0
-    }
-
-    _FillRect(gfx, x, y, w, h, argb) {
-        if (w <= 0 || h <= 0)
-            return
-        b := this._Brush(argb)
-        if (!b)
-            return
-        DllCall("gdiplus\GdipFillRectangle", "Ptr", gfx, "Ptr", b, "Float", x, "Float", y, "Float", w, "Float", h)
-        DllCall("gdiplus\GdipDeleteBrush", "Ptr", b)
-    }
-
-    _CreateRoundRectPath(x, y, w, h, r) {
-        path := 0
-        DllCall("gdiplus\GdipCreatePath", "Int", 0, "Ptr*", &path)
-        if (!path || w <= 0 || h <= 0)
-            return path
-        r := Min(r, Min(w, h) / 2)
-        if (r <= 0) {
-            DllCall("gdiplus\GdipAddPathRectangle", "Ptr", path, "Float", x, "Float", y, "Float", w, "Float", h)
-            return path
-        }
-        d := r * 2
-        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", x, "Float", y, "Float", d, "Float", d, "Float", 180, "Float", 90)
-        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", x + w - d, "Float", y, "Float", d, "Float", d, "Float", 270, "Float", 90)
-        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", x + w - d, "Float", y + h - d, "Float", d, "Float", d, "Float", 0, "Float", 90)
-        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", x, "Float", y + h - d, "Float", d, "Float", d, "Float", 90, "Float", 90)
-        DllCall("gdiplus\GdipClosePathFigure", "Ptr", path)
-        return path
-    }
-
-    _FillRoundRect(gfx, x, y, w, h, r, argb) {
-        if (w <= 0 || h <= 0)
-            return
-        path := this._CreateRoundRectPath(x, y, w, h, r)
-        if (!path)
-            return
-        b := this._Brush(argb)
-        if (b) {
-            DllCall("gdiplus\GdipFillPath", "Ptr", gfx, "Ptr", b, "Ptr", path)
-            DllCall("gdiplus\GdipDeleteBrush", "Ptr", b)
-        }
-        DllCall("gdiplus\GdipDeletePath", "Ptr", path)
-    }
-
-    _FillRoundRectGradient(gfx, x, y, w, h, r, argb_top, argb_bottom) {
-        if (w <= 0 || h <= 0)
-            return
-        path := this._CreateRoundRectPath(x, y, w, h, r)
-        if (!path)
-            return
-        rect := Buffer(16, 0)
-        NumPut("Float", x, rect, 0)
-        NumPut("Float", y, rect, 4)
-        NumPut("Float", w, rect, 8)
-        NumPut("Float", h, rect, 12)
-        br := 0
-        st := DllCall("gdiplus\GdipCreateLineBrushFromRect", "Ptr", rect.Ptr, "UInt", argb_top, "UInt", argb_bottom, "Int", 1, "Int", 3, "Ptr*", &br)
-        if (st == 0 && br) {
-            DllCall("gdiplus\GdipFillPath", "Ptr", gfx, "Ptr", br, "Ptr", path)
-            DllCall("gdiplus\GdipDeleteBrush", "Ptr", br)
-        } else {
-            b := this._Brush(argb_top)
-            if (b) {
-                DllCall("gdiplus\GdipFillPath", "Ptr", gfx, "Ptr", b, "Ptr", path)
-                DllCall("gdiplus\GdipDeleteBrush", "Ptr", b)
-            }
-        }
-        DllCall("gdiplus\GdipDeletePath", "Ptr", path)
-    }
-
-    _StrokeRoundRect(gfx, x, y, w, h, r, argb, width) {
-        if (w <= 0 || h <= 0)
-            return
-        path := this._CreateRoundRectPath(x, y, w, h, r)
-        if (!path)
-            return
-        pen := 0
-        st := DllCall("gdiplus\GdipCreatePen1", "UInt", argb, "Float", width, "Int", 2, "Ptr*", &pen)
-        if (st == 0 && pen) {
-            DllCall("gdiplus\GdipDrawPath", "Ptr", gfx, "Ptr", pen, "Ptr", path)
-            DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-        }
-        DllCall("gdiplus\GdipDeletePath", "Ptr", path)
-    }
-
-    _DrawLine(gfx, x1, y1, x2, y2, argb, width) {
-        pen := 0
-        st := DllCall("gdiplus\GdipCreatePen1", "UInt", argb, "Float", width, "Int", 2, "Ptr*", &pen)
-        if (st == 0 && pen) {
-            DllCall("gdiplus\GdipDrawLine", "Ptr", gfx, "Ptr", pen, "Float", x1, "Float", y1, "Float", x2, "Float", y2)
-            DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-        }
-    }
-
-    _DrawArc(gfx, x, y, w, h, start_deg, sweep_deg, argb, width) {
-        pen := 0
-        st := DllCall("gdiplus\GdipCreatePen1", "UInt", argb, "Float", width, "Int", 2, "Ptr*", &pen)
-        if (st == 0 && pen) {
-            DllCall("gdiplus\GdipDrawArc", "Ptr", gfx, "Ptr", pen, "Float", x, "Float", y, "Float", w, "Float", h, "Float", start_deg, "Float", sweep_deg)
-            DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-        }
-    }
-
-    _DrawEllipse(gfx, x, y, w, h, argb, width) {
-        pen := 0
-        st := DllCall("gdiplus\GdipCreatePen1", "UInt", argb, "Float", width, "Int", 2, "Ptr*", &pen)
-        if (st == 0 && pen) {
-            DllCall("gdiplus\GdipDrawEllipse", "Ptr", gfx, "Ptr", pen, "Float", x, "Float", y, "Float", w, "Float", h)
-            DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-        }
-    }
-
-    _DrawText(gfx, text, font, x, y, w, h, fmt, argb) {
-        if (text == "" || !font)
-            return
-        b := this._Brush(argb)
-        if (!b)
-            return
-        rect := Buffer(16, 0)
-        NumPut("Float", x, rect, 0)
-        NumPut("Float", y, rect, 4)
-        NumPut("Float", w, rect, 8)
-        NumPut("Float", h, rect, 12)
-        DllCall("gdiplus\GdipDrawString", "Ptr", gfx, "Str", text, "Int", -1, "Ptr", font, "Ptr", rect.Ptr, "Ptr", fmt, "Ptr", b)
-        DllCall("gdiplus\GdipDeleteBrush", "Ptr", b)
-    }
-
-    ; ---------------- GDI+ 字体与格式 ----------------
-
-    _InitFormats() {
-        this._fmt_near := this._CreateFormat(0)
-        this._fmt_center := this._CreateFormat(1)
-        this._fmt_far := this._CreateFormat(2)
-    }
-
-    _CreateFormat(align) {
-        fmt := 0
-        st := DllCall("gdiplus\GdipCreateStringFormat", "Int", 0, "Int", 0, "Ptr*", &fmt)
-        if (st != 0 || !fmt)
-            return 0
-        DllCall("gdiplus\GdipSetStringFormatAlign", "Ptr", fmt, "Int", align)
-        DllCall("gdiplus\GdipSetStringFormatLineAlign", "Ptr", fmt, "Int", 1)
-        DllCall("gdiplus\GdipSetStringFormatTrimming", "Ptr", fmt, "Int", 3)
-        DllCall("gdiplus\GdipSetStringFormatFlags", "Ptr", fmt, "Int", 0x1000)
-        return fmt
-    }
-
-    _ReleaseFormats() {
-        for key in ["_fmt_near", "_fmt_center", "_fmt_far"] {
-            p := this.%key%
-            if (p) {
-                try DllCall("gdiplus\GdipDeleteStringFormat", "Ptr", p)
-                this.%key% := 0
-            }
-        }
-    }
+    ; ---------------- GDI+ 字体 ----------------
 
     _EnsureFonts(scale) {
         if (Abs(this._font_scale - scale) <= 0.001 && this._font_family != 0)
             return
-        this._ReleaseFonts()
-        fam := 0
-        for name in ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"] {
-            f := 0
-            st := DllCall("gdiplus\GdipCreateFontFamilyFromName", "WStr", name, "Ptr", 0, "Ptr*", &f)
-            if (st == 0 && f) {
-                fam := f
-                break
-            }
-        }
-        if (!fam) {
-            st := DllCall("gdiplus\GdipGetGenericFontFamilySansSerif", "Ptr*", &fam)
-            if (st != 0)
-                fam := 0
-        }
+        this._res.ReleaseFonts()
+        this._font_family := 0
+        this._font_text := 0
+        this._font_bold := 0
+        this._font_small := 0
+        this._font_scale := -1.0
+        fam := this._res.CreateFamily(["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"])
         if (!fam)
             return
         this._font_family := fam
-        this._font_text := this._CreateFont(fam, 12.0 * scale, 0)
-        this._font_bold := this._CreateFont(fam, 11.5 * scale, 1)
-        this._font_small := this._CreateFont(fam, 9.5 * scale, 0)
+        this._font_text := this._res.CreateFont(fam, 12.0 * scale, 0)
+        this._font_bold := this._res.CreateFont(fam, 11.5 * scale, 1)
+        this._font_small := this._res.CreateFont(fam, 9.5 * scale, 0)
         this._font_scale := scale
-    }
-
-    _CreateFont(family, size_px, style) {
-        font := 0
-        st := DllCall("gdiplus\GdipCreateFont", "Ptr", family, "Float", size_px, "Int", style, "Int", 2, "Ptr*", &font)
-        return (st == 0 && font) ? font : 0
-    }
-
-    _ReleaseFonts() {
-        if (this._font_text) {
-            try DllCall("gdiplus\GdipDeleteFont", "Ptr", this._font_text)
-            this._font_text := 0
-        }
-        if (this._font_bold) {
-            try DllCall("gdiplus\GdipDeleteFont", "Ptr", this._font_bold)
-            this._font_bold := 0
-        }
-        if (this._font_small) {
-            try DllCall("gdiplus\GdipDeleteFont", "Ptr", this._font_small)
-            this._font_small := 0
-        }
-        if (this._font_family) {
-            try DllCall("gdiplus\GdipDeleteFontFamily", "Ptr", this._font_family)
-            this._font_family := 0
-        }
-        this._font_scale := -1.0
     }
 
     ; ---------------- 图标（CATIA BMP 缓存 + 精确透明抠色 + 矢量降级） ----------------
@@ -1490,19 +1186,20 @@ class EdgeAdvisorHud {
         this._icon_cache := Map()
     }
 
-    _DrawIcon(gfx, rel, fallback_key, x, y, size, color_argb) {
+    _DrawIcon(canvas, rel, fallback_key, x, y, size, color_argb) {
         entry := this._GetIcon(rel)
         if IsObject(entry) && entry.ok && entry.bmp {
+            gfx := canvas.gfx
             if (entry.attrs)
                 DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", gfx, "Ptr", entry.bmp, "Int", Round(x), "Int", Round(y), "Int", Round(size), "Int", Round(size), "Int", 0, "Int", 0, "Int", entry.w, "Int", entry.h, "Int", 2, "Ptr", entry.attrs, "Ptr", 0, "Ptr", 0)
             else
                 DllCall("gdiplus\GdipDrawImageRectI", "Ptr", gfx, "Ptr", entry.bmp, "Int", Round(x), "Int", Round(y), "Int", Round(size), "Int", Round(size))
             return
         }
-        this._DrawVectorIcon(gfx, fallback_key, x, y, size, color_argb)
+        this._DrawVectorIcon(canvas, fallback_key, x, y, size, color_argb)
     }
 
-    _DrawVectorIcon(gfx, key, x, y, size, color) {
+    _DrawVectorIcon(canvas, key, x, y, size, color) {
         pad := size * 0.16
         lw := Max(1.2, size * 0.085)
         l := x + pad
@@ -1513,68 +1210,62 @@ class EdgeAdvisorHud {
         my := y + size * 0.5
         switch key {
             case "fillet":
-                this._DrawLine(gfx, l, b, l, t + size * 0.30, color, lw)
-                this._DrawArc(gfx, l, t, size * 0.72, size * 0.72, 180, 90, color, lw)
-                this._DrawLine(gfx, l + size * 0.30, t, r, t, color, lw)
+                canvas.DrawLine(l, b, l, t + size * 0.30, color, lw)
+                canvas.DrawArc(l, t, size * 0.72, size * 0.72, 180, 90, color, lw)
+                canvas.DrawLine(l + size * 0.30, t, r, t, color, lw)
             case "chamfer":
-                this._DrawLine(gfx, l, b, l, t + size * 0.34, color, lw)
-                this._DrawLine(gfx, l, t + size * 0.34, l + size * 0.34, t, color, lw)
-                this._DrawLine(gfx, l + size * 0.34, t, r, t, color, lw)
+                canvas.DrawLine(l, b, l, t + size * 0.34, color, lw)
+                canvas.DrawLine(l, t + size * 0.34, l + size * 0.34, t, color, lw)
+                canvas.DrawLine(l + size * 0.34, t, r, t, color, lw)
             case "similar":
-                this._DrawLine(gfx, l + size * 0.14, t, r, t, color, lw)
-                this._DrawLine(gfx, l, b - size * 0.14, r - size * 0.14, b - size * 0.14, color, lw)
-                this._DrawLine(gfx, l + size * 0.32, t + size * 0.20, l + size * 0.32, b - size * 0.34, color, lw * 0.8)
-                this._DrawLine(gfx, r - size * 0.18, t + size * 0.20, r - size * 0.18, b - size * 0.34, color, lw * 0.8)
+                canvas.DrawLine(l + size * 0.14, t, r, t, color, lw)
+                canvas.DrawLine(l, b - size * 0.14, r - size * 0.14, b - size * 0.14, color, lw)
+                canvas.DrawLine(l + size * 0.32, t + size * 0.20, l + size * 0.32, b - size * 0.34, color, lw * 0.8)
+                canvas.DrawLine(r - size * 0.18, t + size * 0.20, r - size * 0.18, b - size * 0.34, color, lw * 0.8)
             case "parallel_sharp", "parallel_same_len", "dir_and_len":
-                this._DrawLine(gfx, l, b, r, t, color, lw)
-                this._DrawLine(gfx, l, t, r, b, color, lw * 0.82)
+                canvas.DrawLine(l, b, r, t, color, lw)
+                canvas.DrawLine(l, t, r, b, color, lw * 0.82)
                 if (key == "dir_and_len") {
-                    this._DrawLine(gfx, l, my, r, my, color, lw * 0.8)
-                    this._DrawLine(gfx, l, my - size * 0.12, l + size * 0.12, my, color, lw * 0.7)
-                    this._DrawLine(gfx, l, my + size * 0.12, l + size * 0.12, my, color, lw * 0.7)
+                    canvas.DrawLine(l, my, r, my, color, lw * 0.8)
+                    canvas.DrawLine(l, my - size * 0.12, l + size * 0.12, my, color, lw * 0.7)
+                    canvas.DrawLine(l, my + size * 0.12, l + size * 0.12, my, color, lw * 0.7)
                 }
             case "draft_angle":
-                this._DrawLine(gfx, l, b, r, b, color, lw)
-                this._DrawLine(gfx, l, b, r, t, color, lw)
-                this._DrawArc(gfx, l - size * 0.30, b - size * 0.58, size * 0.95, size * 0.95, 270, 45, color, lw * 0.8)
+                canvas.DrawLine(l, b, r, b, color, lw)
+                canvas.DrawLine(l, b, r, t, color, lw)
+                canvas.DrawArc(l - size * 0.30, b - size * 0.58, size * 0.95, size * 0.95, 270, 45, color, lw * 0.8)
             case "loop", "curve_loop":
-                this._DrawArc(gfx, x + size * 0.16, y + size * 0.16, size * 0.68, size * 0.68, 35, 290, color, lw)
-                this._DrawLine(gfx, x + size * 0.68, y + size * 0.24, x + size * 0.86, y + size * 0.20, color, lw * 0.85)
+                canvas.DrawArc(x + size * 0.16, y + size * 0.16, size * 0.68, size * 0.68, 35, 290, color, lw)
+                canvas.DrawLine(x + size * 0.68, y + size * 0.24, x + size * 0.86, y + size * 0.20, color, lw * 0.85)
             case "ring":
-                this._DrawEllipse(gfx, x + size * 0.18, y + size * 0.18, size * 0.64, size * 0.64, color, lw)
-                this._DrawEllipse(gfx, x + size * 0.36, y + size * 0.36, size * 0.28, size * 0.28, color, lw * 0.8)
+                canvas.DrawEllipse(x + size * 0.18, y + size * 0.18, size * 0.64, size * 0.64, color, lw)
+                canvas.DrawEllipse(x + size * 0.36, y + size * 0.36, size * 0.28, size * 0.28, color, lw * 0.8)
             case "curve_same_radius", "curve_same_radius_axis":
-                this._DrawArc(gfx, l, t + size * 0.16, size * 0.78, size * 0.78, 180, 90, color, lw)
-                this._DrawLine(gfx, mx, my, r, t, color, lw * 0.8)
-                this._DrawLine(gfx, mx, my, mx, t, color, lw * 0.65)
+                canvas.DrawArc(l, t + size * 0.16, size * 0.78, size * 0.78, 180, 90, color, lw)
+                canvas.DrawLine(mx, my, r, t, color, lw * 0.8)
+                canvas.DrawLine(mx, my, mx, t, color, lw * 0.65)
             case "curve_same_len":
-                this._DrawArc(gfx, l, t + size * 0.20, size * 0.82, size * 0.82, 190, 150, color, lw)
-                this._DrawLine(gfx, l, b, r, b, color, lw * 0.75)
+                canvas.DrawArc(l, t + size * 0.20, size * 0.82, size * 0.82, 190, 150, color, lw)
+                canvas.DrawLine(l, b, r, b, color, lw * 0.75)
             default:
-                this._DrawLine(gfx, l, b, r, t, color, lw)
-                this._DrawLine(gfx, l, t, r, b, color, lw)
+                canvas.DrawLine(l, b, r, t, color, lw)
+                canvas.DrawLine(l, t, r, b, color, lw)
         }
     }
 
     ; ---------------- 命中与鼠标交互 ----------------
 
-    _IsRectHit(hit, px, py) {
-        return (px >= hit.x && px < hit.x + hit.w && py >= hit.y && py < hit.y + hit.h)
-    }
-
     _HitTestMain(px, py) {
-        for hit in this._main_hits {
-            if this._IsRectHit(hit, px, py)
-                return hit.id
-        }
+        hit := this._main_hits.HitTestClient(px, py)
+        if IsObject(hit)
+            return hit.id
         return ""
     }
 
     _HitTestSub(px, py) {
-        for hit in this._sub_hits {
-            if this._IsRectHit(hit, px, py)
-                return hit
-        }
+        hit := this._sub_hits.HitTestClient(px, py)
+        if IsObject(hit)
+            return hit
         return ""
     }
 
@@ -1590,17 +1281,6 @@ class EdgeAdvisorHud {
         return (sx >= rect.x - pad && sx < rect.x + rect.w + pad && sy >= rect.y - pad && sy < rect.y + rect.h + pad)
     }
 
-    _ClientXYFromLParam(lParam) {
-        v := Integer(lParam)
-        x := v & 0xFFFF
-        y := (v >> 16) & 0xFFFF
-        if (x >= 0x8000)
-            x -= 0x10000
-        if (y >= 0x8000)
-            y -= 0x10000
-        return { x: x, y: y }
-    }
-
     _CursorPos() {
         pt := Buffer(8, 0)
         if DllCall("GetCursorPos", "Ptr", pt.Ptr, "Int") {
@@ -1609,72 +1289,120 @@ class EdgeAdvisorHud {
         return { x: 0, y: 0 }
     }
 
-    _TrackMouseLeave(hwnd) {
-        tet := Buffer(24, 0)
-        NumPut("UInt", 24, tet, 0)
-        NumPut("UInt", 0x00000002, tet, 4)
-        NumPut("Ptr", hwnd, tet, 8)
-        DllCall("TrackMouseEvent", "Ptr", tet.Ptr)
-    }
-
-    _OnMouseActivate(wParam, lParam, msg, hwnd) {
+    _OnMainMouseDown(px, py, wParam := 0) {
         if (this._destroyed)
             return
-        if (hwnd == this._main_hwnd || hwnd == this._sub_hwnd)
-            return 3
-        return
+        this._CloseEditPopup()
+        this._ClearTip()
+        hit := this._HitTestMain(px, py)
+        if (hit == "")
+            return
+        if (hit == "similar") {
+            this._CancelSubHide()
+            if (this._submenu_pinned && this._submenu_shown) {
+                this._submenu_pinned := false
+                this.SetSubmenuVisible(false)
+            } else {
+                this._submenu_pinned := true
+                this.SetSubmenuVisible(true)
+            }
+        } else {
+            this._CancelSubHide()
+            this._submenu_pinned := false
+            this._InvokeCallback("on_command", hit)
+        }
     }
 
-    _OnLButtonDown(wParam, lParam, msg, hwnd) {
+    _OnMainMouseMove(px, py) {
         if (this._destroyed)
             return
-        if (hwnd != this._main_hwnd && hwnd != this._sub_hwnd)
-            return
-        if (hwnd == this._main_hwnd) {
-            this._CloseEditPopup()
-            this._ClearTip()
-            pt := this._ClientXYFromLParam(lParam)
-            hit := this._HitTestMain(pt.x, pt.y)
-            if (hit == "")
-                return 0
+        hit := this._HitTestMain(px, py)
+        if (hit != this._main_hover) {
+            this._main_hover := hit
+            this._UpdateTip(this._MainTipFor(hit))
+            if (this._visible)
+                this._RedrawMainOnly()
             if (hit == "similar") {
                 this._CancelSubHide()
-                if (this._submenu_pinned && this._submenu_shown) {
-                    this._submenu_pinned := false
-                    this.SetSubmenuVisible(false)
-                } else {
-                    this._submenu_pinned := true
-                    this.SetSubmenuVisible(true)
+                if (!this._submenu_visible) {
+                    this._submenu_visible := true
+                    if (this._visible)
+                        this._ShowSubmenuAtCurrent()
                 }
-            } else {
-                this._CancelSubHide()
-                this._submenu_pinned := false
-                this._InvokeCallback("on_command", hit)
+            } else if (!this._submenu_pinned && this._submenu_visible) {
+                this._ScheduleSubHide(350)
             }
-            return 1
-        }
-        if (hwnd == this._sub_hwnd) {
-            this._CloseEditPopup()
-            this._ClearTip()
-            pt := this._ClientXYFromLParam(lParam)
-            hit := this._HitTestSub(pt.x, pt.y)
-            if !IsObject(hit)
-                return 0
-            if (hit.kind == "mode") {
-                is_shift := ((Integer(wParam) & 0x0004) != 0)
-                this._InvokeCallback("on_similar_mode", hit.id, is_shift)
-            } else if (hit.kind == "param") {
-                this._OnParamHitClick(hit)
-            } else if (hit.kind == "loop") {
-                enabled := this._BoolVal(this._StateVal(hit, "enabled", false), false)
-                delta := Integer(this._NumVal(this._StateVal(hit, "delta", 0), 0))
-                side := String(this._StateVal(hit, "side", ""))
-                if (enabled && delta != 0 && (side == "a" || side == "b"))
-                    this._InvokeCallback("on_loop_step", side, delta)
+        } else if (hit == "similar") {
+            this._CancelSubHide()
+            if (!this._submenu_visible) {
+                this._submenu_visible := true
+                if (this._visible)
+                    this._ShowSubmenuAtCurrent()
             }
-            return 1
         }
-        return
+    }
+
+    _OnMainMouseLeave() {
+        if (this._destroyed)
+            return
+        this._ClearTip()
+        if (this._main_hover != "") {
+            this._main_hover := ""
+            if (this._visible)
+                this._RedrawMainOnly()
+        }
+        if (this._visible && this._submenu_shown && !this._submenu_pinned)
+            this._ScheduleSubHide(350)
+    }
+
+    _OnSubMouseDown(px, py, wParam := 0) {
+        if (this._destroyed)
+            return
+        this._CloseEditPopup()
+        this._ClearTip()
+        hit := this._HitTestSub(px, py)
+        if !IsObject(hit)
+            return
+        if (hit.kind == "mode") {
+            shift_down := ((IsNumber(wParam) && (Integer(wParam) & 0x0004) != 0) || GetKeyState("Shift", "P")) ? true : false
+            this._InvokeCallback("on_similar_mode", hit.id, shift_down)
+        } else if (hit.kind == "param") {
+            this._OnParamHitClick(hit)
+        } else if (hit.kind == "loop") {
+            enabled := this._BoolVal(this._StateVal(hit, "enabled", false), false)
+            delta := Integer(this._NumVal(this._StateVal(hit, "delta", 0), 0))
+            side := String(this._StateVal(hit, "side", ""))
+            if (enabled && delta != 0 && (side == "a" || side == "b"))
+                this._InvokeCallback("on_loop_step", side, delta)
+        }
+    }
+
+    _OnSubMouseMove(px, py) {
+        if (this._destroyed)
+            return
+        this._CancelSubHide()
+        hit := this._HitTestSub(px, py)
+        new_hover := IsObject(hit) ? (hit.kind . ":" . hit.id) : ""
+        if (new_hover != this._sub_hover) {
+            this._sub_hover := new_hover
+            tip := IsObject(hit) ? String(this._StateVal(hit, "tip", "")) : ""
+            this._UpdateTip(tip)
+            if (this._visible && this._submenu_shown)
+                this._RedrawSubOnly()
+        }
+    }
+
+    _OnSubMouseLeave() {
+        if (this._destroyed)
+            return
+        this._ClearTip()
+        if (this._sub_hover != "") {
+            this._sub_hover := ""
+            if (this._visible && this._submenu_shown)
+                this._RedrawSubOnly()
+        }
+        if (this._visible && this._submenu_shown && !this._submenu_pinned)
+            this._ScheduleSubHide(350)
     }
 
     _OnParamHitClick(hit) {
@@ -1742,86 +1470,10 @@ class EdgeAdvisorHud {
             this._RedrawSubOnly()
     }
 
-    _OnMouseMove(wParam, lParam, msg, hwnd) {
-        if (this._destroyed)
-            return
-        if (hwnd == this._main_hwnd) {
-            this._TrackMouseLeave(hwnd)
-            pt := this._ClientXYFromLParam(lParam)
-            hit := this._HitTestMain(pt.x, pt.y)
-            if (hit != this._main_hover) {
-                this._main_hover := hit
-                this._UpdateTip(this._MainTipFor(hit))
-                if (this._visible)
-                    this._RedrawMainOnly()
-                if (hit == "similar") {
-                    this._CancelSubHide()
-                    if (!this._submenu_visible) {
-                        this._submenu_visible := true
-                        if (this._visible)
-                            this._ShowSubmenuAtCurrent()
-                    }
-                } else if (!this._submenu_pinned && this._submenu_visible) {
-                    this._ScheduleSubHide(350)
-                }
-            } else if (hit == "similar") {
-                this._CancelSubHide()
-                if (!this._submenu_visible) {
-                    this._submenu_visible := true
-                    if (this._visible)
-                        this._ShowSubmenuAtCurrent()
-                }
-            }
-            return 0
-        }
-        if (hwnd == this._sub_hwnd) {
-            this._CancelSubHide()
-            this._TrackMouseLeave(hwnd)
-            pt := this._ClientXYFromLParam(lParam)
-            hit := this._HitTestSub(pt.x, pt.y)
-            new_hover := IsObject(hit) ? (hit.kind . ":" . hit.id) : ""
-            if (new_hover != this._sub_hover) {
-                this._sub_hover := new_hover
-                tip := IsObject(hit) ? String(this._StateVal(hit, "tip", "")) : ""
-                this._UpdateTip(tip)
-                if (this._visible && this._submenu_shown)
-                    this._RedrawSubOnly()
-            }
-            return 0
-        }
-        return
-    }
-
-    _OnMouseLeave(wParam, lParam, msg, hwnd) {
-        if (this._destroyed)
-            return
-        if (hwnd == this._main_hwnd) {
-            this._ClearTip()
-            if (this._main_hover != "") {
-                this._main_hover := ""
-                if (this._visible)
-                    this._RedrawMainOnly()
-            }
-        } else if (hwnd == this._sub_hwnd) {
-            this._ClearTip()
-            if (this._sub_hover != "") {
-                this._sub_hover := ""
-                if (this._visible && this._submenu_shown)
-                    this._RedrawSubOnly()
-            }
-        } else {
-            return
-        }
-        if (this._visible && this._submenu_shown && !this._submenu_pinned) {
-            this._ScheduleSubHide(350)
-        }
-        return 0
-    }
-
     ; ---------------- 阈值输入弹窗（无边框 Gui + Edit，仅临时获焦） ----------------
 
     _BeginParamEdit(field, chip, initial_text) {
-        if (this._destroyed)
+        if (this._destroyed || !IsObject(this._edit_open_timer_fn))
             return
         this._CloseEditPopup()
         this._edit_pending := { field: field, chip: chip, text: initial_text }
@@ -1846,7 +1498,7 @@ class EdgeAdvisorHud {
             sx := Max(sr.x, sr.x + sr.w - sw)
         opts := "-Caption +ToolWindow +AlwaysOnTop +Border -DPIScale"
         try {
-            pop := _AdvisorLayeredHost(opts)
+            pop := _AdvisorEditHost(opts)
             pop.MarginX := 0
             pop.MarginY := 0
             ed := pop.Add("Edit", "x0 y0 w" . sw . " h" . sh . " -WantReturn -Multi Center", pending.text)
@@ -1861,8 +1513,10 @@ class EdgeAdvisorHud {
             try ed.Focus()
             try DllCall("SetFocus", "Ptr", ed.Hwnd)
             try DllCall("SendMessage", "Ptr", ed.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", -1)
-            OnMessage(0x0100, this._cb_edit_key)
-            OnMessage(0x0008, this._cb_edit_blur)
+            if IsObject(this._cb_edit_key)
+                OnMessage(0x0100, this._cb_edit_key)
+            if IsObject(this._cb_edit_blur)
+                OnMessage(0x0008, this._cb_edit_blur)
         } catch as e {
             this._CloseEditPopup()
         }
@@ -1870,10 +1524,13 @@ class EdgeAdvisorHud {
 
     _CloseEditPopup() {
         had_field := (this._edit_field != "")
-        try SetTimer(this._edit_open_timer_fn, 0)
+        if IsObject(this._edit_open_timer_fn)
+            try SetTimer(this._edit_open_timer_fn, 0)
         this._edit_pending := ""
-        try OnMessage(0x0100, this._cb_edit_key, 0)
-        try OnMessage(0x0008, this._cb_edit_blur, 0)
+        if IsObject(this._cb_edit_key)
+            try OnMessage(0x0100, this._cb_edit_key, 0)
+        if IsObject(this._cb_edit_blur)
+            try OnMessage(0x0008, this._cb_edit_blur, 0)
         pop := this._edit_popup
         this._edit_popup := ""
         this._edit_edit := ""
@@ -1966,63 +1623,56 @@ class EdgeAdvisorHud {
         }
     }
 
-    ; ---------------- 宿主窗口与资源清理 ----------------
-
-    _CreateHosts() {
-        opts := "-Caption +ToolWindow +AlwaysOnTop +E0x80000 +E0x08000000 -DPIScale"
-        this._main_gui := this._NewHost(opts)
-        this._sub_gui := this._NewHost(opts)
-        this._main_hwnd := this._main_gui.Hwnd
-        this._sub_hwnd := this._sub_gui.Hwnd
-        OnMessage(0x0201, this._cb_down)
-        OnMessage(0x0200, this._cb_move)
-        OnMessage(0x02A3, this._cb_leave)
-        OnMessage(0x0021, this._cb_mouseact)
-    }
-
-    _NewHost(options) {
-        try {
-            return _HudLayeredHost(options)
-        } catch {
-            return _AdvisorLayeredHost(options)
-        }
-    }
+    ; ---------------- 资源清理 ----------------
 
     _ReleaseAll() {
         if (this._released)
             return
         this._released := true
+        this._destroyed := true
+        for cb in [
+            this._sub_hide_timer_fn,
+            this._edit_open_timer_fn,
+            this._cb_edit_key,
+            this._cb_edit_blur,
+            this._cb_main_down,
+            this._cb_main_move,
+            this._cb_main_leave,
+            this._cb_sub_down,
+            this._cb_sub_move,
+            this._cb_sub_leave
+        ] {
+            if IsObject(cb)
+                try cb.Invalidate()
+        }
         this._CancelSubHide()
-        try SetTimer(this._edit_open_timer_fn, 0)
+        if IsObject(this._edit_open_timer_fn)
+            try SetTimer(this._edit_open_timer_fn, 0)
         this._edit_pending := ""
         try this._CloseEditPopup()
+        this._sub_hide_timer_fn := ""
+        this._edit_open_timer_fn := ""
+        this._cb_edit_key := ""
+        this._cb_edit_blur := ""
+        this._cb_main_down := ""
+        this._cb_main_move := ""
+        this._cb_main_leave := ""
+        this._cb_sub_down := ""
+        this._cb_sub_move := ""
+        this._cb_sub_leave := ""
         try this._ClearTip()
-        try OnMessage(0x0201, this._cb_down, 0)
-        try OnMessage(0x0200, this._cb_move, 0)
-        try OnMessage(0x02A3, this._cb_leave, 0)
-        try OnMessage(0x0021, this._cb_mouseact, 0)
-        if (this._main_hwnd)
-            try DllCall("ShowWindow", "Ptr", this._main_hwnd, "Int", 0)
-        if (this._sub_hwnd)
-            try DllCall("ShowWindow", "Ptr", this._sub_hwnd, "Int", 0)
-        try this._ReleaseFonts()
-        try this._ReleaseFormats()
         try this._ReleaseIconCache()
-        try this._ReleaseDib(this._dib_main)
-        try this._ReleaseDib(this._dib_sub)
-        if IsObject(this._main_gui) {
-            try this._main_gui.Destroy()
+        if IsObject(this._res) {
+            try this._res.DisposeAll()
+            this._res := ""
         }
-        if IsObject(this._sub_gui) {
-            try this._sub_gui.Destroy()
+        if IsObject(this._win_sub) {
+            try this._win_sub.Destroy()
+            this._win_sub := ""
         }
-        this._main_gui := ""
-        this._sub_gui := ""
-        this._main_hwnd := 0
-        this._sub_hwnd := 0
-        if (this._runtime_acquired) {
-            this._runtime_acquired := false
-            try _GdipRuntime.Release()
+        if IsObject(this._win_main) {
+            try this._win_main.Destroy()
+            this._win_main := ""
         }
         this._visible := false
         this._main_shown := false

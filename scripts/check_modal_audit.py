@@ -28,15 +28,31 @@ EXCLUDE_DIRS = {".git", ".vscode", "scratch", "test", "tests", "dist", ".agmux-w
 
 # 明确允许独立存在、不隶属于父配置窗口的顶层窗口特征（文件名 + 类名/函数名）
 TOP_LEVEL_GUI_ALLOWLIST = {
-    ("Lib/UCLC_UI.ahk", "AboutGUI.__New"),
-    ("Lib/UCLC_UI.ahk", "SettingsView.__New"),
+    ("src/shell/TrayShell.ahk", "AboutGUI.__New"),
+    ("src/ui/SettingsShell.ahk", "SettingsShellGui.__New"),
     ("Lib/UCLC_Updater.ahk", "UpdateManager"),
     ("Lib/UCLC_Updater.ahk", "ShowUpdateDialog"),
     ("Lib/UCLC_Updater.ahk", "DownloadAndInstall"),
 }
 
 # 处于这些类内部时，所有 MsgBox 必须绑定 Owner（或改用 ShowModalMsgBox）
-MODAL_REQUIRED_CLASSES = {"SettingsController", "SettingsModel"}
+MODAL_REQUIRED_CLASSES = {
+    "SettingsController",
+    "SettingsModel",
+    "SettingsShell",
+    "CmdImportModal",
+    "CommandsPage",
+    "IntegrationHostPage",
+    "GeneralPage",
+    "AdvancedPage",
+    "CatiaMButtonPage",
+    "AutoImePage",
+    "EverythingSettingsPage",
+    "SystemHotkeysSettingsPage",
+    "CatiaEnginePage",
+    "HudSettingsPage",
+    "ActionsPage",
+}
 
 
 @dataclass

@@ -94,9 +94,22 @@ _SetupIsolatedDir(root, name) {
     AppSettings.Actions_Disabled := []
     AppSettings.DEBUG_I := 0
     AppSettings._pending_flushes := Map()
-    StateManager._loaded := false
-    StateManager._state_obj := Map()
+    StateManager._initialized := false
+    StateManager._data := Map()
     return dir
+}
+
+class _MockConfigBridge {
+    static available := true
+    static calls := []
+    static result := { ok: true }
+    IsAvailable() {
+        return _MockConfigBridge.available
+    }
+    PatchConfig(sync_map, local_map, replace_sections := "") {
+        _MockConfigBridge.calls.Push({ sync: sync_map, local: local_map, replace: replace_sections })
+        return _MockConfigBridge.result
+    }
 }
 
 temp_root := A_Temp "\uclc_test_persistence_" DllCall("GetCurrentProcessId") "_" A_TickCount
@@ -389,8 +402,8 @@ try {
     AppSettings.commands_json_path := ""
     AppSettings.config_obj := Map()
     AppSettings.commands_obj := Map()
-    StateManager._loaded := false
-    StateManager._state_obj := Map()
+    StateManager._initialized := false
+    StateManager._data := Map()
     AppSettings.Init()
 
     AssertTrue(AppSettings.IsUsingCustomConfigDir(), "Init activates custom config dir")
@@ -679,7 +692,7 @@ try {
     AssertEq(parsed_arr.Length, 3, "_LoadJsonFileStrict parsed array length")
 
     ; -------------------------------------------------------------------------
-    ; 11. StateManager pinned to DefaultConfigDir
+    ; 11. StateManager in-memory state (no .state file on disk)
     ; -------------------------------------------------------------------------
     dir_state_default := temp_root "\state_default"
     dir_state_other := temp_root "\state_other"
@@ -693,25 +706,25 @@ try {
     AppSettings.ConfigDir := dir_state_other
     AppSettings.config_json_path := dir_state_other "\config.json"
     AppSettings.commands_json_path := dir_state_other "\commands.json"
-    StateManager._loaded := false
-    StateManager._state_obj := Map()
-    AssertEq(StateManager.StateFile, dir_state_default "\.state", "StateManager.StateFile pinned to DefaultConfigDir")
+    StateManager.DetachCoreBridge()
+    StateManager._initialized := false
+    StateManager._data := Map()
+    StateManager.Init()
+    AssertTrue(StateManager._initialized, "StateManager.Init marks initialized")
+    AssertTrue((StateManager._data is Map), "StateManager keeps in-memory map")
     StateManager.Set("LastCheckTime", "20261227010101")
-    AssertEq(StateManager.Get("LastCheckTime"), "20261227010101", "StateManager stores and reads value")
-    AssertTrue(FileExist(dir_state_default "\.state"), "StateManager writes .state under DefaultConfigDir")
-    AssertTrue(!FileExist(dir_state_other "\.state"), "StateManager does not write .state under custom ConfigDir")
-    state_disk := JSON.parse(FileRead(dir_state_default "\.state", "UTF-8"))
-    AssertEq(state_disk["LastCheckTime"], "20261227010101", "StateManager .state JSON content")
-    AssertTrue(_HasNoBom(dir_state_default "\.state"), "StateManager .state written without BOM")
+    AssertEq(StateManager.Get("LastCheckTime"), "20261227010101", "StateManager stores and reads value in memory")
+    AssertEq(StateManager._data["LastCheckTime"], "20261227010101", "StateManager caches value in memory")
+    AssertTrue(!FileExist(dir_state_default "\.state"), "StateManager.Set never creates .state under DefaultConfigDir")
+    AssertTrue(!FileExist(dir_state_other "\.state"), "StateManager.Set never creates .state under custom ConfigDir")
     StateManager.Set("LastCheckTime", "")
     AssertEq(StateManager.Get("LastCheckTime", "fallback"), "fallback", "StateManager.Set empty removes key")
-    state_disk2 := JSON.parse(FileRead(dir_state_default "\.state", "UTF-8"))
-    AssertTrue(!state_disk2.Has("LastCheckTime"), "StateManager .state JSON removes key")
-    _WriteText(dir_state_default "\.state", "{ broken")
-    StateManager._loaded := false
-    StateManager._state_obj := Map()
+    AssertTrue(!StateManager._data.Has("LastCheckTime"), "StateManager empty value deletes key from memory")
+    StateManager._initialized := false
+    StateManager._data := Map()
     StateManager.Init()
-    AssertEq(StateManager.Get("anything", "def"), "def", "StateManager.Init tolerates corrupt .state")
+    AssertEq(StateManager.Get("anything", "def"), "def", "StateManager.Init starts with empty memory state")
+    AssertTrue(!FileExist(temp_root "\.state"), "StateManager never writes .state in temp root")
 
     ; -------------------------------------------------------------------------
     ; 12. RebuildCommandIndexes & FlushCommands
@@ -837,8 +850,8 @@ try {
     AppSettings.commands_json_path := ""
     AppSettings.config_obj := Map()
     AppSettings.commands_obj := Map()
-    StateManager._loaded := false
-    StateManager._state_obj := Map()
+    StateManager._initialized := false
+    StateManager._data := Map()
     AppSettings.Init()
     AssertTrue(DirExist(dir_init), "Init creates DefaultConfigDir")
     AssertTrue(FileExist(dir_init "\config.json"), "Init creates default config.json")
@@ -875,8 +888,8 @@ try {
     AppSettings.commands_json_path := ""
     AppSettings.config_obj := Map()
     AppSettings.commands_obj := Map()
-    StateManager._loaded := false
-    StateManager._state_obj := Map()
+    StateManager._initialized := false
+    StateManager._data := Map()
     AppSettings.Init()
     AssertEq(AppSettings.DEBUG_I, 1, "Init normalizes DEBUG 'yes' -> 1")
     AssertEq(AppSettings.Everything_Enabled, 1, "Init normalizes Everything.Enabled 'true' -> 1")
@@ -924,8 +937,8 @@ try {
     AppSettings.commands_json_path := ""
     AppSettings.config_obj := Map()
     AppSettings.commands_obj := Map()
-    StateManager._loaded := false
-    StateManager._state_obj := Map()
+    StateManager._initialized := false
+    StateManager._data := Map()
     AppSettings.Init()
 
     ; 15a. ExportConfig does NOT flush dirty in-memory commands & respects custom commands filename
@@ -1010,6 +1023,60 @@ try {
     AssertEq(AppSettings.commands_obj["CATPcfPartWkb"][1]["command"], "ImportedCmd", "ImportConfig reloads imported commands")
     AssertTrue(FileExist(AppSettings.commands_json_path ".bak"), "ImportConfig creates .bak for replaced commands file")
     AssertEq(AppSettings.config_obj["Everything"]["Path"], "D:\local\Ev.exe", "ImportConfig keeps local Everything.Path")
+
+    ; -------------------------------------------------------------------------
+    ; 16. AppSettings SaveConfigPatch via mock CoreBridge (no local config.json)
+    ; -------------------------------------------------------------------------
+    dir_core_patch := temp_root "\core_patch"
+    if DirExist(dir_core_patch)
+        DirDelete(dir_core_patch, true)
+    DirCreate(dir_core_patch)
+    AppSettings.DefaultConfigDir := dir_core_patch
+    AppSettings.ConfigDir := ""
+    AppSettings.config_json_path := dir_core_patch "\config.json"
+    AppSettings.commands_json_path := dir_core_patch "\commands.json"
+    AppSettings.config_obj := Map()
+    AppSettings.DetachCoreBridge()
+    _MockConfigBridge.available := true
+    _MockConfigBridge.calls := []
+    _MockConfigBridge.result := { ok: true }
+    AppSettings.AttachCoreBridge(_MockConfigBridge())
+    AssertTrue(AppSettings.HasCoreBridge(), "AttachCoreBridge registers mock bridge")
+
+    AssertEq(AppSettings.SaveConfigPatch("General", Map("Theme", "dark", "Startup", 1)), true, "core SaveConfigPatch returns true")
+    AssertEq(_MockConfigBridge.calls.Length, 1, "core PatchConfig invoked once")
+    call1 := _MockConfigBridge.calls[1]
+    AssertTrue((call1.sync is Map) && call1.sync["General"]["Theme"] == "dark", "sync routing carries General.Theme")
+    AssertTrue(!call1.sync["General"].Has("Startup"), "sync routing excludes General.Startup local field")
+    AssertTrue((call1.local is Map) && call1.local["startup"] == 1, "local routing carries General.Startup")
+    AssertTrue(!call1.local.Has("Theme"), "local routing excludes General.Theme sync field")
+    AssertEq(call1.replace, "", "non-replace patch passes no replace_sections")
+    AssertEq(AppSettings.config_obj["General"]["Theme"], "dark", "core SaveConfigPatch updates config_obj sync field")
+    AssertEq(AppSettings.config_obj["General"]["Startup"], 1, "core SaveConfigPatch updates config_obj local field")
+    AssertTrue(!FileExist(dir_core_patch "\config.json"), "core SaveConfigPatch does not write local config.json")
+
+    AppSettings.config_obj := Map("AutoIME", Map("OldRule", "old.exe", "Enabled", 1))
+    _MockConfigBridge.calls := []
+    AssertEq(AppSettings.SaveConfigPatch("AutoIME", Map("Enabled", 1, "CAD", "acad.exe"), true), true, "replace SaveConfigPatch returns true")
+    AssertEq(_MockConfigBridge.calls.Length, 1, "replace PatchConfig invoked once")
+    call2 := _MockConfigBridge.calls[1]
+    AssertTrue((call2.sync is Map) && call2.sync["AutoIME"]["CAD"] == "acad.exe", "replace sync routing carries AutoIME section")
+    AssertEq(call2.local, "", "replace AutoIME patch has no local fields")
+    AssertTrue((call2.replace is Array) && call2.replace.Length == 1 && call2.replace[1] == "AutoIME", "replace_section passes canonical replace_sections")
+    AssertEq(AppSettings.config_obj["AutoIME"]["CAD"], "acad.exe", "replace updates config_obj AutoIME")
+    AssertTrue(!AppSettings.config_obj["AutoIME"].Has("OldRule"), "replace_section drops removed AutoIME rule in memory")
+    AssertTrue(!FileExist(dir_core_patch "\config.json"), "replace SaveConfigPatch does not write local config.json")
+
+    _MockConfigBridge.calls := []
+    AssertEq(AppSettings.SaveConfigPatch("通用", Map("DEBUG", 1)), true, "core DEBUG patch returns true")
+    AssertEq(_MockConfigBridge.calls.Length, 1, "core DEBUG PatchConfig invoked once")
+    AssertEq(_MockConfigBridge.calls[1].sync["general"]["debug"], 1, "DEBUG routes to canonical general.debug")
+    AssertEq(AppSettings.config_obj["通用"]["DEBUG"], 1, "DEBUG stored uppercase in config_obj")
+    AssertTrue(!AppSettings.config_obj["通用"].Has("Debug"), "DEBUG patch leaves no stray Debug key")
+    AssertTrue(!FileExist(dir_core_patch "\config.json"), "DEBUG patch does not write local config.json")
+
+    AppSettings.DetachCoreBridge()
+    AssertTrue(!AppSettings.HasCoreBridge(), "DetachCoreBridge clears mock bridge")
 } catch Error as err {
     failures.Push("ERROR: " . err.Message)
 } finally {

@@ -1,5 +1,5 @@
 #Requires AutoHotkey v2.0
-#Include "..\..\Lib\HUD\GdipLayeredRenderer.ahk"
+#Include "..\..\src\shell\overlay\GdipRuntime.ahk"
 #Include "CatiaPathProbe.ahk"
 
 ; CATIA V5「属性 / Properties」像素风配置对话框
@@ -113,10 +113,18 @@ class CatiaPropsDialog extends Gui {
             return
         this._destroyed := true
         try {
-            OnMessage(0x0014, this._cb_erase, 0)
-            OnMessage(0x0138, this._cb_ctlcolor_static, 0)
-            OnMessage(0x0135, this._cb_ctlcolor_btn, 0)
-            OnMessage(0x0133, this._cb_ctlcolor_edit, 0)
+            if IsObject(this._cb_erase)
+                OnMessage(0x0014, this._cb_erase, 0)
+            if IsObject(this._cb_ctlcolor_static)
+                OnMessage(0x0138, this._cb_ctlcolor_static, 0)
+            if IsObject(this._cb_ctlcolor_btn)
+                OnMessage(0x0135, this._cb_ctlcolor_btn, 0)
+            if IsObject(this._cb_ctlcolor_edit)
+                OnMessage(0x0133, this._cb_ctlcolor_edit, 0)
+            if IsObject(this._cb_close)
+                this.OnEvent("Close", this._cb_close, 0)
+            if IsObject(this._cb_escape)
+                this.OnEvent("Escape", this._cb_escape, 0)
         } catch {
         }
         try this._ReleaseBackground()
@@ -130,6 +138,15 @@ class CatiaPropsDialog extends Gui {
         }
         try this._RestoreOwner(activate_owner)
         try super.Destroy()
+        ; 断开 this -> _cb_* -> this 引用环，避免引用计数无法归零导致泄漏
+        this._cb_erase := ""
+        this._cb_ctlcolor_static := ""
+        this._cb_ctlcolor_btn := ""
+        this._cb_ctlcolor_edit := ""
+        this._cb_close := ""
+        this._cb_escape := ""
+        this._label_colors := Map()
+        this._white_bg_controls := Map()
         if IsObject(CatiaPropsDialog._instance) {
             if (CatiaPropsDialog._instance == this)
                 CatiaPropsDialog._instance := ""
@@ -171,7 +188,7 @@ class CatiaPropsDialog extends Gui {
         this._ctl_scope := this.Add("Edit", "x170 y97 w150 h24 ReadOnly -Theme", "当前 Body（固定）")
         this._white_bg_controls[this._ctl_scope.Hwnd] := true
         this._AddLabel("相切边过滤：始终开启（固定）", 326, 102, 200, 20, 0x4B5570)
-        this._AddLabel("轮询间隔 ms", 28, 130, 130, 20)
+        this._AddLabel("选区确认间隔 ms", 28, 130, 130, 20)
         this._ctl_poll := this.Add("Edit", "x170 y126 w90 h22 -Theme")
         this._AddLabel("悬停防抖 ms", 300, 130, 100, 20)
         this._ctl_debounce := this.Add("Edit", "x406 y126 w90 h22 -Theme")
@@ -476,7 +493,7 @@ class CatiaPropsDialog extends Gui {
 
     _BuildCfgFromControls() {
         lim := this._GetLimits()
-        poll_ms := this._ReadNumber(this._ctl_poll.Value, "轮询间隔", lim["poll_ms"]["min"], lim["poll_ms"]["max"], true)
+        poll_ms := this._ReadNumber(this._ctl_poll.Value, "选区确认间隔", lim["poll_ms"]["min"], lim["poll_ms"]["max"], true)
         debounce_ms := this._ReadNumber(this._ctl_debounce.Value, "悬停防抖", lim["debounce_ms"]["min"], lim["debounce_ms"]["max"], true)
         angle := this._ReadNumber(this._ctl_angle_edit.Value, "拔模角度容差", lim["angle_tol_deg"]["min"], lim["angle_tol_deg"]["max"], false)
         len_tol := this._ReadLenTol(this._ctl_len_tol.Value, "长度容差", lim["len_tol_mm"]["min"], lim["len_tol_mm"]["max"])

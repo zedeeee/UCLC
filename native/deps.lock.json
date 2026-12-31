@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "dependencies": [
+    {
+      "name": "sqlite",
+      "repo": "sqlite/sqlite",
+      "license": "Public-Domain",
+      "version": "3.55.0",
+      "attestation": {
+        "enabled": false,
+        "target": "zip"
+      },
+      "artifacts": {
+        "win-x64": {
+          "zip_url": "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+          "zip_sha256": "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782",
+          "extract": [
+            {
+              "archive_path": "sqlite-amalgamation-3550000/sqlite3.c",
+              "target_path": "native/third_party/sqlite/sqlite3.c",
+              "sha256": "d16663a4682aed21b2e595c68d94758b94c1efba655636093cf18f12b4c1df5a"
+            },
+            {
+              "archive_path": "sqlite-amalgamation-3550000/sqlite3.h",
+              "target_path": "native/third_party/sqlite/sqlite3.h",
+              "sha256": "40f64c4288bb9ec835d5f8926bfcbb610e715af625d4041a4d82beaaa3945ed6"
+            }
+          ]
+        }
+      },
+      "license_files": []
+    },
+    {
+      "name": "yyjson",
+      "repo": "ibireme/yyjson",
+      "license": "MIT",
+      "version": "0.13.0",
+      "attestation": {
+        "enabled": false,
+        "target": "zip"
+      },
+      "artifacts": {
+        "win-x64": {
+          "zip_url": "https://github.com/ibireme/yyjson/archive/refs/tags/0.13.0.zip",
+          "zip_sha256": "fe8e0136947cf0066794a602ffc25cb50fce0ec756b1458a8225ab12ae557f6b",
+          "extract": [
+            {
+              "archive_path": "yyjson-0.13.0/src/yyjson.c",
+              "target_path": "native/third_party/yyjson/yyjson.c",
+              "sha256": "d2d58ef0a3b2267862dc363832c4f3185fd375aea933d5d3419d1a940d6ece2e"
+            },
+            {
+              "archive_path": "yyjson-0.13.0/src/yyjson.h",
+              "target_path": "native/third_party/yyjson/yyjson.h",
+              "sha256": "ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca"
+            }
+          ]
+        }
+      },
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "source_type": "archive",
+          "archive_path": "yyjson-0.13.0/LICENSE",
+          "sha256": "45e384d3d52c73cba3a64d6e6c25d47cd738cd8a55c30629e3201046eda62947",
+          "target_path": "licenses/yyjson/LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "name": "doctest",
+      "repo": "doctest/doctest",
+      "license": "MIT",
+      "version": "v2.5.3",
+      "attestation": {
+        "enabled": false,
+        "target": "zip"
+      },
+      "artifacts": {
+        "win-x64": {
+          "zip_url": "https://github.com/doctest/doctest/archive/refs/tags/v2.5.3.zip",
+          "zip_sha256": "5ddeafa34bece65b9f2e5207186fa70cd8ca44c00f41ae2c25e6e50b427c2b79",
+          "extract": [
+            {
+              "archive_path": "doctest-2.5.3/doctest/doctest.h",
+              "target_path": "native/third_party/doctest/doctest.h",
+              "sha256": "cfd518a3ef90f67e1f3ba514df23fb3627437de1a2feeba78cf5062a40021421"
+            }
+          ]
+        }
+      },
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "source_type": "archive",
+          "archive_path": "doctest-2.5.3/LICENSE.txt",
+          "sha256": "0fe0b331fa1513dcce8604ff1fa925f32d1cea17d8aeb1c2471fad40d291adc5",
+          "target_path": "licenses/doctest/LICENSE.txt"
+        }
+      ]
+    }
+  ]
+}

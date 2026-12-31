@@ -82,6 +82,7 @@ class BuiltinActions {
  */
 class ActionRegistry {
     static actions := Map()
+    static resident_targets := Map()
     static legacy_alias_map := Map(
         "cat_auto_graph_tree_reorder", "builtin.cat_auto_graph_tree_reorder",
         "quick_manipulation", "builtin.quick_manipulation",
@@ -267,12 +268,18 @@ class ActionRegistry {
         return "trigger"
     }
 
+    static RegisterResidentTarget(raw_id, target_obj) {
+        key := StrLower(this.ResolveActionId(raw_id))
+        if (key == "")
+            return false
+        this.resident_targets[key] := target_obj
+        return true
+    }
+
     static HasConfigDialog(raw_id) {
         try {
-            key := StrLower(this.ResolveActionId(raw_id))
-            if (key == "builtin.catia_edge_advisor")
-                return (IsSet(CatiaEdgeAdvisor) && HasMethod(CatiaEdgeAdvisor, "OpenConfig")) ? true : false
-            return false
+            target := this._resolve_resident_target(raw_id)
+            return (IsObject(target) && HasMethod(target, "OpenConfig")) ? true : false
         } catch {
             return false
         }
@@ -280,6 +287,10 @@ class ActionRegistry {
 
     static _resolve_resident_target(canonical_id) {
         key := StrLower(this.ResolveActionId(canonical_id))
+        if (key == "")
+            return ""
+        if this.resident_targets.Has(key)
+            return this.resident_targets[key]
         if (key == "builtin.catia_edge_advisor")
             return IsSet(CatiaEdgeAdvisor) ? CatiaEdgeAdvisor : ""
         return ""

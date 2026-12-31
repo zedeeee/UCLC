@@ -96,6 +96,35 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pwsh -NoProfile -File scripts/fetch-deps.ps1 -Arch win-x64 -ExportLicenses -VerifyAttestation
 
+      - name: Fetch and verify native build dependencies
+        if: steps.meta.outputs.should_run == 'true'
+        run: pwsh -NoProfile -File scripts/fetch-deps.ps1 -Arch win-x64 -LockFile native/deps.lock.json -ExportLicenses
+
+      - name: Set up MSVC x64 developer environment
+        if: steps.meta.outputs.should_run == 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build native core (MSVC /MT) and run CTest
+        if: steps.meta.outputs.should_run == 'true'
+        run: pwsh -NoProfile -File scripts/build-native.ps1 -Config Release -Toolchain MSVC -SkipFetch
+
+      - name: Run live dual-process AHK RPC integration test
+        if: steps.meta.outputs.should_run == 'true'
+        env:
+          UCLC_REQUIRE_LIVE_CORE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest
+          if ([string]::IsNullOrWhiteSpace($env:AHK64_PATH) -or -not (Test-Path -LiteralPath $env:AHK64_PATH -PathType Leaf)) {
+            throw "AHK64_PATH is missing or invalid: '$($env:AHK64_PATH)'."
+          }
+          $env:UCLC_REQUIRE_LIVE_CORE = '1'
+          & "$env:AHK64_PATH" /ErrorStdOut=UTF-8 tests\unit\test_rpc_client.ahk | Out-Host
+          if ($LASTEXITCODE -ne 0) {
+            throw "Live AHK RPC integration test failed with exit code $LASTEXITCODE."
+          }
+
       - name: Assemble release packages and checksums
         if: steps.meta.outputs.should_run == 'true'
         env:

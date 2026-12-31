@@ -1,7 +1,6 @@
 #Requires AutoHotkey v2.0
 #Include "CatiaPathProbe.ahk"
-#Include "EdgeGeometry.ahk"
-#Include "CatiaEdgeService.ahk"
+#Include "..\..\src\shell\EdgeAdvisorClient.ahk"
 #Include "EdgeAdvisorHud.ahk"
 #Include "CatiaPropsDialog.ahk"
 #Include "..\..\Lib\HUD\BlindTypingInput.ahk"
@@ -13,6 +12,7 @@ class CatiaEdgeAdvisor {
     static CLICK_MAX_DOWN_MS := 900
     static EMPTY_CONFIRM_STREAK := 2
     static DIAG_MAX_BYTES := 524288
+    static MAX_CLICK_RETRIES := 2
 
     static _running := false
     static _in_flight := false
@@ -27,6 +27,8 @@ class CatiaEdgeAdvisor {
     static _cfg := ""
     static _hud := ""
     static _status_text := "未启动"
+    static _client := ""
+    static _intel_client := ""
 
     ; 多实例会话状态（按 pid|ctime 独立）
     static _sessions := Map()
@@ -45,6 +47,14 @@ class CatiaEdgeAdvisor {
     static _snap_null_streak := 0
     static _last_click := ""
     static _click_down := ""
+    static _click_retry_left := 0
+    static _click_retry_timer_fn := ""
+    static _click_retry_hwnd := 0
+    static _click_retry_inst_key := ""
+    static _click_prev_sig := ""
+    static _watch_timer_fn := ""
+    static _last_fg_title := ""
+    static _last_poll_outcome := ""
     static _keep_sub_view := false
     static _restore_hud_pending := false
     static _active_similar_mode := ""
@@ -59,13 +69,14 @@ class CatiaEdgeAdvisor {
     static _loop_is_shift := false
     static _loop_hwnd := 0
     static _loop_inst_key := ""
-    static _loop_all_edges := []
     static _hooks_installed := false
     static _cond_click_fn := ""
     static _cond_esc_fn := ""
+    static _cond_esc_dismiss_fn := ""
     static _hk_lbtn_down_fn := ""
     static _hk_lbtn_up_fn := ""
     static _hk_esc_fn := ""
+    static _hk_esc_dismiss_fn := ""
     static _diag_last_key := ""
     static _diag_log_path := A_Temp . "\uclc_edge_advisor.log"
 
@@ -235,12 +246,104 @@ class CatiaEdgeAdvisor {
         return obj.HasProp(key)
     }
 
+    ; ---------------- 客户端注入 ----------------
+
+    static SetClient(client) {
+        this._client := IsObject(client) ? client : ""
+    }
+
+    static GetClient() => this._client
+
+    static SetIntelClient(intel_client) {
+        this._intel_client := IsObject(intel_client) ? intel_client : ""
+    }
+
+    static _SyncNativeCatiaConfig() {
+        if !(IsObject(this._intel_client) && HasMethod(this._intel_client, "CatiaConfigure"))
+            return
+        try {
+            mode := "legacy"
+            try {
+                m := String(AppSettings.CATIA_Engine_Mode)
+                if (m != "")
+                    mode := m
+            } catch as e {
+                mode := "legacy"
+            }
+            dll_path := ""
+            module_name := ""
+            symbol_name := ""
+            timeout_ms := 1500
+            fail_cooldown_ms := 2000
+            try {
+                if IsSet(CATIAConnector) {
+                    if CATIAConnector.HasMethod("_resolve_dll_path")
+                        dll_path := String(CATIAConnector._resolve_dll_path())
+                    module_name := String(CATIAConnector.TARGET_MODULE)
+                    symbol_name := String(CATIAConnector.TARGET_SYMBOL)
+                    timeout_ms := Integer(CATIAConnector.default_timeout_ms)
+                    fail_cooldown_ms := Integer(CATIAConnector.fail_cooldown_ms)
+                }
+            } catch as e {
+            }
+            use_com_workbench := (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench) ? true : false
+            cfg := Map(
+                "mode", mode,
+                "use_com_workbench", use_com_workbench,
+                "bifrost_dll_path", dll_path,
+                "bifrost_module", module_name,
+                "bifrost_symbol", symbol_name,
+                "timeout_ms", timeout_ms,
+                "fail_cooldown_ms", fail_cooldown_ms
+            )
+            this._intel_client.CatiaConfigure(cfg)
+        } catch as e {
+        }
+    }
+
+    static _ClearCacheRpc() {
+        if !(IsObject(this._client) && HasMethod(this._client, "CacheClear"))
+            return
+        try this._client.CacheClear()
+        catch as e {
+        }
+    }
+
+    static _EvictDeadCacheRpc(alive_keys := "") {
+        if !(IsObject(this._client) && HasMethod(this._client, "CacheEvictDead"))
+            return
+        try {
+            if IsObject(alive_keys)
+                this._client.CacheEvictDead(alive_keys)
+            else
+                this._client.CacheEvictDead(Map())
+        } catch as e {
+        }
+    }
+
+    static _IsDialogActiveRpc(fg_hwnd) {
+        if !(IsObject(this._client) && HasMethod(this._client, "DialogActive"))
+            return false
+        res := ""
+        try res := this._client.DialogActive(fg_hwnd)
+        catch as e {
+            return false
+        }
+        if (!IsObject(res) || !this._ToBool(this._Val(res, "ok", false), false))
+            return false
+        data := this._Val(res, "data", "")
+        if !IsObject(data)
+            return false
+        return this._ToBool(this._Val(data, "active", false), false)
+    }
+
     ; ---------------- 生命周期 ----------------
 
     static Start() {
         if (this._running)
             return { ok: true, message: "已启动 CATIA 选边智能推荐" }
         this._cfg := this._LoadCfg()
+        this._SyncNativeCatiaConfig()
         this._ResetAllSessions()
         this._current_scope := "body"
         this._running := true
@@ -259,6 +362,11 @@ class CatiaEdgeAdvisor {
         this._empty_streak := 0
         this._last_click := ""
         this._click_down := ""
+        this._click_retry_left := 0
+        this._click_retry_hwnd := 0
+        this._click_retry_inst_key := ""
+        this._click_prev_sig := ""
+        this._last_poll_outcome := ""
         this._keep_sub_view := false
         this._active_similar_mode := ""
         this._last_similar_shift := false
@@ -267,12 +375,17 @@ class CatiaEdgeAdvisor {
         this._loop_count_b := 0
         this._loop_is_shift := false
         this._loop_hwnd := 0
-        this._loop_all_edges := []
         this._diag_last_key := ""
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         if !IsObject(this._timer_fn)
             this._timer_fn := ObjBindMethod(this, "_PollTick")
         if !IsObject(this._debounce_timer_fn)
             this._debounce_timer_fn := ObjBindMethod(this, "_OnDebounceTimer")
+        if !IsObject(this._click_retry_timer_fn)
+            this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+        if !IsObject(this._watch_timer_fn)
+            this._watch_timer_fn := ObjBindMethod(this, "_OnHudWatchTimer")
         if !IsObject(this._param_save_timer_fn)
             this._param_save_timer_fn := ObjBindMethod(this, "_FlushCfgSave")
         if !IsObject(this._param_reapply_timer_fn)
@@ -285,9 +398,6 @@ class CatiaEdgeAdvisor {
         else
             this._status_text := "已启动"
 
-        poll := Max(20, this._CfgInt("poll_ms", 200))
-        try SetTimer(this._timer_fn, 0)
-        try SetTimer(this._timer_fn, -poll)
         this._InstallHooks()
         return { ok: true, message: "已启动 CATIA 选边智能推荐" }
     }
@@ -295,6 +405,8 @@ class CatiaEdgeAdvisor {
     static Stop() {
         this._running := false
         this._RemoveHooks()
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         try {
             if IsObject(this._timer_fn)
                 SetTimer(this._timer_fn, 0)
@@ -337,11 +449,17 @@ class CatiaEdgeAdvisor {
         this._empty_streak := 0
         this._last_click := ""
         this._click_down := ""
+        this._click_retry_left := 0
+        this._click_retry_hwnd := 0
+        this._click_retry_inst_key := ""
+        this._click_prev_sig := ""
+        this._last_fg_title := ""
+        this._last_poll_outcome := ""
         this._keep_sub_view := false
         this._ClearLoopState()
         this._last_similar_shift := false
         this._ResetAllSessions()
-        try CatiaEdgeService.ClearCache()
+        this._ClearCacheRpc()
         this._diag_last_key := ""
         this._status_text := "已停止"
         return { ok: true, message: "已停止 CATIA 选边智能推荐" }
@@ -382,7 +500,6 @@ class CatiaEdgeAdvisor {
             loop_is_shift: false,
             loop_hwnd: 0,
             loop_inst_key: "",
-            loop_all_edges: [],
             hud_was_visible: false
         }
     }
@@ -413,7 +530,6 @@ class CatiaEdgeAdvisor {
         sess.loop_is_shift := this._loop_is_shift ? true : false
         sess.loop_hwnd := this._loop_hwnd
         sess.loop_inst_key := this._loop_inst_key
-        sess.loop_all_edges := this._loop_all_edges
         this._sessions[this._active_inst_key] := sess
     }
 
@@ -436,7 +552,6 @@ class CatiaEdgeAdvisor {
         this._loop_is_shift := sess.loop_is_shift ? true : false
         this._loop_hwnd := sess.loop_hwnd
         this._loop_inst_key := sess.loop_inst_key
-        this._loop_all_edges := sess.loop_all_edges
         ; 切回旧实例必须保持静默：不得仅凭历史可见标记自动重弹 HUD
         this._restore_hud_pending := false
     }
@@ -469,6 +584,7 @@ class CatiaEdgeAdvisor {
         this._debounce_inst_key := ""
         this._param_reapply_inst_key := ""
         this._loop_inst_key := ""
+        this._last_fg_title := ""
         this._ClearWorkingSessionState()
     }
 
@@ -477,27 +593,19 @@ class CatiaEdgeAdvisor {
         if (!h)
             return ""
         try {
-            k := CatiaEdgeService.GetInstanceKey(h)
+            if !DllCall("IsWindow", "Ptr", h, "Int")
+                return ""
+            pid := 0
+            DllCall("GetWindowThreadProcessId", "Ptr", h, "UInt*", &pid, "UInt")
+            if (!pid)
+                return ""
+            ct := this._GetProcessCtime(pid)
+            if (!ct || ct < 0)
+                return ""
+            return String(pid) . "|" . String(ct)
         } catch as e {
-            ; 协同模块未提供接口时本地兜底，保持单实例链路可用
-            try {
-                if !DllCall("IsWindow", "Ptr", h, "Int")
-                    return ""
-                pid := 0
-                DllCall("GetWindowThreadProcessId", "Ptr", h, "UInt*", &pid, "UInt")
-                if (!pid)
-                    return ""
-                ct := this._GetProcessCtime(pid)
-                if (!ct || ct < 0)
-                    return ""
-                return String(pid) . "|" . String(ct)
-            } catch as ex {
-            }
             return ""
         }
-        if IsObject(k)
-            return ""
-        return String(k)
     }
 
     static _GetForegroundHwnd() {
@@ -556,6 +664,8 @@ class CatiaEdgeAdvisor {
         }
         ; 双重保险：切走时取消全局防抖定时器，防止 A 的弹框落到 B
         this._CancelDebounce()
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         pid := 0
         ctime := 0
         if RegExMatch(new_key, "^(\d+)\|(\d+)$", &km) {
@@ -602,7 +712,7 @@ class CatiaEdgeAdvisor {
         if !(this._sessions is Map)
             return
         if (this._sessions.Count == 0) {
-            try CatiaEdgeService.EvictDeadCache(Map())
+            this._EvictDeadCacheRpc(Map())
             return
         }
         alive_keys := Map()
@@ -635,12 +745,14 @@ class CatiaEdgeAdvisor {
                     try this._hud.Hide()
                 }
                 this._CancelDebounce()
+                this._CancelClickRetry()
+                this._StopHudWatchTimer()
                 this._param_reapply_inst_key := ""
                 this._active_inst_key := ""
                 this._active_pid := 0
             }
         }
-        try CatiaEdgeService.EvictDeadCache(alive_keys)
+        this._EvictDeadCacheRpc(alive_keys)
     }
 
     ; ---------------- 诊断日志与轻量热键钩子 ----------------
@@ -683,15 +795,19 @@ class CatiaEdgeAdvisor {
             return
         this._cond_click_fn := ObjBindMethod(this, "_IsClickWatchActive")
         this._cond_esc_fn := ObjBindMethod(this, "_IsEscInterceptActive")
+        this._cond_esc_dismiss_fn := ObjBindMethod(this, "_IsEscDismissActive")
         this._hk_lbtn_down_fn := ObjBindMethod(this, "_OnLButtonDownHook")
         this._hk_lbtn_up_fn := ObjBindMethod(this, "_OnLButtonUpHook")
         this._hk_esc_fn := ObjBindMethod(this, "_OnEscPinned")
+        this._hk_esc_dismiss_fn := ObjBindMethod(this, "_OnEscDismiss")
         try {
             HotIf(this._cond_click_fn)
             Hotkey("~*LButton", this._hk_lbtn_down_fn, "On")
             Hotkey("~*LButton Up", this._hk_lbtn_up_fn, "On")
             HotIf(this._cond_esc_fn)
             Hotkey("*Esc", this._hk_esc_fn, "On")
+            HotIf(this._cond_esc_dismiss_fn)
+            Hotkey("~*Esc", this._hk_esc_dismiss_fn, "On")
             this._hooks_installed := true
         } catch as e {
             try HotIf(this._cond_click_fn)
@@ -699,6 +815,8 @@ class CatiaEdgeAdvisor {
             try Hotkey("~*LButton Up", this._hk_lbtn_up_fn, "Off")
             try HotIf(this._cond_esc_fn)
             try Hotkey("*Esc", this._hk_esc_fn, "Off")
+            try HotIf(this._cond_esc_dismiss_fn)
+            try Hotkey("~*Esc", this._hk_esc_dismiss_fn, "Off")
             this._hooks_installed := false
             this._Diag("HOOK_INSTALL_FAIL", e.Message)
         } finally {
@@ -715,6 +833,8 @@ class CatiaEdgeAdvisor {
             try Hotkey("~*LButton Up", this._hk_lbtn_up_fn, "Off")
             try HotIf(this._cond_esc_fn)
             try Hotkey("*Esc", this._hk_esc_fn, "Off")
+            try HotIf(this._cond_esc_dismiss_fn)
+            try Hotkey("~*Esc", this._hk_esc_dismiss_fn, "Off")
         } finally {
             HotIf()
         }
@@ -756,6 +876,18 @@ class CatiaEdgeAdvisor {
     static _IsEscInterceptActive(*) {
         try {
             if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible() || !this._hud.IsSubmenuPinned())
+                return false
+            if (this._hud.HasMethod("IsEditPopupActive") && this._hud.IsEditPopupActive())
+                return false
+            return true
+        } catch as e {
+            return false
+        }
+    }
+
+    static _IsEscDismissActive(*) {
+        try {
+            if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible() || this._hud.IsSubmenuPinned())
                 return false
             if (this._hud.HasMethod("IsEditPopupActive") && this._hud.IsEditPopupActive())
                 return false
@@ -826,8 +958,26 @@ class CatiaEdgeAdvisor {
         dur := A_TickCount - d.tick
         if (dist <= CatiaEdgeAdvisor.CLICK_MAX_DRAG_PX && dur <= CatiaEdgeAdvisor.CLICK_MAX_DOWN_MS) {
             click_hwnd := (d.hwnd && this._IsCatiaProcessWindow(d.hwnd)) ? d.hwnd : this._ResolveCursorRootWindow(pt)
+            title := this._GetWindowTitleSafe(click_hwnd)
+            if (title != this._last_fg_title) {
+                this._last_fg_title := title
+                this._CancelDebounce()
+                this._CancelClickRetry()
+            }
+            if (this._IsBlockedDocTitle(title)) {
+                this._last_click := ""
+                this._CancelClickRetry()
+                if IsObject(this._hud) && this._hud.IsVisible() {
+                    try this._hud.Hide()
+                }
+                this._StopHudWatchTimer()
+                this._keep_sub_view := false
+                this._Diag("BLOCKED_DOC_TITLE", "hwnd=" . click_hwnd . " title=" . title, true)
+                return
+            }
             this._last_click := { x: pt.x, y: pt.y, tick: A_TickCount, hwnd: click_hwnd }
             this._Diag("CLICK_OK", Format("pt={1},{2} dist={3:.1f} dur={4}", pt.x, pt.y, dist, dur))
+            this._ScheduleClickCheck(click_hwnd)
         } else {
             this._Diag("CLICK_DROP", Format("dist={1:.1f} dur={2}", dist, dur))
         }
@@ -838,6 +988,185 @@ class CatiaEdgeAdvisor {
             try this._hud.UnpinAndHideSubmenu()
             this._keep_sub_view := false
             this._Diag("UNPIN_ESC", "sig=" . this._last_sel_sig)
+        }
+    }
+
+    static _OnEscDismiss(*) {
+        this._ResetSelectionState("ESC_DISMISS")
+    }
+
+    static _CancelClickRetry() {
+        this._click_retry_left := 0
+        this._click_retry_hwnd := 0
+        this._click_retry_inst_key := ""
+        this._click_prev_sig := ""
+        try {
+            if IsObject(this._click_retry_timer_fn)
+                SetTimer(this._click_retry_timer_fn, 0)
+        } catch {
+        }
+    }
+
+    static _ScheduleClickCheck(click_hwnd) {
+        this._CancelClickRetry()
+        if !IsObject(this._click_retry_timer_fn)
+            this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+        this._click_retry_left := CatiaEdgeAdvisor.MAX_CLICK_RETRIES
+        this._click_retry_hwnd := click_hwnd ? Integer(click_hwnd) : 0
+        this._click_retry_inst_key := this._GetInstanceKey(this._click_retry_hwnd)
+        this._click_prev_sig := this._last_sel_sig
+        try SetTimer(this._click_retry_timer_fn, -20)
+    }
+
+    static _OnClickRetryTimer() {
+        if (!this._running) {
+            this._CancelClickRetry()
+            return
+        }
+        mode_ok := this._IsBifrostModeActive()
+        target_hwnd := this._click_retry_hwnd ? this._click_retry_hwnd : this._GetForegroundHwnd()
+        title := this._GetWindowTitleSafe(target_hwnd)
+        blocked := this._IsBlockedDocTitle(title)
+        if (!mode_ok || this._IsInteractingHud() || blocked) {
+            this._CancelClickRetry()
+            if (!mode_ok || blocked) {
+                if IsObject(this._hud) && this._hud.IsVisible() {
+                    try this._hud.Hide()
+                }
+                this._StopHudWatchTimer()
+                this._keep_sub_view := false
+            }
+            return
+        }
+        if (this._busy_com || this._in_flight) {
+            if (this._click_retry_left > 0) {
+                this._click_retry_left -= 1
+                if !IsObject(this._click_retry_timer_fn)
+                    this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+                try SetTimer(this._click_retry_timer_fn, -Max(100, this._CfgInt("poll_ms", 200)))
+            } else {
+                this._CancelClickRetry()
+            }
+            return
+        }
+        if (this._click_retry_inst_key != "" && this._IsCatiaProcessWindow(this._click_retry_hwnd)) {
+            fg_hwnd := this._GetForegroundHwnd()
+            fg_key := fg_hwnd ? this._GetInstanceKey(fg_hwnd) : ""
+            if (fg_key == "" || fg_key != this._click_retry_inst_key) {
+                this._CancelClickRetry()
+                return
+            }
+        }
+        this._last_poll_outcome := ""
+        this._in_flight := true
+        try {
+            this._PollOnce()
+        } finally {
+            this._in_flight := false
+        }
+        outcome := String(this._last_poll_outcome)
+        hard := (outcome == "NOT_PART_DESIGN" || outcome == "DIALOG_ACTIVE" || outcome == "NO_APP" || outcome == "NO_DOCUMENT" || outcome == "FG_BLOCKED" || outcome == "DISMISSED" || outcome == "CHANGED" || outcome == "NOT_ALL_EDGES" || outcome == "NON_SOLID_EDGE" || outcome == "EMPTY_CONFIRMED")
+        retry_ok := false
+        if (outcome == "SNAP_NULL" || outcome == "EMPTY") {
+            retry_ok := true
+        } else if (outcome == "UNCHANGED" && this._last_sel_sig == this._click_prev_sig) {
+            retry_ok := true
+        }
+        if (hard || !retry_ok) {
+            this._CancelClickRetry()
+            return
+        }
+        if (outcome == "EMPTY" && this._click_retry_left <= 0) {
+            this._ResetSelectionState("EMPTY_CONFIRMED")
+            this._CancelClickRetry()
+            return
+        }
+        if (this._click_retry_left > 0) {
+            this._click_retry_left -= 1
+            if !IsObject(this._click_retry_timer_fn)
+                this._click_retry_timer_fn := ObjBindMethod(this, "_OnClickRetryTimer")
+            try SetTimer(this._click_retry_timer_fn, -Max(100, this._CfgInt("poll_ms", 200)))
+        } else {
+            this._CancelClickRetry()
+        }
+    }
+
+    static _StartHudWatchTimer() {
+        if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible()) {
+            this._StopHudWatchTimer()
+            return
+        }
+        if !IsObject(this._watch_timer_fn)
+            this._watch_timer_fn := ObjBindMethod(this, "_OnHudWatchTimer")
+        interval := Max(100, Min(250, this._CfgInt("poll_ms", 200)))
+        try SetTimer(this._watch_timer_fn, interval)
+    }
+
+    static _StopHudWatchTimer() {
+        try {
+            if IsObject(this._watch_timer_fn)
+                SetTimer(this._watch_timer_fn, 0)
+        } catch {
+        }
+    }
+
+    static _OnHudWatchTimer() {
+        if (!this._running || !IsObject(this._hud) || !this._hud.IsVisible()) {
+            this._StopHudWatchTimer()
+            return
+        }
+        if (this._hud.HasMethod("IsEditPopupActive")) {
+            try {
+                if (this._hud.IsEditPopupActive())
+                    return
+            } catch as e {
+            }
+        }
+        if (this._hud.HasMethod("IsSubmenuPinned")) {
+            try {
+                if (this._hud.IsSubmenuPinned())
+                    return
+            } catch as e {
+            }
+        }
+        pt := this._CursorPos()
+        if (this._hud.IsPointInside(pt.x, pt.y))
+            return
+        if (this._hud.HasMethod("IsSubmenuHovered")) {
+            try {
+                if (this._hud.IsSubmenuHovered())
+                    return
+            } catch as e {
+            }
+        }
+        if !IsObject(this._last_anchor)
+            return
+        ax := this._last_anchor.x
+        ay := this._last_anchor.y
+        dist := Sqrt((pt.x - ax) * (pt.x - ax) + (pt.y - ay) * (pt.y - ay))
+        if (dist > 260) {
+            this._dismissed_sig := this._last_sel_sig
+            this._CancelDebounce()
+            this._CancelClickRetry()
+            try this._hud.Hide()
+            this._keep_sub_view := false
+            this._StopHudWatchTimer()
+            this._Diag("DISMISS_FAR", Format("sig={1} dist={2:.1f}", this._last_sel_sig, dist))
+        }
+    }
+
+    static _IsBlockedDocTitle(title) {
+        return RegExMatch(StrLower(String(title)), "\.(?:catdrawing|catprocess|catanalysis|catalog|catmaterial)(?:\s*\]|\s*\*|\s|$)") ? true : false
+    }
+
+    static _GetWindowTitleSafe(hwnd) {
+        h := hwnd ? Integer(hwnd) : 0
+        if (!h)
+            return ""
+        try {
+            return String(WinGetTitle("ahk_id " . h))
+        } catch as e {
+            return ""
         }
     }
 
@@ -915,7 +1244,6 @@ class CatiaEdgeAdvisor {
         this._loop_is_shift := false
         this._loop_hwnd := 0
         this._loop_inst_key := ""
-        this._loop_all_edges := []
         if (clear_active_mode)
             this._active_similar_mode := ""
         if IsObject(this._hud) {
@@ -925,6 +1253,8 @@ class CatiaEdgeAdvisor {
 
     static _ResetSelectionState(reason) {
         this._CancelDebounce()
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
         try {
             if IsObject(this._param_reapply_timer_fn)
                 SetTimer(this._param_reapply_timer_fn, 0)
@@ -951,8 +1281,11 @@ class CatiaEdgeAdvisor {
 
     static ReloadConfig() {
         this._cfg := this._LoadCfg()
+        this._SyncNativeCatiaConfig()
         this._current_scope := "body"
-        try CatiaEdgeService.ClearCache()
+        this._CancelClickRetry()
+        this._StopHudWatchTimer()
+        this._ClearCacheRpc()
         if IsObject(this._hud) {
             if this._hud.HasMethod("SetGraphicDir") {
                 try this._hud.SetGraphicDir(CatiaPathProbe.ResolveGraphicDir(this._CfgGet(this._cfg, "b27_graphic_dir", ""), false, this._active_hwnd))
@@ -961,10 +1294,6 @@ class CatiaEdgeAdvisor {
         }
         this._last_sel_sig := ""
         this._last_view_mode := ""
-        if (this._running) {
-            try SetTimer(this._timer_fn, 0)
-            try SetTimer(this._timer_fn, -Max(20, this._CfgInt("poll_ms", 200)))
-        }
         return this._cfg
     }
 
@@ -1018,11 +1347,37 @@ class CatiaEdgeAdvisor {
                 this._Diag("FG_SKIP_BUSY_OR_HUD", "hwnd=" . fg, true)
                 return
             }
+            title := this._GetWindowTitleSafe(fg)
+            if (title != this._last_fg_title) {
+                this._last_fg_title := title
+                this._CancelDebounce()
+                this._CancelClickRetry()
+                if (this._IsBlockedDocTitle(title)) {
+                    this._paused_by_fg := true
+                    if IsObject(this._hud) && this._hud.IsVisible() {
+                        try this._hud.Hide()
+                    }
+                    this._StopHudWatchTimer()
+                    this._keep_sub_view := false
+                    this._Diag("BLOCKED_DOC_TITLE", "hwnd=" . fg . " title=" . title, true)
+                    return
+                }
+            } else if (this._IsBlockedDocTitle(title)) {
+                this._paused_by_fg := true
+                this._CancelDebounce()
+                this._CancelClickRetry()
+                if IsObject(this._hud) && this._hud.IsVisible() {
+                    try this._hud.Hide()
+                }
+                this._StopHudWatchTimer()
+                this._keep_sub_view := false
+                return
+            }
             ev := this._EvaluateForeground(fg)
             allowed := ev.allowed ? true : false
             if (allowed) {
                 this._paused_by_fg := false
-                ; 切回旧实例时仅静默恢复会话，不立刻强制弹 HUD，交由下一拍 _PollTick 复核
+                ; 事件驱动：仅在有效左键单击后由 ReadSelectionSnapshot 实时读取工作台，不再定时轮询
                 fg_key := this._GetInstanceKey(fg)
                 if (fg_key != "" && fg_key != this._active_inst_key) {
                     this._SwitchSession(fg_key, fg)
@@ -1031,6 +1386,8 @@ class CatiaEdgeAdvisor {
             }
             this._paused_by_fg := true
             this._CancelDebounce()
+            this._CancelClickRetry()
+            this._StopHudWatchTimer()
             if IsObject(this._hud) {
                 try this._hud.Hide()
             }
@@ -1059,13 +1416,11 @@ class CatiaEdgeAdvisor {
             this._status_text := "轮询异常: " . e.Message
         } finally {
             this._in_flight := false
-            if (this._running) {
-                try SetTimer(this._timer_fn, -Max(100, this._CfgInt("poll_ms", 200)))
-            }
         }
     }
 
     static _PollOnce() {
+        this._last_poll_outcome := ""
         if (!this._running)
             return
         if (this._busy_com)
@@ -1080,7 +1435,9 @@ class CatiaEdgeAdvisor {
                 try this._hud.Hide()
                 this._Diag("HIDE_CHANNEL", "mode=" . mode, true)
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
+            this._last_poll_outcome := "FG_BLOCKED"
             return
         }
 
@@ -1090,11 +1447,15 @@ class CatiaEdgeAdvisor {
             try fg_hwnd := WinExist("A")
 
         ; 用户正在拖动/点击浮窗自身时绝不隐藏、不打断
-        if (this._IsInteractingHud())
+        if (this._IsInteractingHud()) {
+            this._last_poll_outcome := "DISMISSED"
             return
+        }
         ; 浮窗不可见时二级菜单保持标志失效，避免新选区命中 SIMILAR_SYNC 分支不重弹
-        if (!IsObject(this._hud) || !this._hud.IsVisible())
+        if (!IsObject(this._hud) || !this._hud.IsVisible()) {
             this._keep_sub_view := false
+            this._StopHudWatchTimer()
+        }
 
         ev := this._EvaluateForeground(fg_hwnd)
         if (!ev.allowed) {
@@ -1104,7 +1465,9 @@ class CatiaEdgeAdvisor {
                 try this._hud.Hide()
                 this._Diag("HIDE_FG", "label=" . this._Val(ev, "label", ""), true)
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
+            this._last_poll_outcome := "FG_BLOCKED"
             ; 保留 _last_sel_sig / _dismissed_sig / _last_anchor
             return
         }
@@ -1118,7 +1481,9 @@ class CatiaEdgeAdvisor {
                 this._Diag("HIDE_INVALID_INST", "hwnd=" . fg_hwnd, true)
             }
             this._CancelDebounce()
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
+            this._last_poll_outcome := "NO_APP"
             return
         }
         if (fg_key != this._active_inst_key) {
@@ -1136,12 +1501,14 @@ class CatiaEdgeAdvisor {
         ; 若读取期间会话被切换，丢弃本次快照，绝不把旧实例结果写入新会话
         if (this._active_inst_key != fg_key) {
             this._Diag("POLL_SNAPSHOT_STALE", "fg_key=" . fg_key . " active=" . this._active_inst_key, true)
+            this._last_poll_outcome := "CHANGED"
             return
         }
         if !IsObject(snap) {
             this._snap_null_streak += 1
             if (this._snap_null_streak < 2) {
                 this._Diag("NON_OK_WAIT", "snap=null streak=" . this._snap_null_streak, true)
+                this._last_poll_outcome := "SNAP_NULL"
                 return
             }
             ; 连续失败时保留全部锁定与抑制状态
@@ -1150,8 +1517,10 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) && this._hud.IsVisible() && !this._IsInteractingHud() {
                 try this._hud.Hide()
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
             this._Diag("NON_OK", "snap=null streak=" . this._snap_null_streak, true)
+            this._last_poll_outcome := "SNAP_NULL"
             return
         }
         this._snap_null_streak := 0
@@ -1160,6 +1529,7 @@ class CatiaEdgeAdvisor {
         if (!snap_ok) {
             reason := String(this._Val(snap, "reason", ""))
             if (reason == "NOT_ALL_EDGES" || reason == "NON_SOLID_EDGE") {
+                this._last_poll_outcome := reason
                 this._ResetSelectionState(reason)
                 return
             }
@@ -1168,14 +1538,17 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) && this._hud.IsVisible() {
                 try this._hud.Hide()
             }
+            this._StopHudWatchTimer()
             this._keep_sub_view := false
             this._Diag("NON_OK", "reason=" . reason, true)
+            this._last_poll_outcome := (reason != "") ? reason : "NO_APP"
             ; 保留全部锁定与抑制状态
             return
         }
 
         count := this._SnapshotCount(snap)
         if (count <= 0) {
+            this._last_poll_outcome := "EMPTY"
             this._empty_streak += 1
             if (this._empty_streak < CatiaEdgeAdvisor.EMPTY_CONFIRM_STREAK) {
                 this._CancelDebounce()
@@ -1183,6 +1556,7 @@ class CatiaEdgeAdvisor {
                 return
             }
             this._ResetSelectionState("EMPTY_CONFIRMED")
+            this._last_poll_outcome := "EMPTY_CONFIRMED"
             return
         }
         this._empty_streak := 0
@@ -1216,6 +1590,7 @@ class CatiaEdgeAdvisor {
         if (sig == this._dismissed_sig) {
             this._restore_hud_pending := false
             this._last_sel_sig := sig
+            this._last_poll_outcome := "DISMISSED"
             return
         }
 
@@ -1231,9 +1606,12 @@ class CatiaEdgeAdvisor {
                     if (dist > 260) {
                         this._dismissed_sig := sig
                         this._CancelDebounce()
+                        this._CancelClickRetry()
                         try this._hud.Hide()
                         this._keep_sub_view := false
+                        this._StopHudWatchTimer()
                         this._Diag("DISMISS_FAR", Format("sig={1} dist={2:.1f}", sig, dist))
+                        this._last_poll_outcome := "DISMISSED"
                         return
                     }
                 }
@@ -1248,6 +1626,7 @@ class CatiaEdgeAdvisor {
         }
 
         if (sig != this._last_sel_sig) {
+            this._last_poll_outcome := "CHANGED"
             this._restore_hud_pending := false
             if (this._keep_sub_view && (!IsObject(this._hud) || !this._hud.IsVisible()))
                 this._keep_sub_view := false
@@ -1312,6 +1691,7 @@ class CatiaEdgeAdvisor {
                 this._Diag("QUEUE_SHOW", Format("sig={1} anchor={2},{3} age={4}", sig, anchor.x, anchor.y, this._HasKey(anchor, "age") ? anchor.age : -1))
             }
         } else {
+            this._last_poll_outcome := "UNCHANGED"
             if (this._restore_hud_pending) {
                 if (IsObject(this._hud) && this._hud.IsVisible()) {
                     this._restore_hud_pending := false
@@ -1328,6 +1708,8 @@ class CatiaEdgeAdvisor {
                 }
             }
         }
+        if IsObject(this._hud) && this._hud.IsVisible()
+            this._StartHudWatchTimer()
     }
 
     static _ScheduleDebounce() {
@@ -1397,6 +1779,7 @@ class CatiaEdgeAdvisor {
         )
         try {
             this._hud.Show(Integer(anchor.x), Integer(anchor.y), view)
+            this._StartHudWatchTimer()
             this._Diag("SHOW", Format("sig={1} mode={2} anchor={3},{4}", this._last_sel_sig, mode, anchor.x, anchor.y))
         } catch as e {
             this._status_text := "浮窗显示失败: " . e.Message
@@ -1469,7 +1852,7 @@ class CatiaEdgeAdvisor {
             return { allowed: true, dialog: false, label: "Main_Interface" }
         if (this._CfgBool("allow_dialog_mode", false)) {
             try {
-                if (CatiaEdgeService.IsFilletOrChamferDialogActive(fg_hwnd))
+                if (this._IsDialogActiveRpc(fg_hwnd))
                     return { allowed: true, dialog: true, label: "Dialog_Mode" }
             } catch as e {
             }
@@ -1512,13 +1895,21 @@ class CatiaEdgeAdvisor {
     }
 
     static _ReadSnapshot(hwnd) {
+        if !(IsObject(this._client) && HasMethod(this._client, "Snapshot"))
+            return ""
+        prev_raw_dn_sig := IsObject(this._current_snapshot) ? String(this._Val(this._current_snapshot, "raw_dn_sig", "")) : ""
+        res := ""
         try {
-            snap := CatiaEdgeService.ReadSelectionSnapshot(hwnd, this._CfgBool("allow_dialog_mode", false))
-            if IsObject(snap)
-                return snap
+            res := this._client.Snapshot(hwnd, this._CfgBool("allow_dialog_mode", false), prev_raw_dn_sig)
         } catch as e {
+            return ""
         }
-        return ""
+        if (!IsObject(res) || !this._ToBool(this._Val(res, "ok", false), false))
+            return ""
+        data := this._Val(res, "data", "")
+        if !IsObject(data)
+            return ""
+        return data
     }
 
     static _SnapshotEdges(snap) {
@@ -1573,16 +1964,28 @@ class CatiaEdgeAdvisor {
         if (edges.Length == 0)
             return ""
         keys := []
-        valid := 0
         for e in edges {
-            k := this._StableEdgeKey(e)
+            k := ""
+            if !IsObject(e) {
+                k := RegExReplace(String(e), "\s+", "")
+            } else {
+                for key in ["sig", "display_name", "name", "id"] {
+                    if this._HasKey(e, key) {
+                        v := this._Val(e, key, "")
+                        if (!IsObject(v)) {
+                            s := RegExReplace(String(v), "\s+", "")
+                            if (s != "") {
+                                k := s
+                                break
+                            }
+                        }
+                    }
+                }
+            }
             if (k == "")
                 return "n" . edges.Length . ":unkeyed"
             keys.Push(k)
-            valid += 1
         }
-        if (valid < edges.Length)
-            return "n" . edges.Length . ":unkeyed"
         sorted := this._SortStrings(keys)
         out := ""
         for idx, k in sorted {
@@ -1618,182 +2021,6 @@ class CatiaEdgeAdvisor {
         if RegExMatch(s, "^n(\d+):", &m)
             return Integer(m[1])
         return 0
-    }
-
-    static _SigVec3(v) {
-        if (v is Array) {
-            x := (v.Length >= 1) ? this._ToNum(v[1], 0.0) : 0.0
-            y := (v.Length >= 2) ? this._ToNum(v[2], 0.0) : 0.0
-            z := (v.Length >= 3) ? this._ToNum(v[3], 0.0) : 0.0
-            return [x, y, z]
-        }
-        if IsObject(v) {
-            return [
-                this._ToNum(this._Val(v, "x", 0.0), 0.0),
-                this._ToNum(this._Val(v, "y", 0.0), 0.0),
-                this._ToNum(this._Val(v, "z", 0.0), 0.0)
-            ]
-        }
-        return [0.0, 0.0, 0.0]
-    }
-
-    static _StableEdgeKey(e) {
-        if !IsObject(e) {
-            s := RegExReplace(String(e), "\s+", "")
-            return s
-        }
-        fks := this._Val(e, "face_keys", "")
-        kind := String(this._Val(e, "edge_kind", ""))
-        if ((!(fks is Array) || fks.Length == 0) || kind == "") {
-            dn := String(this._Val(e, "display_name", ""))
-            if (Trim(dn) != "") {
-                try {
-                    parsed := EdgeGeometry.ParseBRepDisplayName(dn)
-                    if IsObject(parsed) {
-                        pk := this._Val(parsed, "face_keys", [])
-                        if ((!(fks is Array) || fks.Length == 0) && (pk is Array))
-                            fks := pk
-                        if (kind == "")
-                            kind := String(this._Val(parsed, "edge_kind", ""))
-                    }
-                } catch as ex {
-                }
-            }
-        }
-        if ((fks is Array) && fks.Length > 0) {
-            arr := []
-            for fk in fks
-                arr.Push(String(fk))
-            sorted_fks := this._SortStrings(arr)
-            joined := ""
-            for idx, fk in sorted_fks {
-                if (idx > 1)
-                    joined .= ","
-                joined .= fk
-            }
-            base := kind . "(" . joined . ")"
-            ; 同对面双边消歧：带几何信息时追加量化几何键
-            measured := this._ToBool(this._Val(e, "measured", false), false)
-            has_len := this._HasKey(e, "len")
-            len_v := has_len ? this._ToNum(this._Val(e, "len", 0.0), 0.0) : 0.0
-            has_mid := false
-            mid_v := [0.0, 0.0, 0.0]
-            mid_raw := this._HasKey(e, "mid") ? this._Val(e, "mid", "") : ""
-            if IsObject(mid_raw) {
-                mid_v := this._SigVec3(mid_raw)
-                if (mid_v[1] != 0.0 || mid_v[2] != 0.0 || mid_v[3] != 0.0)
-                    has_mid := true
-            }
-            if (!has_mid && this._HasKey(e, "start") && this._HasKey(e, "end")) {
-                s_raw := this._Val(e, "start", "")
-                e_raw := this._Val(e, "end", "")
-                if (IsObject(s_raw) && IsObject(e_raw)) {
-                    sv := this._SigVec3(s_raw)
-                    ev3 := this._SigVec3(e_raw)
-                    if ((sv[1] != 0.0 || sv[2] != 0.0 || sv[3] != 0.0) || (ev3[1] != 0.0 || ev3[2] != 0.0 || ev3[3] != 0.0)) {
-                        mid_v := [(sv[1] + ev3[1]) / 2.0, (sv[2] + ev3[2]) / 2.0, (sv[3] + ev3[3]) / 2.0]
-                        has_mid := true
-                    }
-                }
-            }
-            has_dir := false
-            dir_v := [0.0, 0.0, 0.0]
-            dir_raw := ""
-            if this._HasKey(e, "dir") {
-                dir_raw := this._Val(e, "dir", "")
-            } else if this._HasKey(e, "norm_dir") {
-                dir_raw := this._Val(e, "norm_dir", "")
-            }
-            if IsObject(dir_raw) {
-                dir_v := this._SigVec3(dir_raw)
-                mag := Sqrt(dir_v[1] * dir_v[1] + dir_v[2] * dir_v[2] + dir_v[3] * dir_v[3])
-                if (mag > 1.0e-12) {
-                    dir_v[1] := dir_v[1] / mag
-                    dir_v[2] := dir_v[2] / mag
-                    dir_v[3] := dir_v[3] / mag
-                    if (Abs(dir_v[1]) > 1.0e-9) {
-                        if (dir_v[1] < 0) {
-                            dir_v[1] := -dir_v[1]
-                            dir_v[2] := -dir_v[2]
-                            dir_v[3] := -dir_v[3]
-                        }
-                    } else if (Abs(dir_v[2]) > 1.0e-9) {
-                        if (dir_v[2] < 0) {
-                            dir_v[1] := -dir_v[1]
-                            dir_v[2] := -dir_v[2]
-                            dir_v[3] := -dir_v[3]
-                        }
-                    } else if (dir_v[3] < 0) {
-                        dir_v[1] := -dir_v[1]
-                        dir_v[2] := -dir_v[2]
-                        dir_v[3] := -dir_v[3]
-                    }
-                    if (Abs(dir_v[1]) <= 1.0e-9)
-                        dir_v[1] := 0.0
-                    if (Abs(dir_v[2]) <= 1.0e-9)
-                        dir_v[2] := 0.0
-                    if (Abs(dir_v[3]) <= 1.0e-9)
-                        dir_v[3] := 0.0
-                    has_dir := true
-                }
-            }
-            has_geom := measured || has_mid || has_dir || (has_len && len_v > 0.0)
-            if (has_geom) {
-                if (has_len || measured)
-                    base .= "#" . Format("{1:.2f}", len_v)
-                if (has_mid)
-                    base .= "@" . Format("{1:.2f},{2:.2f},{3:.2f}", mid_v[1], mid_v[2], mid_v[3])
-                if (has_dir)
-                    base .= "~" . Format("{1:.3f},{2:.3f},{3:.3f}", dir_v[1], dir_v[2], dir_v[3])
-            }
-            return base
-        }
-        if this._ToBool(this._Val(e, "measured", false), false) {
-            len := this._ToNum(this._Val(e, "len", 0.0), 0.0)
-            mid_v := this._SigVec3(this._Val(e, "mid", []))
-            dir_v := this._SigVec3(this._Val(e, "dir", []))
-            mag := Sqrt(dir_v[1] * dir_v[1] + dir_v[2] * dir_v[2] + dir_v[3] * dir_v[3])
-            if (mag > 1.0e-12) {
-                dir_v[1] := dir_v[1] / mag
-                dir_v[2] := dir_v[2] / mag
-                dir_v[3] := dir_v[3] / mag
-            }
-            if (Abs(dir_v[1]) > 1.0e-9) {
-                if (dir_v[1] < 0) {
-                    dir_v[1] := -dir_v[1]
-                    dir_v[2] := -dir_v[2]
-                    dir_v[3] := -dir_v[3]
-                }
-            } else if (Abs(dir_v[2]) > 1.0e-9) {
-                if (dir_v[2] < 0) {
-                    dir_v[1] := -dir_v[1]
-                    dir_v[2] := -dir_v[2]
-                    dir_v[3] := -dir_v[3]
-                }
-            } else if (dir_v[3] < 0) {
-                dir_v[1] := -dir_v[1]
-                dir_v[2] := -dir_v[2]
-                dir_v[3] := -dir_v[3]
-            }
-            if (Abs(dir_v[1]) <= 1.0e-9)
-                dir_v[1] := 0.0
-            if (Abs(dir_v[2]) <= 1.0e-9)
-                dir_v[2] := 0.0
-            if (Abs(dir_v[3]) <= 1.0e-9)
-                dir_v[3] := 0.0
-            return "G:" . Format("{1:.2f}:{2:.2f},{3:.2f},{4:.2f}:{5:.3f},{6:.3f},{7:.3f}", len, mid_v[1], mid_v[2], mid_v[3], dir_v[1], dir_v[2], dir_v[3])
-        }
-        for key in ["display_name", "name", "id", "key", "uid", "ref", "edge_ref"] {
-            if this._HasKey(e, key) {
-                v := this._Val(e, key, "")
-                if (!IsObject(v) && Trim(String(v)) != "") {
-                    s := RegExReplace(String(v), "\s+", "")
-                    if (s != "")
-                        return s
-                }
-            }
-        }
-        return ""
     }
 
     static _SnapshotIsLine(snap) {
@@ -1865,13 +2092,23 @@ class CatiaEdgeAdvisor {
             if IsObject(this._hud) {
                 try this._hud.Hide()
             }
+            this._StopHudWatchTimer()
             this._Diag("DISMISS_CMD", "sig=" . this._dismissed_sig . " cmd=" . String(cmd_kind))
             hwnd := this._active_hwnd
             if (!hwnd) {
                 try hwnd := DllCall("GetForegroundWindow", "Ptr")
             }
+            if !(IsObject(this._client) && HasMethod(this._client, "TriggerCommand")) {
+                this._status_text := "命令触发失败: 核心服务不可用"
+                return
+            }
             try {
-                ok := CatiaEdgeService.TriggerPartCommand(hwnd, cmd_kind)
+                res := this._client.TriggerCommand(hwnd, cmd_kind)
+                ok := IsObject(res) && this._ToBool(this._Val(res, "ok", false), false)
+                if (ok) {
+                    data := this._Val(res, "data", "")
+                    ok := IsObject(data) && this._ToBool(this._Val(data, "ok", false), false)
+                }
                 this._status_text := ok ? ("已触发命令: " . String(cmd_kind)) : ("命令触发失败: " . String(cmd_kind))
             } catch as e {
                 this._status_text := "命令触发失败: " . e.Message
@@ -2007,6 +2244,22 @@ class CatiaEdgeAdvisor {
         this._OnSimilarMode("similar", this._last_similar_shift)
     }
 
+    static _BuildMatchConfig() {
+        if !IsObject(this._cfg)
+            this._cfg := this._LoadCfg()
+        return Map(
+            "strict_dir_tol_deg", this._ToNum(this._Val(this._cfg, "strict_dir_tol_deg", 0.1), 0.1),
+            "strict_len_tol_mm", this._ToNum(this._Val(this._cfg, "strict_len_tol_mm", 0.01), 0.01),
+            "angle_tol_deg", this._ToNum(this._Val(this._cfg, "angle_tol_deg", 5.0), 5.0),
+            "len_tol_mm", this._ToNum(this._Val(this._cfg, "len_tol_mm", 0.1), 0.1),
+            "sharp_angle_tol_deg", this._ToNum(this._Val(this._cfg, "sharp_angle_tol_deg", 5.0), 5.0),
+            "keep_unknown_sharp", this._CfgBool("keep_unknown_sharp", true),
+            "filter_tangent", true,
+            "max_edges", this._CfgInt("max_edges", 2500),
+            "max_ms", this._CfgInt("max_ms", 3500)
+        )
+    }
+
     static _OnSimilarMode(mode, is_shift := false) {
         mode := String(mode)
         if (this._busy_com) {
@@ -2015,202 +2268,90 @@ class CatiaEdgeAdvisor {
         }
         this._busy_com := true
         try {
-        this._active_similar_mode := mode
-        this._last_similar_shift := is_shift ? true : false
-        if (mode != "loop" && mode != "curve_loop")
-            this._ClearLoopState(false)
-        if (mode != "similar") {
-            try {
-                if IsObject(this._param_reapply_timer_fn)
-                    SetTimer(this._param_reapply_timer_fn, 0)
-            } catch {
+            this._active_similar_mode := mode
+            this._last_similar_shift := is_shift ? true : false
+            if (mode != "loop" && mode != "curve_loop")
+                this._ClearLoopState(false)
+            if (mode != "similar") {
+                try {
+                    if IsObject(this._param_reapply_timer_fn)
+                        SetTimer(this._param_reapply_timer_fn, 0)
+                } catch as e {
+                }
+                this._param_reapply_inst_key := ""
             }
-            this._param_reapply_inst_key := ""
-        }
-        hwnd := this._active_hwnd
-        if (!hwnd) {
-            try hwnd := DllCall("GetForegroundWindow", "Ptr")
-        }
-        if !IsObject(this._cfg)
-            this._cfg := this._LoadCfg()
-        this._EnsureHud()
-        if !IsObject(this._hud)
-            return
-        try {
-            snap := this._current_snapshot
-            if !IsObject(snap)
-                snap := this._ReadSnapshot(hwnd)
-            selected := this._SnapshotEdges(snap)
-            seed_edge := (IsObject(snap) && this._HasKey(snap, "seed") && IsObject(this._Val(snap, "seed", "")))
-                ? this._Val(snap, "seed", "")
-                : (selected.Length > 0 ? selected[1] : "")
-            if !IsObject(seed_edge) {
-                this._hud.SetStatus("未读取到种子边")
-                this._status_text := "未读取到种子边"
+            hwnd := this._active_hwnd
+            if (!hwnd) {
+                try hwnd := DllCall("GetForegroundWindow", "Ptr")
+            }
+            if !IsObject(this._cfg)
+                this._cfg := this._LoadCfg()
+            this._EnsureHud()
+            if !IsObject(this._hud)
+                return
+            if !(IsObject(this._client) && HasMethod(this._client, "Match")) {
+                this._hud.SetStatus("核心服务不可用")
+                this._status_text := "核心服务不可用"
                 return
             }
-            ; 扫描固定仅限当前 Body，禁止任何范围回退
-            scan_t0 := A_TickCount
-            scan_cfg := Map()
-            if (this._cfg is Map) {
-                for ck, cv in this._cfg
-                    scan_cfg[ck] := cv
+            rpc_res := ""
+            try {
+                rpc_res := this._client.Match(hwnd, mode, true, is_shift ? true : false, this._BuildMatchConfig())
+            } catch as e {
+                rpc_res := ""
             }
-            scan_cfg["scan_mode"] := mode
-            scan := CatiaEdgeService.ScanCandidateEdges(hwnd, "body", seed_edge, scan_cfg)
-            scan_cost := A_TickCount - scan_t0
-            scan_ok_d := IsObject(scan) ? this._ToBool(this._Val(scan, "ok", true), true) : true
-            scan_reason_d := IsObject(scan) ? String(this._Val(scan, "reason", "")) : ""
-            scan_elapsed_d := IsObject(scan) ? this._Val(scan, "elapsed_ms", scan_cost) : scan_cost
-            scan_seen_d := IsObject(scan) ? this._Val(scan, "total_seen", 0) : 0
-            scan_cache_d := IsObject(scan) ? this._Val(scan, "from_cache", false) : false
-            this._Diag("SCAN_DONE", Format("ok={1} reason={2} elapsed_ms={3} total_seen={4} from_cache={5}", scan_ok_d, scan_reason_d, scan_elapsed_d, scan_seen_d, scan_cache_d))
-            if (this._IsScanFused(scan)) {
-                scan_msg_d := IsObject(scan) ? String(this._Val(scan, "message", "")) : ""
-                scan_seen_i := Integer(Round(this._ToNum(scan_seen_d, 0)))
+            if (!IsObject(rpc_res) || !this._ToBool(this._Val(rpc_res, "ok", false), false)) {
+                this._hud.SetStatus("核心服务不可用")
+                this._status_text := "核心服务不可用"
+                return
+            }
+            data := this._Val(rpc_res, "data", "")
+            if !IsObject(data) {
+                this._hud.SetStatus("核心服务不可用")
+                this._status_text := "核心服务不可用"
+                return
+            }
+            if (this._IsScanFused(data)) {
+                seen_i := Integer(Round(this._ToNum(this._Val(data, "total_seen", 0), 0)))
+                fused_reason := String(this._Val(data, "reason", ""))
+                fused_msg := String(this._Val(data, "message", ""))
                 fmsg := "超限熔断"
-                if (scan_reason_d == "TOO_MANY_EDGES" || InStr(scan_msg_d, "超限")) {
-                    if (scan_seen_i > 0)
-                        fmsg := Format("超限熔断 ({1}边)", scan_seen_i)
-                } else if (scan_msg_d != "") {
-                    fmsg := scan_msg_d
+                if (fused_reason == "TOO_MANY_EDGES" || InStr(fused_msg, "超限")) {
+                    if (seen_i > 0)
+                        fmsg := Format("超限熔断 ({1}边)", seen_i)
+                    else if (fused_msg != "")
+                        fmsg := fused_msg
+                } else if (fused_msg != "") {
+                    fmsg := fused_msg
                 }
                 this._hud.SetStatus(fmsg)
                 this._status_text := fmsg
                 return
             }
-            if IsObject(scan) && !(scan is Array) && this._HasKey(scan, "ok") {
-                okv := this._ToBool(this._Val(scan, "ok", true), true)
-                if (!okv) {
-                    reason := String(this._Val(scan, "reason", ""))
-                    scan_msg := String(this._Val(scan, "message", ""))
-                    ; 有中文详细原因时直接展示，不再用 "扫描失败: reason" 覆盖
-                    if (scan_msg != "")
-                        msg := scan_msg
-                    else if (reason == "BODY_SEARCH_FAILED")
-                        msg := "当前 Body 边线搜索失败，已中止（禁止回退全文档）"
-                    else if (reason != "")
-                        msg := "扫描失败: " . reason
-                    else
-                        msg := "扫描失败"
-                    this._hud.SetStatus(msg)
-                    this._status_text := msg
-                    return
-                }
-            }
-            cand := this._ExtractScanEdges(scan)
-            if (cand.Length == 0) {
-                this._hud.SetStatus("未扫到候选边")
-                this._status_text := "未扫到候选边"
-                return
-            }
-            face_geom_map := (IsObject(scan) && this._HasKey(scan, "face_geom_map") && IsObject(this._Val(scan, "face_geom_map", "")))
-                ? this._Val(scan, "face_geom_map", "")
-                : Map()
-            ; filter_tangent 写死为 true，直线模式始终预过滤
-            is_straight_mode := (mode == "similar" || mode == "parallel_sharp" || mode == "parallel_same_len" || mode == "draft_angle" || mode == "dir_and_len")
-            if is_straight_mode {
-                try {
-                    ; 先按有效容差预筛候选直线边，再仅对 pre_cands 补面几何
-                    angle := this._ToNum(this._Val(this._cfg, "angle_tol_deg", 5.0), 5.0)
-                    len := this._ToNum(this._Val(this._cfg, "len_tol_mm", 0.1), 0.1)
-                    strict_dir_tol := this._ToNum(this._Val(this._cfg, "strict_dir_tol_deg", 0.1), 0.1)
-                    strict_len_tol := this._ToNum(this._Val(this._cfg, "strict_len_tol_mm", 0.01), 0.01)
-                    if (mode == "parallel_sharp") {
-                        angle := strict_dir_tol
-                        len := -1.0
-                    } else if (mode == "parallel_same_len") {
-                        angle := strict_dir_tol
-                        len := strict_len_tol
-                    } else if (mode == "draft_angle") {
-                        len := strict_len_tol
-                    }
-                    eff_ang := (angle == 0.0) ? 0.01 : angle
-                    eff_len := (len == 0.0) ? 0.001 : len
-                    no_len_filter := (len < 0)
-                    seed_is_line := this._ToBool(this._Val(seed_edge, "is_line", false), false)
-                    pre_cands := []
-                    if (seed_is_line) {
-                        seed_dir := EdgeGeometry._EdgeDir(seed_edge)
-                        seed_len := EdgeGeometry._EdgeLen(seed_edge)
-                        for ce in cand {
-                            if !IsObject(ce) || !this._ToBool(this._Val(ce, "is_line", false), false)
-                                continue
-                            if (EdgeGeometry.AngleDegBetweenDirs(seed_dir, EdgeGeometry._EdgeDir(ce), true) > eff_ang)
-                                continue
-                            if (!no_len_filter && Abs(EdgeGeometry._EdgeLen(ce) - seed_len) > eff_len)
-                                continue
-                            pre_cands.Push(ce)
-                        }
-                    }
-                    if (pre_cands.Length > 0) {
-                        fg_res := CatiaEdgeService.EnsureFaceGeoms(hwnd, pre_cands, face_geom_map, this._cfg)
-                        if IsObject(fg_res)
-                            face_geom_map := fg_res
-                    }
-                } catch as e {
-                }
-            } else if (mode == "loop" || mode == "curve_loop" || mode == "ring") {
-                ; loop/curve_loop/ring：仅对已测量且含 face_keys 的候选补面几何（受 max_ms 预算保护）
-                try {
-                    face_cands := []
-                    for ce in cand {
-                        if !IsObject(ce)
-                            continue
-                        if !this._ToBool(this._Val(ce, "measured", false), false)
-                            continue
-                        fks := this._Val(ce, "face_keys", [])
-                        if !(fks is Array) || fks.Length == 0
-                            continue
-                        face_cands.Push(ce)
-                    }
-                    if (face_cands.Length > 0) {
-                        fg_res := CatiaEdgeService.EnsureFaceGeoms(hwnd, face_cands, face_geom_map, this._cfg)
-                        if IsObject(fg_res)
-                            face_geom_map := fg_res
-                    }
-                } catch as e {
-                }
-            }
-            match_mode := mode
-            match_cfg := this._cfg
-            if (mode == "dir_and_len") {
-                try {
-                    mc := Map()
-                    for mk, mv in this._cfg
-                        mc[mk] := mv
-                    ang_raw := this._ToNum(this._Val(this._cfg, "angle_tol_deg", 5.0), 5.0)
-                    len_raw := this._ToNum(this._Val(this._cfg, "len_tol_mm", 0.1), 0.1)
-                    mc["angle_tol_deg"] := (ang_raw == 0.0) ? 0.01 : ang_raw
-                    mc["len_tol_mm"] := (len_raw < 0) ? 1000000000.0 : ((len_raw == 0.0) ? 0.001 : len_raw)
-                    mc["filter_tangent"] := true
-                    mc["scope"] := "body"
-                    match_cfg := mc
-                } catch as e {
-                    match_cfg := this._cfg
-                }
-            }
-            match_res := EdgeGeometry.MatchEdges(seed_edge, cand, match_mode, match_cfg, face_geom_map)
-            if (!IsObject(match_res) || !this._ToBool(this._Val(match_res, "ok", false), false)) {
-                m_msg := IsObject(match_res) ? String(this._Val(match_res, "message", "")) : ""
-                status := (m_msg != "") ? m_msg : "匹配失败"
-                this._hud.SetStatus(status)
-                this._status_text := status
+            if !this._ToBool(this._Val(data, "ok", false), false) {
+                dmsg := String(this._Val(data, "message", ""))
+                reason := String(this._Val(data, "reason", ""))
+                msg := "匹配失败"
+                if (dmsg != "")
+                    msg := dmsg
+                else if (reason == "BODY_SEARCH_FAILED")
+                    msg := "当前 Body 边线搜索失败，已中止（禁止回退全文档）"
+                this._hud.SetStatus(msg)
+                this._status_text := msg
                 return
             }
             is_loop_mode := (mode == "loop" || mode == "curve_loop")
             if is_loop_mode {
-                this._loop_plan := match_res
-                this._loop_count_a := Integer(this._ToNum(this._Val(match_res, "count_a", 0), 0))
-                this._loop_count_b := Integer(this._ToNum(this._Val(match_res, "count_b", 0), 0))
+                loop_plan := this._Val(data, "loop", "")
+                this._loop_plan := IsObject(loop_plan) ? loop_plan : ""
+                lp := this._loop_plan
+                this._loop_count_a := IsObject(lp) ? Integer(this._ToNum(this._Val(lp, "count_a", 0), 0)) : 0
+                this._loop_count_b := IsObject(lp) ? Integer(this._ToNum(this._Val(lp, "count_b", 0), 0)) : 0
                 this._loop_is_shift := is_shift ? true : false
                 this._loop_hwnd := Integer(hwnd)
                 this._loop_inst_key := this._GetInstanceKey(this._loop_hwnd)
-                this._loop_all_edges := cand
-                chain_a := this._Val(match_res, "chain_a", [])
-                chain_b := this._Val(match_res, "chain_b", [])
-                loop_max_a := (chain_a is Array) ? chain_a.Length : 0
-                loop_max_b := (chain_b is Array) ? chain_b.Length : 0
+                loop_max_a := IsObject(lp) ? Integer(this._ToNum(this._Val(lp, "max_a", 0), 0)) : 0
+                loop_max_b := IsObject(lp) ? Integer(this._ToNum(this._Val(lp, "max_b", 0), 0)) : 0
                 try {
                     this._hud.SetLoopState({
                         active: true,
@@ -2218,82 +2359,58 @@ class CatiaEdgeAdvisor {
                         max_a: loop_max_a,
                         count_b: this._loop_count_b,
                         max_b: loop_max_b,
-                        is_closed: this._ToBool(this._Val(match_res, "is_closed", false), false),
-                        stop_a: this._Val(match_res, "stop_a", ""),
-                        stop_b: this._Val(match_res, "stop_b", "")
+                        is_closed: IsObject(lp) ? this._ToBool(this._Val(lp, "is_closed", false), false) : false,
+                        stop_a: IsObject(lp) ? this._Val(lp, "stop_a", "") : "",
+                        stop_b: IsObject(lp) ? this._Val(lp, "stop_b", "") : ""
                     })
                 } catch as e {
                 }
             }
-            matched_indices := this._Val(match_res, "matched_indices", [])
-            refs := this._RefsForIndices(cand, matched_indices)
-            if (refs.Length <= 0) {
+            matched_count := Integer(Round(this._ToNum(this._Val(data, "matched_count", 0), 0)))
+            if (matched_count <= 0) {
                 this._hud.SetStatus("无匹配边（未改动原选区）")
                 this._status_text := "无匹配边（未改动原选区）"
                 return
             }
-            apply_res := ""
-            try {
-                apply_res := CatiaEdgeService.ApplySelection(hwnd, refs, is_shift ? true : false)
-            } catch as e {
-                msg := "应用选区失败: " . e.Message
-                this._hud.SetStatus("应用选区失败")
-                this._status_text := msg
+            applied := this._ToBool(this._Val(data, "applied", false), false)
+            unknown_count := Integer(Round(this._ToNum(this._Val(data, "unknown_count", 0), 0)))
+            if (!applied) {
+                status := "应用选区失败"
+                this._Diag("SIMILAR_APPLY", Format("mode={1} matched={2} applied=false", mode, matched_count))
+                this._hud.SetStatus(status)
+                this._status_text := status
                 return
             }
-            n := refs.Length
-            unk := Integer(this._ToNum(this._Val(match_res, "unknown_count", 0), 0))
-            status := (unk > 0) ? Format("已匹配 {1} 条（含 {2} 未判定）", n, unk) : Format("已匹配 {1} 条", n)
+            status := (unknown_count > 0) ? Format("已匹配 {1} 条（含 {2} 未判定）", matched_count, unknown_count) : Format("已匹配 {1} 条", matched_count)
             if is_loop_mode {
-                status := Format("已选 {1} 条边", n)
-                if (this._ToBool(this._Val(match_res, "is_closed", false), false))
+                status := Format("已选 {1} 条边", matched_count)
+                is_closed := this._ToBool(this._Val(data, "is_closed", false), false)
+                if (!is_closed && IsObject(this._loop_plan))
+                    is_closed := this._ToBool(this._Val(this._loop_plan, "is_closed", false), false)
+                if (is_closed)
                     status .= " · 闭环"
                 else {
-                    lmsg := String(this._Val(match_res, "message", ""))
+                    lmsg := String(this._Val(data, "message", ""))
                     if (lmsg != "")
                         status .= " · " . lmsg
                 }
             } else if (mode == "ring") {
-                status := Format("已选 {1} 条边", n)
-                rmsg := String(this._Val(match_res, "message", ""))
+                status := Format("已选 {1} 条边", matched_count)
+                rmsg := String(this._Val(data, "message", ""))
                 if (rmsg != "")
                     status .= " · " . rmsg
             }
-            apply_ok := true
-            if IsObject(apply_res) {
-                okv := this._ToBool(this._Val(apply_res, "ok", true), true)
-                if (!okv) {
-                    apply_ok := false
-                    msg := String(this._Val(apply_res, "message", ""))
-                    if (msg == "")
-                        msg := String(this._Val(apply_res, "msg", ""))
-                    status := (msg != "") ? msg : "应用选区失败"
-                }
-            } else if (!apply_res) {
-                apply_ok := false
-                status := "应用选区失败"
-            }
-            this._Diag("SIMILAR_APPLY", Format("mode={1} refs={2} apply_ok={3}", mode, refs.Length, apply_ok))
-            if (apply_ok) {
-                ; 相似边应用成功后保持二级菜单与单边视图，仅同步新选区快照/签名
-                this._keep_sub_view := true
-                new_snap := this._ReadSnapshot(hwnd)
-                if (IsObject(new_snap) && this._ToBool(this._Val(new_snap, "ok", true), true) && this._SnapshotCount(new_snap) > 0) {
-                    this._current_snapshot := new_snap
-                    new_sig := this._SnapshotSig(new_snap)
-                    if (new_sig != "")
-                        this._last_sel_sig := new_sig
-                    this._Diag("SIMILAR_APPLIED", Format("mode={1} n={2} sig={3}", mode, n, this._last_sel_sig))
-                } else {
-                    this._Diag("SIMILAR_APPLIED_NO_RESNAP", Format("mode={1} n={2}", mode, n))
-                }
+            this._keep_sub_view := true
+            this._Diag("SIMILAR_APPLY", Format("mode={1} matched={2} applied=true", mode, matched_count))
+            new_snap := this._ReadSnapshot(hwnd)
+            if (IsObject(new_snap) && this._ToBool(this._Val(new_snap, "ok", true), true) && this._SnapshotCount(new_snap) > 0) {
+                this._current_snapshot := new_snap
+                new_sig := this._SnapshotSig(new_snap)
+                if (new_sig != "")
+                    this._last_sel_sig := new_sig
             }
             this._hud.SetStatus(status)
             this._status_text := status
-        } catch as e {
-            try this._hud.SetStatus("匹配异常")
-            this._status_text := "匹配异常: " . e.Message
-        }
         } finally {
             this._busy_com := false
         }
@@ -2306,162 +2423,117 @@ class CatiaEdgeAdvisor {
         }
         this._busy_com := true
         try {
-        if !IsObject(this._loop_plan) || this._loop_hwnd == 0
-            return
-        if !IsObject(this._loop_all_edges) || this._loop_all_edges.Length <= 0
-            return
-        ; Loop 步进必须绑定原实例且实时前台一致，否则挂起返回，绝不向后台实例发选区
-        fg_key := this._GetForegroundInstanceKey()
-        if (this._loop_inst_key == "" || fg_key != this._loop_inst_key || this._loop_inst_key != this._active_inst_key || this._GetInstanceKey(this._loop_hwnd) != this._loop_inst_key) {
-            this._Diag("LOOP_STEP_DEFER", Format("side={1} fg_key={2} loop_key={3}", String(side), fg_key, this._loop_inst_key), true)
-            return
-        }
-        d := Integer(this._ToNum(delta, 0))
-        if (d == 0)
-            return
-        sd := String(side)
-        next_a := this._loop_count_a
-        next_b := this._loop_count_b
-        if (sd == "a")
-            next_a := this._loop_count_a + d
-        else
-            next_b := this._loop_count_b + d
-        sliced := EdgeGeometry.SliceLoopSelection(this._loop_plan, next_a, next_b)
-        if !IsObject(sliced)
-            return
-        if (sliced.count_a == this._loop_count_a && sliced.count_b == this._loop_count_b)
-            return
-        this._loop_count_a := sliced.count_a
-        this._loop_count_b := sliced.count_b
-        matched_indices := this._Val(sliced, "matched_indices", [])
-        refs := this._RefsForIndices(this._loop_all_edges, matched_indices)
-        apply_res := ""
-        try {
-            apply_res := CatiaEdgeService.ApplySelection(this._loop_hwnd, refs, this._loop_is_shift ? true : false)
-        } catch as e {
-            status := "Loop 应用失败: " . e.Message
+            if !IsObject(this._loop_plan) || this._loop_hwnd == 0
+                return
+            ; Loop 步进必须绑定原实例且实时前台一致，否则挂起返回，绝不向后台实例发选区
+            fg_key := this._GetForegroundInstanceKey()
+            if (this._loop_inst_key == "" || fg_key != this._loop_inst_key || this._loop_inst_key != this._active_inst_key || this._GetInstanceKey(this._loop_hwnd) != this._loop_inst_key) {
+                this._Diag("LOOP_STEP_DEFER", Format("side={1} fg_key={2} loop_key={3}", String(side), fg_key, this._loop_inst_key), true)
+                return
+            }
+            d := Integer(this._ToNum(delta, 0))
+            if (d == 0)
+                return
+            sd := String(side)
+            next_a := this._loop_count_a
+            next_b := this._loop_count_b
+            if (sd == "a")
+                next_a := this._loop_count_a + d
+            else
+                next_b := this._loop_count_b + d
+            if !(IsObject(this._client) && HasMethod(this._client, "SliceLoop")) {
+                status := "Loop 应用失败: 核心服务不可用"
+                if IsObject(this._hud) {
+                    try this._hud.SetStatus(status)
+                }
+                this._status_text := status
+                return
+            }
+            rpc_res := ""
+            try {
+                rpc_res := this._client.SliceLoop(this._loop_hwnd, next_a, next_b, true, this._loop_is_shift ? true : false)
+            } catch as e {
+                status := "Loop 应用失败: " . e.Message
+                if IsObject(this._hud) {
+                    try this._hud.SetStatus(status)
+                }
+                this._status_text := status
+                return
+            }
+            if (!IsObject(rpc_res) || !this._ToBool(this._Val(rpc_res, "ok", false), false)) {
+                status := "Loop 应用失败: 核心服务不可用"
+                if IsObject(this._hud) {
+                    try this._hud.SetStatus(status)
+                }
+                this._status_text := status
+                return
+            }
+            data := this._Val(rpc_res, "data", "")
+            if !IsObject(data) {
+                status := "Loop 应用失败: 核心服务不可用"
+                if IsObject(this._hud) {
+                    try this._hud.SetStatus(status)
+                }
+                this._status_text := status
+                return
+            }
+            if !this._ToBool(this._Val(data, "ok", false), false) {
+                dmsg := String(this._Val(data, "message", ""))
+                status := (dmsg != "") ? dmsg : "Loop 应用选区失败"
+                if IsObject(this._hud) {
+                    try this._hud.SetStatus(status)
+                }
+                this._status_text := status
+                return
+            }
+            if !this._ToBool(this._Val(data, "applied", true), true) {
+                status := "Loop 应用选区失败"
+                if IsObject(this._hud) {
+                    try this._hud.SetStatus(status)
+                }
+                this._status_text := status
+                return
+            }
+            this._loop_count_a := Integer(this._ToNum(this._Val(data, "count_a", next_a), next_a))
+            this._loop_count_b := Integer(this._ToNum(this._Val(data, "count_b", next_b), next_b))
+            this._keep_sub_view := true
+            new_snap := this._ReadSnapshot(this._loop_hwnd)
+            if (IsObject(new_snap) && this._ToBool(this._Val(new_snap, "ok", true), true) && this._SnapshotCount(new_snap) > 0) {
+                this._current_snapshot := new_snap
+                new_sig := this._SnapshotSig(new_snap)
+                if (new_sig != "")
+                    this._last_sel_sig := new_sig
+            }
+            matched_count := Integer(this._ToNum(this._Val(data, "applied_count", 0), 0))
+            if (matched_count <= 0) {
+                mi := this._Val(data, "matched_indices", [])
+                if (mi is Array)
+                    matched_count := mi.Length
+            }
+            max_a := Integer(this._ToNum(this._Val(data, "max_a", 0), 0))
+            max_b := Integer(this._ToNum(this._Val(data, "max_b", 0), 0))
+            status := Format("Loop 已选 {1} 条（A:{2}/{3} B:{4}/{5}）", matched_count, this._loop_count_a, max_a, this._loop_count_b, max_b)
             if IsObject(this._hud) {
+                try this._hud.SetLoopState({
+                    active: true,
+                    count_a: this._loop_count_a,
+                    max_a: max_a,
+                    count_b: this._loop_count_b,
+                    max_b: max_b,
+                    is_closed: this._ToBool(this._Val(data, "is_closed", false), false),
+                    stop_a: this._Val(data, "stop_a", ""),
+                    stop_b: this._Val(data, "stop_b", "")
+                })
                 try this._hud.SetStatus(status)
             }
             this._status_text := status
-            return
-        }
-        apply_ok := true
-        if IsObject(apply_res) {
-            if (this._HasKey(apply_res, "ok") && !this._ToBool(this._Val(apply_res, "ok", true), true))
-                apply_ok := false
-        } else if (!apply_res) {
-            apply_ok := false
-        }
-        if (!apply_ok) {
-            status := "Loop 应用选区失败"
-            if IsObject(this._hud) {
-                try this._hud.SetStatus(status)
-            }
-            this._status_text := status
-            return
-        }
-        this._keep_sub_view := true
-        new_snap := this._ReadSnapshot(this._loop_hwnd)
-        if (IsObject(new_snap) && this._ToBool(this._Val(new_snap, "ok", true), true) && this._SnapshotCount(new_snap) > 0) {
-            this._current_snapshot := new_snap
-            new_sig := this._SnapshotSig(new_snap)
-            if (new_sig != "")
-                this._last_sel_sig := new_sig
-        }
-        max_a := Integer(this._ToNum(sliced.max_a, 0))
-        max_b := Integer(this._ToNum(sliced.max_b, 0))
-        status := Format("Loop 已选 {1} 条（A:{2}/{3} B:{4}/{5}）", refs.Length, sliced.count_a, sliced.max_a, sliced.count_b, sliced.max_b)
-        if IsObject(this._hud) {
-            try this._hud.SetLoopState({
-                active: true,
-                count_a: this._loop_count_a,
-                max_a: max_a,
-                count_b: this._loop_count_b,
-                max_b: max_b,
-                is_closed: this._ToBool(this._Val(sliced, "is_closed", false), false),
-                stop_a: this._Val(sliced, "stop_a", ""),
-                stop_b: this._Val(sliced, "stop_b", "")
-            })
-            try this._hud.SetStatus(status)
-        }
-        this._status_text := status
-        this._Diag("LOOP_STEP", Format("side={1} delta={2} count_a={3} count_b={4} refs={5}", sd, d, this._loop_count_a, this._loop_count_b, refs.Length))
+            this._Diag("LOOP_STEP", Format("side={1} delta={2} count_a={3} count_b={4}", sd, d, this._loop_count_a, this._loop_count_b))
         } finally {
             this._busy_com := false
         }
     }
 
-    ; ---------------- 服务 / 几何调用适配 ----------------
-
-    static _CallScanCandidateEdges(hwnd) {
-        try {
-            return CatiaEdgeService.ScanCandidateEdges(hwnd, "body", this._cfg)
-        } catch as e {
-        }
-        try {
-            return CatiaEdgeService.ScanCandidateEdges(hwnd, this._cfg, "body")
-        } catch as e {
-        }
-        ; 兼容 (hwnd, cfg) / (hwnd, scope) 两种双参签名，取候选更多或带熔断标记的结果
-        best := ""
-        best_score := -1
-        try {
-            r1 := CatiaEdgeService.ScanCandidateEdges(hwnd, this._cfg)
-            sc1 := this._ScoreScanResult(r1)
-            if (sc1 > best_score) {
-                best := r1
-                best_score := sc1
-            }
-        } catch as e {
-        }
-        try {
-            r2 := CatiaEdgeService.ScanCandidateEdges(hwnd, "body")
-            sc2 := this._ScoreScanResult(r2)
-            if (sc2 > best_score) {
-                best := r2
-                best_score := sc2
-            }
-        } catch as e {
-        }
-        if (best_score >= 0)
-            return best
-        try {
-            return CatiaEdgeService.ScanCandidateEdges(hwnd)
-        } catch as e {
-        }
-        return []
-    }
-
-    static _ScoreScanResult(res) {
-        if !IsObject(res)
-            return -1
-        score := 1
-        if (res is Array)
-            return res.Length
-        if (this._IsScanFused(res))
-            return 1000000
-        edges := this._ExtractScanEdges(res)
-        score += edges.Length
-        if (this._HasKey(res, "ok") && !this._ToBool(this._Val(res, "ok", true), true))
-            return 0
-        return score
-    }
-
-    static _ExtractScanEdges(scan) {
-        if (scan is Array)
-            return scan
-        if !IsObject(scan)
-            return []
-        for key in ["edges", "candidates", "items", "list", "result"] {
-            if this._HasKey(scan, key) {
-                v := this._Val(scan, key, "")
-                if (v is Array)
-                    return v
-            }
-        }
-        return []
-    }
+    ; ---------------- 扫描熔断判定 ----------------
 
     static _IsScanFused(scan) {
         if !IsObject(scan) || (scan is Array)
@@ -2479,126 +2551,5 @@ class CatiaEdgeAdvisor {
         if (InStr(reason, "timeout") || InStr(reason, "超时") || InStr(reason, "truncat") || InStr(reason, "超限") || InStr(reason, "limit") || InStr(reason, "fuse") || InStr(reason, "熔断"))
             return true
         return false
-    }
-
-    static _CallEnsureFaceGeoms(hwnd, candidates, snap, selected) {
-        try {
-            return CatiaEdgeService.EnsureFaceGeoms(hwnd, candidates, this._cfg)
-        } catch as e {
-        }
-        try {
-            return CatiaEdgeService.EnsureFaceGeoms(hwnd, candidates)
-        } catch as e {
-        }
-        try {
-            return CatiaEdgeService.EnsureFaceGeoms(hwnd, this._cfg)
-        } catch as e {
-        }
-        try {
-            return CatiaEdgeService.EnsureFaceGeoms(hwnd)
-        } catch as e {
-        }
-        try {
-            return CatiaEdgeService.EnsureFaceGeoms(candidates, this._cfg)
-        } catch as e {
-        }
-        try {
-            return CatiaEdgeService.EnsureFaceGeoms(candidates)
-        } catch as e {
-        }
-        return ""
-    }
-
-    static _ExtractRefs(res) {
-        if (res is Array)
-            return res
-        if !IsObject(res)
-            return []
-        for key in ["refs", "matches", "edges", "result", "selected_refs", "items"] {
-            if this._HasKey(res, key) {
-                v := this._Val(res, key, "")
-                if (v is Array)
-                    return v
-            }
-        }
-        return []
-    }
-
-    static _RefsForIndices(all_edges, matched_indices) {
-        refs := []
-        if !(all_edges is Array) || !(matched_indices is Array)
-            return refs
-        n := all_edges.Length
-        for m_idx in matched_indices {
-            i := Integer(this._ToNum(m_idx, 0))
-            if (i < 1 || i > n)
-                continue
-            ce := all_edges[i]
-            ref_obj := (IsObject(ce) && this._HasKey(ce, "ref") && IsObject(this._Val(ce, "ref", "")))
-                ? this._Val(ce, "ref", "")
-                : ce
-            if IsObject(ref_obj)
-                refs.Push(ref_obj)
-        }
-        return refs
-    }
-
-    static _CallMatchEdges(mode, selected, candidates) {
-        res := ""
-        got := false
-        try {
-            res := EdgeGeometry.MatchEdges(mode, selected, candidates, this._cfg)
-            got := true
-        } catch as e {
-            got := false
-        }
-        if (!got) {
-            try {
-                res := EdgeGeometry.MatchEdges(mode, selected, candidates, this._cfg, "body")
-                got := true
-            } catch as e {
-            }
-        }
-        if (!got) {
-            try {
-                res := EdgeGeometry.MatchEdges(mode, selected, candidates)
-                got := true
-            } catch as e {
-            }
-        }
-        if (!got) {
-            try {
-                res := EdgeGeometry.MatchEdges(mode, candidates, selected, this._cfg)
-                got := true
-            } catch as e {
-            }
-        }
-        if (!got) {
-            try {
-                res := EdgeGeometry.MatchEdges(mode, candidates, selected)
-                got := true
-            } catch as e {
-            }
-        }
-        if (!got)
-            return []
-        refs := this._ExtractRefs(res)
-        if (refs.Length == 0 && (selected is Array) && (candidates is Array) && (selected.Length + candidates.Length > 0)) {
-            ; 兼容参数顺序相反的实现：仅在首选顺序无结果时再探测一次
-            alt := ""
-            try alt := EdgeGeometry.MatchEdges(mode, candidates, selected, this._cfg)
-            catch as e {
-                try alt := EdgeGeometry.MatchEdges(mode, candidates, selected)
-                catch as e2 {
-                    alt := ""
-                }
-            }
-            if IsObject(alt) {
-                refs2 := this._ExtractRefs(alt)
-                if (refs2.Length > 0)
-                    return refs2
-            }
-        }
-        return refs
     }
 }

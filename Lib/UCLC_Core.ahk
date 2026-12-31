@@ -3,45 +3,83 @@
 #Include "JSON.ahk"
 #Include "UCLC_System.ahk"
 
-;-==== [ 状态管理模块: StateManager (.state) ] ====-
+;-==== [ 状态管理模块: StateManager (内存缓存 + CoreBridge) ] ====-
 class StateManager {
-    static StateFile => AppSettings.DefaultConfigDir "\.state"
-    static _state_obj := Map()
-    static _loaded := false
+    static _data := Map()
+    static _initialized := false
+    static _core_bridge := ""
+
+    static AttachCoreBridge(bridge := "") {
+        this._core_bridge := IsObject(bridge) ? bridge : ""
+    }
+
+    static DetachCoreBridge() {
+        this._core_bridge := ""
+    }
+
+    static HasCoreBridge() {
+        return IsObject(this._core_bridge)
+    }
+
+    static _HasLiveCoreBridge() {
+        if !IsObject(this._core_bridge)
+            return false
+        if !HasMethod(this._core_bridge, "IsAvailable")
+            return false
+        try {
+            return this._core_bridge.IsAvailable() ? true : false
+        } catch Error as e {
+            return false
+        }
+    }
 
     static Init() {
-        if (this._loaded)
-            return
-        this._loaded := true
-        if FileExist(this.StateFile) {
-            try {
-                text := FileRead(this.StateFile, "UTF-8")
-                parsed := JSON.parse(text)
-                this._state_obj := (Type(parsed) == "Map") ? parsed : Map()
-            } catch Error as err {
-                this._state_obj := Map()
-            }
-        }
+        if (Type(this._data) != "Map")
+            this._data := Map()
+        this._initialized := true
     }
 
     static Get(key, defaultVal := "") {
-        this.Init()
-        return (this._state_obj.Has(key) && this._state_obj[key] != "") ? this._state_obj[key] : defaultVal
+        k := String(key)
+        if this._HasLiveCoreBridge() && HasMethod(this._core_bridge, "GetUpdaterState") {
+            try {
+                res := this._core_bridge.GetUpdaterState(k, defaultVal)
+                if IsObject(res) && HasProp(res, "ok") && res.ok && !(HasProp(res, "fallback") && res.fallback) {
+                    val := HasProp(res, "value") ? res.value : defaultVal
+                    if (String(val) == "") {
+                        if this._data.Has(k)
+                            this._data.Delete(k)
+                    } else {
+                        this._data[k] := val
+                    }
+                    return (String(val) != "") ? val : defaultVal
+                }
+            } catch Error as e {
+                ; keep in-memory cache fallback
+            }
+        }
+        return (this._data.Has(k) && String(this._data[k]) != "") ? this._data[k] : defaultVal
     }
 
-    static Set(key, value) {
-        this.Init()
-        if (value == "") {
-            if this._state_obj.Has(key)
-                this._state_obj.Delete(key)
+    static Set(key, value := "") {
+        k := String(key)
+        v := String(value)
+        if (v == "") {
+            if this._data.Has(k)
+                this._data.Delete(k)
         } else {
-            this._state_obj[key] := value
+            this._data[k] := v
         }
-        try {
-            AppSettings._atomic_write(this.StateFile, JSON.stringify(this._state_obj))
-        } catch Error as e {
-            Logger.info("保存 .state 状态文件失败: " . e.Message)
+        if this._HasLiveCoreBridge() && HasMethod(this._core_bridge, "SetUpdaterState") {
+            try {
+                res := this._core_bridge.SetUpdaterState(k, v)
+                if IsObject(res) && HasProp(res, "ok") && res.ok && !(HasProp(res, "fallback") && res.fallback)
+                    return true
+            } catch Error as e {
+                ; keep in-memory value, never touch disk
+            }
         }
+        return true
     }
 }
 
@@ -49,6 +87,8 @@ class StateManager {
 class AppSettings {
     static DefaultConfigDir := A_AppData "\UCLC"
     static ConfigDir := ""
+    static ConfigFile := ""
+    static CommandsFile := ""
     static config_json_path := ""
     static commands_json_path := ""
 
@@ -57,15 +97,121 @@ class AppSettings {
     static alias_obj := Map()
     static hotkey_obj := Map()
     static _pending_flushes := Map()
+    static _core_bridge := ""
 
     static DEBUG_I := ""
     static workbench_list := Map()
     static current_workbench := ""
     static Everything_Enabled := 0
     static AutoIME_Enabled := 1
+    static WinWheel_Enabled := true
     static _BUILD_VERSION := "" ; @CI_INJECT_VERSION
     static Version := ""
     static IsDev := true
+
+    static AttachCoreBridge(bridge := "") {
+        this._core_bridge := IsObject(bridge) ? bridge : ""
+    }
+
+    static DetachCoreBridge() {
+        this._core_bridge := ""
+    }
+
+    static HasCoreBridge() {
+        return IsObject(this._core_bridge)
+    }
+
+    static _CoreBridgeReady() {
+        if !IsObject(this._core_bridge)
+            return false
+        if !HasMethod(this._core_bridge, "IsAvailable")
+            return false
+        try {
+            return this._core_bridge.IsAvailable() ? true : false
+        } catch Error as e {
+            return false
+        }
+    }
+
+    static _HydrateConfigFromCore(core_data) {
+        out := Map()
+        if !IsObject(core_data) || Type(core_data) != "Map"
+            return out
+        effective := (core_data.Has("effective") && Type(core_data["effective"]) == "Map")
+            ? core_data["effective"] : Map()
+        local_map := (core_data.Has("local") && Type(core_data["local"]) == "Map")
+            ? core_data["local"] : Map()
+
+        for sec, val in effective {
+            if (sec == "schema_version" || sec == "general" || sec == "user_conf")
+                continue
+            out[sec] := this._DeepClone(val)
+        }
+
+        ; canonical general -> 通用
+        general := Map()
+        if effective.Has("general") && Type(effective["general"]) == "Map" {
+            for k, v in effective["general"] {
+                key := String(k)
+                if (key == "startup" || key == "desktop_shortcut")
+                    continue
+                if (key == "debug")
+                    general["DEBUG"] := this.ToBoolInt(v, 0)
+                else if (key == "empty_space_mode")
+                    general["EmptySpaceMode"] := this._DeepClone(v)
+                else if (key == "anti_sticky_delay")
+                    general["AntiStickyDelay"] := this._DeepClone(v)
+                else if (key == "enter_mode")
+                    general["EnterMode"] := this._DeepClone(v)
+                else
+                    general[key] := this._DeepClone(v)
+            }
+        }
+        if !general.Has("DEBUG")
+            general["DEBUG"] := 0
+        out["通用"] := general
+
+        ; canonical user_conf -> UserConf
+        user_conf := Map()
+        commands_file := "commands.json"
+        if effective.Has("user_conf") && Type(effective["user_conf"]) == "Map" {
+            uc := effective["user_conf"]
+            if (uc.Has("commands_file") && Trim(String(uc["commands_file"])) != "")
+                commands_file := Trim(String(uc["commands_file"]))
+            for k, v in uc {
+                key := String(k)
+                if (key == "commands_file" || key == "config_dir")
+                    continue
+                user_conf[key] := this._DeepClone(v)
+            }
+        }
+        user_conf["命令配置"] := commands_file
+        config_dir := local_map.Has("config_dir") ? Trim(String(local_map["config_dir"])) : ""
+        if (config_dir == "" && effective.Has("user_conf") && Type(effective["user_conf"]) == "Map" && effective["user_conf"].Has("config_dir"))
+            config_dir := Trim(String(effective["user_conf"]["config_dir"]))
+        user_conf["配置目录"] := config_dir
+        out["UserConf"] := user_conf
+
+        ; local overlay fields
+        if (!out.Has("General") || Type(out["General"]) != "Map")
+            out["General"] := Map()
+        if (local_map.Has("startup"))
+            out["General"]["Startup"] := this.ToBoolInt(local_map["startup"], 0)
+        if (local_map.Has("desktop_shortcut"))
+            out["General"]["DesktopShortcut"] := this.ToBoolInt(local_map["desktop_shortcut"], 0)
+
+        if (local_map.Has("everything_path")) {
+            if (!out.Has("Everything") || Type(out["Everything"]) != "Map")
+                out["Everything"] := Map()
+            out["Everything"]["Path"] := String(local_map["everything_path"])
+        }
+        if (local_map.Has("b27_graphic_dir")) {
+            if (!out.Has("EdgeAdvisor") || Type(out["EdgeAdvisor"]) != "Map")
+                out["EdgeAdvisor"] := Map()
+            out["EdgeAdvisor"]["b27_graphic_dir"] := String(local_map["b27_graphic_dir"])
+        }
+        return out
+    }
 
     static __New() {
         this._InitVersionInfo()
@@ -1001,7 +1147,10 @@ class AppSettings {
             "b27_graphic_dir", norm.b27_graphic_dir
         )
         try {
-            this.FlushConfig()
+            if (this._CoreBridgeReady())
+                this.SaveConfigPatch("EdgeAdvisor", this._DeepClone(this.config_obj["EdgeAdvisor"]))
+            else
+                this.FlushConfig()
         } catch Error as err {
             if (had_ea)
                 this.config_obj["EdgeAdvisor"] := prev_ea
@@ -1026,17 +1175,20 @@ class AppSettings {
     }
 
     static SaveActionStates() {
+        states_copy := Map()
+        for k, v in this.Actions_States
+            states_copy[String(k)] := v ? 1 : 0
+        actions_payload := Map(
+            "States", states_copy,
+            "Disabled", this._DeepClone(this.Actions_Disabled)
+        )
+        if (this._CoreBridgeReady())
+            return this.SaveConfigPatch("Actions", actions_payload, true)
         if (Type(this.config_obj) != "Map")
             this.config_obj := Map()
         had_actions := this.config_obj.Has("Actions")
         prev_actions := had_actions ? this._DeepClone(this.config_obj["Actions"]) : ""
-        states_copy := Map()
-        for k, v in this.Actions_States
-            states_copy[String(k)] := v ? 1 : 0
-        this.config_obj["Actions"] := Map(
-            "States", states_copy,
-            "Disabled", this._DeepClone(this.Actions_Disabled)
-        )
+        this.config_obj["Actions"] := actions_payload
         try {
             this.FlushConfig()
         } catch Error as err {
@@ -1049,20 +1201,229 @@ class AppSettings {
         return true
     }
 
-    static SaveConfigPatch(section, updates_map) {
+    static _BuildCorePatchFromLegacy(section, patch_map) {
+        sync := Map()
+        local_map := Map()
+        sec := String(section)
+        canonical := sec
+
+        if (sec == "通用" || sec == "general") {
+            canonical := "general"
+            gen := Map()
+            if (patch_map is Map) {
+                for k, v in patch_map {
+                    key := String(k)
+                    if (key == "DEBUG" || key == "Debug" || key == "debug")
+                        gen["debug"] := this.ToBoolInt(v, 0)
+                    else if (key == "EmptySpaceMode")
+                        gen["empty_space_mode"] := this._DeepClone(v)
+                    else if (key == "AntiStickyDelay")
+                        gen["anti_sticky_delay"] := this._DeepClone(v)
+                    else if (key == "EnterMode")
+                        gen["enter_mode"] := this._DeepClone(v)
+                    else
+                        gen[key] := this._DeepClone(v)
+                }
+            } else if (Type(patch_map) == "Object") {
+                for k, v in patch_map.OwnProps() {
+                    key := String(k)
+                    if (key == "DEBUG" || key == "Debug" || key == "debug")
+                        gen["debug"] := this.ToBoolInt(v, 0)
+                    else if (key == "EmptySpaceMode")
+                        gen["empty_space_mode"] := this._DeepClone(v)
+                    else if (key == "AntiStickyDelay")
+                        gen["anti_sticky_delay"] := this._DeepClone(v)
+                    else if (key == "EnterMode")
+                        gen["enter_mode"] := this._DeepClone(v)
+                    else
+                        gen[key] := this._DeepClone(v)
+                }
+            }
+            if (gen.Count > 0)
+                sync["general"] := gen
+        } else if (sec == "UserConf" || sec == "user_conf") {
+            canonical := "user_conf"
+            uc := Map()
+            if (patch_map is Map) {
+                for k, v in patch_map {
+                    key := String(k)
+                    if (key == "配置目录" || key == "config_dir")
+                        local_map["config_dir"] := String(v)
+                    else if (key == "命令配置" || key == "commands_file")
+                        uc["commands_file"] := String(v)
+                    else
+                        uc[key] := this._DeepClone(v)
+                }
+            } else if (Type(patch_map) == "Object") {
+                for k, v in patch_map.OwnProps() {
+                    key := String(k)
+                    if (key == "配置目录" || key == "config_dir")
+                        local_map["config_dir"] := String(v)
+                    else if (key == "命令配置" || key == "commands_file")
+                        uc["commands_file"] := String(v)
+                    else
+                        uc[key] := this._DeepClone(v)
+                }
+            }
+            if (uc.Count > 0)
+                sync["user_conf"] := uc
+        } else if (sec == "General") {
+            gen_sync := Map()
+            if (patch_map is Map) {
+                for k, v in patch_map {
+                    key := String(k)
+                    if (key == "Startup")
+                        local_map["startup"] := this.ToBoolInt(v, 0)
+                    else if (key == "DesktopShortcut")
+                        local_map["desktop_shortcut"] := this.ToBoolInt(v, 0)
+                    else
+                        gen_sync[key] := this._DeepClone(v)
+                }
+            } else if (Type(patch_map) == "Object") {
+                for k, v in patch_map.OwnProps() {
+                    key := String(k)
+                    if (key == "Startup")
+                        local_map["startup"] := this.ToBoolInt(v, 0)
+                    else if (key == "DesktopShortcut")
+                        local_map["desktop_shortcut"] := this.ToBoolInt(v, 0)
+                    else
+                        gen_sync[key] := this._DeepClone(v)
+                }
+            }
+            if (gen_sync.Count > 0)
+                sync["General"] := gen_sync
+        } else if (sec == "Everything") {
+            ev_sync := Map()
+            if (patch_map is Map) {
+                for k, v in patch_map {
+                    key := String(k)
+                    if (key == "Path")
+                        local_map["everything_path"] := String(v)
+                    else
+                        ev_sync[key] := this._DeepClone(v)
+                }
+            } else if (Type(patch_map) == "Object") {
+                for k, v in patch_map.OwnProps() {
+                    key := String(k)
+                    if (key == "Path")
+                        local_map["everything_path"] := String(v)
+                    else
+                        ev_sync[key] := this._DeepClone(v)
+                }
+            }
+            if (ev_sync.Count > 0)
+                sync["Everything"] := ev_sync
+        } else if (sec == "EdgeAdvisor") {
+            ea_sync := Map()
+            if (patch_map is Map) {
+                for k, v in patch_map {
+                    key := String(k)
+                    if (key == "b27_graphic_dir")
+                        local_map["b27_graphic_dir"] := String(v)
+                    else
+                        ea_sync[key] := this._DeepClone(v)
+                }
+            } else if (Type(patch_map) == "Object") {
+                for k, v in patch_map.OwnProps() {
+                    key := String(k)
+                    if (key == "b27_graphic_dir")
+                        local_map["b27_graphic_dir"] := String(v)
+                    else
+                        ea_sync[key] := this._DeepClone(v)
+                }
+            }
+            if (ea_sync.Count > 0)
+                sync["EdgeAdvisor"] := ea_sync
+        } else if (sec == "WindowRules") {
+            sync["WindowRules"] := patch_map
+        } else {
+            sync[sec] := patch_map
+        }
+        return { sync: sync, local_patch: local_map, canonical_section: canonical }
+    }
+
+    static _BuildCoreSyncBundleFromLegacy(legacy_cfg) {
+        sync_map := Map()
+        replace_arr := []
+        seen := Map()
+        if (Type(legacy_cfg) != "Map")
+            return { sync: sync_map, replace: replace_arr }
+        for sec, val in legacy_cfg {
+            built := this._BuildCorePatchFromLegacy(sec, val)
+            for k, v in built.sync
+                sync_map[k] := v
+            if (built.canonical_section != "" && !seen.Has(built.canonical_section)) {
+                seen[built.canonical_section] := true
+                replace_arr.Push(built.canonical_section)
+            }
+        }
+        return { sync: sync_map, replace: replace_arr }
+    }
+
+    static SaveConfigPatch(section, updates_map, replace_section := false) {
         if (Type(this.config_obj) != "Map")
             this.config_obj := Map()
         sec := String(section)
         had_section := this.config_obj.Has(sec)
         prev_section := had_section ? this._DeepClone(this.config_obj[sec]) : ""
-        if (!this.config_obj.Has(sec) || Type(this.config_obj[sec]) != "Map")
-            this.config_obj[sec] := Map()
-        if (Type(updates_map) == "Map") {
-            for k, v in updates_map
-                this.config_obj[sec][k] := this._DeepClone(v)
-        } else if (Type(updates_map) == "Object") {
-            for k, v in updates_map.OwnProps()
-                this.config_obj[sec][k] := this._DeepClone(v)
+        if (replace_section) {
+            if (sec == "通用" && (updates_map is Map)) {
+                normalized := Map()
+                for k, v in updates_map {
+                    key := String(k)
+                    if (key == "Debug")
+                        key := "DEBUG"
+                    normalized[key] := this._DeepClone(v)
+                }
+                this.config_obj[sec] := normalized
+            } else {
+                this.config_obj[sec] := this._DeepClone(updates_map)
+            }
+        } else {
+            if (!this.config_obj.Has(sec) || Type(this.config_obj[sec]) != "Map")
+                this.config_obj[sec] := Map()
+            if (Type(updates_map) == "Map") {
+                for k, v in updates_map {
+                    key := k
+                    if (sec == "通用" && String(k) == "Debug")
+                        key := "DEBUG"
+                    this.config_obj[sec][key] := this._DeepClone(v)
+                }
+            } else if (Type(updates_map) == "Object") {
+                for k, v in updates_map.OwnProps() {
+                    key := k
+                    if (sec == "通用" && String(k) == "Debug")
+                        key := "DEBUG"
+                    this.config_obj[sec][key] := this._DeepClone(v)
+                }
+            }
+        }
+        if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "PatchConfig")) {
+            built := this._BuildCorePatchFromLegacy(sec, updates_map)
+            sync_arg := built.sync.Count > 0 ? built.sync : ""
+            local_arg := built.local_patch.Count > 0 ? built.local_patch : ""
+            res := ""
+            bridge_err_msg := ""
+            try {
+                if (replace_section && built.sync.Count > 0)
+                    res := this._core_bridge.PatchConfig(sync_arg, local_arg, [built.canonical_section])
+                else
+                    res := this._core_bridge.PatchConfig(sync_arg, local_arg)
+            } catch Error as bridge_err {
+                bridge_err_msg := bridge_err.Message
+            }
+            if IsObject(res) && HasProp(res, "ok") && res.ok && !(HasProp(res, "fallback") && res.fallback)
+                return true
+            if (had_section)
+                this.config_obj[sec] := prev_section
+            else
+                this.config_obj.Delete(sec)
+            err_msg := bridge_err_msg
+            if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                err_msg := String(res.error)
+            if (err_msg == "")
+                err_msg := "CoreBridge PatchConfig failed"
+            throw Error("核心保存配置失败: " . err_msg)
         }
         try {
             this.FlushConfig()
@@ -1550,6 +1911,11 @@ class AppSettings {
     }
 
     static Init() {
+        if (this._CoreBridgeReady()) {
+            if (this._InitFromCoreBridge())
+                return
+            this.DetachCoreBridge()
+        }
         if !DirExist(this.DefaultConfigDir)
             try DirCreate(this.DefaultConfigDir)
 
@@ -1604,6 +1970,7 @@ class AppSettings {
             this.ConfigDir := this.DefaultConfigDir
         this.ConfigDir := this.NormalizeDirPath(this.ConfigDir)
         this.config_json_path := this.ConfigDir "\config.json"
+        this.ConfigFile := this.config_json_path
 
         ; 若启用外部自定义目录且存在独立 config.json，载入该同步配置并与本地配置层合并（本地字段永不回灌）
         if (this.IsUsingCustomConfigDir() && FileExist(this.config_json_path)) {
@@ -1624,6 +1991,7 @@ class AppSettings {
                 commands_file := cf
         }
         this.commands_json_path := this.ConfigDir "\" commands_file
+        this.CommandsFile := this.commands_json_path
 
         ; 场景 3：旧版 v3 根目录 commands.json 继承到新目录
         old_cmd_path := A_ScriptDir "\" commands_file
@@ -1670,6 +2038,84 @@ class AppSettings {
             }
         }
 
+        this._LoadSettingsFromConfigObj()
+
+        this.current_workbench := ""
+        this.RebuildCommandIndexes()
+        this.MigrateLegacyVectorNodes()
+    }
+
+    static _InitFromCoreBridge() {
+        if !this._CoreBridgeReady()
+            return false
+        if !HasMethod(this._core_bridge, "GetConfig")
+            return false
+        cfg_res := ""
+        try {
+            cfg_res := this._core_bridge.GetConfig()
+        } catch Error as cfg_err {
+            return false
+        }
+        if !(IsObject(cfg_res) && HasProp(cfg_res, "ok") && cfg_res.ok && !(HasProp(cfg_res, "fallback") && cfg_res.fallback) && HasProp(cfg_res, "data") && IsObject(cfg_res.data) && Type(cfg_res.data) == "Map")
+            return false
+
+        data := cfg_res.data
+        cfg_dir := data.Has("config_dir") ? Trim(String(data["config_dir"])) : ""
+        if (cfg_dir == "")
+            cfg_dir := this.DefaultConfigDir
+        this.ConfigDir := this.NormalizeDirPath(cfg_dir)
+        this.config_json_path := this.ConfigDir "\config.json"
+        this.ConfigFile := this.config_json_path
+        this.config_obj := this._HydrateConfigFromCore(data)
+
+        commands_file := "commands.json"
+        if (this.config_obj.Has("UserConf") && Type(this.config_obj["UserConf"]) == "Map" && this.config_obj["UserConf"].Has("命令配置")) {
+            cf := Trim(String(this.config_obj["UserConf"]["命令配置"]))
+            if (cf != "")
+                commands_file := cf
+        }
+        this.commands_json_path := this.ConfigDir "\" commands_file
+        this.CommandsFile := this.commands_json_path
+        this.commands_obj := Map()
+
+        if HasMethod(this._core_bridge, "GetCommands") {
+            try {
+                cmd_res := this._core_bridge.GetCommands()
+                if (IsObject(cmd_res) && HasProp(cmd_res, "ok") && cmd_res.ok && !(HasProp(cmd_res, "fallback") && cmd_res.fallback) && HasProp(cmd_res, "data") && IsObject(cmd_res.data) && Type(cmd_res.data) == "Map") {
+                    cdata := cmd_res.data
+                    if (cdata.Has("path") && Trim(String(cdata["path"])) != "") {
+                        this.commands_json_path := String(cdata["path"])
+                        this.CommandsFile := this.commands_json_path
+                    }
+                    if (cdata.Has("commands"))
+                        this.commands_obj := (Type(cdata["commands"]) == "Map") ? cdata["commands"] : Map()
+                }
+            } catch Error as cmd_err {
+                this.commands_obj := Map()
+            }
+        }
+
+        this.LoadWorkbenchMapping()
+        this.LoadStaticHeaderDictionaries()
+
+        mig := this.MigrateLegacyChineseWorkbenches(this.commands_obj)
+        this.commands_obj := mig.obj
+        if (mig.migrated) {
+            try {
+                this.FlushCommands()
+            } catch Error as err {
+                Logger.info("迁移旧版中文工作台命令失败: " . err.Message)
+            }
+        }
+
+        this._LoadSettingsFromConfigObj()
+        this.current_workbench := ""
+        this.RebuildCommandIndexes()
+        this.MigrateLegacyVectorNodes()
+        return true
+    }
+
+    static _LoadSettingsFromConfigObj() {
         ; 读取常规设置
         debug_cfg := (this.config_obj.Has("通用") && Type(this.config_obj["通用"]) == "Map") ? this.config_obj["通用"] : Map()
         this.DEBUG_I := debug_cfg.Has("DEBUG") ? this.ToBoolInt(debug_cfg["DEBUG"], 0) : 0
@@ -1696,6 +2142,8 @@ class AppSettings {
         calc_cfg := (this.config_obj.Has("Calculator") && Type(this.config_obj["Calculator"]) == "Map") ? this.config_obj["Calculator"] : Map()
         this.Calc_Enabled := calc_cfg.Has("Enabled") ? this.ToBoolInt(calc_cfg["Enabled"], 0) : 0
         this.Calc_Hotkey := calc_cfg.Has("Hotkey") ? String(calc_cfg["Hotkey"]) : ""
+        winwheel_cfg := (this.config_obj.Has("WinWheel") && Type(this.config_obj["WinWheel"]) == "Map") ? this.config_obj["WinWheel"] : Map()
+        this.WinWheel_Enabled := winwheel_cfg.Has("Enabled") ? (this.ToBoolInt(winwheel_cfg["Enabled"], 1) ? true : false) : true
 
         engine_cfg := this.config_obj.Has("CATIAEngine") && Type(this.config_obj["CATIAEngine"]) == "Map"
             ? this.config_obj["CATIAEngine"] : Map()
@@ -1773,10 +2221,6 @@ class AppSettings {
         ea_cfg := (this.config_obj.Has("EdgeAdvisor") && Type(this.config_obj["EdgeAdvisor"]) == "Map")
             ? this.config_obj["EdgeAdvisor"] : Map()
         this._ApplyEdgeAdvisorNorm(this.NormalizeEdgeAdvisorConfig(ea_cfg))
-
-        this.current_workbench := ""
-        this.RebuildCommandIndexes()
-        this.MigrateLegacyVectorNodes()
     }
 
     static SaveUpdaterConfig(key, value) {
@@ -1804,7 +2248,10 @@ class AppSettings {
             this.Updater_SkippedVersion := value
 
         try {
-            this.FlushConfig()
+            if (this._CoreBridgeReady())
+                this.SaveConfigPatch("Updater", Map(key, value))
+            else
+                this.FlushConfig()
         } catch Error as err {
             if (had_updater)
                 this.config_obj["Updater"] := prev_updater
@@ -1882,6 +2329,8 @@ class AppSettings {
     }
 
     static FlushConfig() {
+        if (this._CoreBridgeReady())
+            return true
         if (this.config_obj.Has("Updater") && Type(this.config_obj["Updater"]) == "Map" && this.config_obj["Updater"].Has("LastCheckTime")) {
             this.config_obj["Updater"].Delete("LastCheckTime")
         }
@@ -1919,6 +2368,26 @@ class AppSettings {
     }
 
     static FlushCommands() {
+        if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "SaveCommands")) {
+            res := ""
+            bridge_err_msg := ""
+            try {
+                res := this._core_bridge.SaveCommands(this.commands_obj)
+            } catch Error as bridge_err {
+                bridge_err_msg := bridge_err.Message
+            }
+            if IsObject(res) && HasProp(res, "ok") && res.ok && !(HasProp(res, "fallback") && res.fallback) {
+                this.StripEmptyCommandKeys(this.commands_obj)
+                this.RebuildCommandIndexes()
+                return true
+            }
+            err_msg := bridge_err_msg
+            if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                err_msg := String(res.error)
+            if (err_msg == "")
+                err_msg := "CoreBridge SaveCommands failed"
+            throw Error("核心保存命令失败: " . err_msg)
+        }
         payload := this._DeepClone(this.commands_obj)
         this.StripEmptyCommandKeys(payload)
         this._atomic_write(this.commands_json_path, JSON.stringify(payload))
@@ -1983,6 +2452,67 @@ class AppSettings {
             mode := StrLower(Trim(String(conflict_mode)))
             if (mode == "auto")
                 mode := (existing.has_config || existing.has_commands) ? "load" : "migrate"
+
+            if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "PatchConfig")) {
+                if (mode == "load") {
+                    res := ""
+                    bridge_err_msg := ""
+                    try {
+                        res := this._core_bridge.PatchConfig("", Map("config_dir", is_default ? "" : new_dir))
+                    } catch Error as bridge_err {
+                        bridge_err_msg := bridge_err.Message
+                    }
+                    if (!IsObject(res) || !(HasProp(res, "ok") && res.ok) || (HasProp(res, "fallback") && res.fallback)) {
+                        err_msg := bridge_err_msg
+                        if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                            err_msg := String(res.error)
+                        if (err_msg == "")
+                            err_msg := "CoreBridge PatchConfig failed"
+                        throw Error("核心切换配置目录失败: " . err_msg)
+                    }
+                    this.Init()
+                    if IsSet(FeatureMatcher)
+                        FeatureMatcher.InitFromConfig()
+                    return true
+                }
+                bundle := this._BuildCoreSyncBundleFromLegacy(this._ExtractSyncConfig(this.config_obj))
+                res := ""
+                bridge_err_msg := ""
+                try {
+                    res := this._core_bridge.PatchConfig(bundle.sync, Map("config_dir", is_default ? "" : new_dir), bundle.replace)
+                } catch Error as bridge_err {
+                    bridge_err_msg := bridge_err.Message
+                }
+                if (!IsObject(res) || !(HasProp(res, "ok") && res.ok) || (HasProp(res, "fallback") && res.fallback)) {
+                    err_msg := bridge_err_msg
+                    if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                        err_msg := String(res.error)
+                    if (err_msg == "")
+                        err_msg := "CoreBridge PatchConfig failed"
+                    throw Error("核心切换配置目录失败: " . err_msg)
+                }
+                if (Type(this.commands_obj) == "Map" && HasMethod(this._core_bridge, "SaveCommands")) {
+                    cmd_res := ""
+                    cmd_err_msg := ""
+                    try {
+                        cmd_res := this._core_bridge.SaveCommands(this.commands_obj)
+                    } catch Error as cmd_err {
+                        cmd_err_msg := cmd_err.Message
+                    }
+                    if (!IsObject(cmd_res) || !(HasProp(cmd_res, "ok") && cmd_res.ok) || (HasProp(cmd_res, "fallback") && cmd_res.fallback)) {
+                        err_msg := cmd_err_msg
+                        if (err_msg == "" && IsObject(cmd_res) && HasProp(cmd_res, "error"))
+                            err_msg := String(cmd_res.error)
+                        if (err_msg == "")
+                            err_msg := "CoreBridge SaveCommands failed"
+                        throw Error("核心切换配置目录失败: " . err_msg)
+                    }
+                }
+                this.Init()
+                if IsSet(FeatureMatcher)
+                    FeatureMatcher.InitFromConfig()
+                return true
+            }
 
             if (mode == "migrate" || mode == "overwrite") {
                 ; 写目标目录配置与命令（目标已存在时 _atomic_write 自动保留 .bak）
@@ -2096,10 +2626,58 @@ class AppSettings {
             throw Error("在目录 [" source_dir "] 中未发现 config.json 或 " cmd_file "！")
 
         ; 先全量严格校验再落盘，避免半覆盖或损坏现场
+        src_cfg := ""
+        src_cmds := ""
+        if (has_config)
+            src_cfg := this._LoadJsonFileStrict(src_cfg_path, "导入的 config.json", false, "Map")
+        if (has_commands)
+            src_cmds := this._LoadJsonFileStrict(src_cmd_path, "导入的 " cmd_file, false, "Map")
+
+        if (this._CoreBridgeReady() && HasMethod(this._core_bridge, "PatchConfig")) {
+            if (has_config) {
+                bundle := this._BuildCoreSyncBundleFromLegacy(this._ExtractSyncConfig(src_cfg))
+                res := ""
+                bridge_err_msg := ""
+                try {
+                    res := this._core_bridge.PatchConfig(bundle.sync, "", bundle.replace)
+                } catch Error as bridge_err {
+                    bridge_err_msg := bridge_err.Message
+                }
+                if (!IsObject(res) || !(HasProp(res, "ok") && res.ok) || (HasProp(res, "fallback") && res.fallback)) {
+                    err_msg := bridge_err_msg
+                    if (err_msg == "" && IsObject(res) && HasProp(res, "error"))
+                        err_msg := String(res.error)
+                    if (err_msg == "")
+                        err_msg := "CoreBridge PatchConfig failed"
+                    throw Error("导入配置写入核心失败: " . err_msg)
+                }
+            }
+            if (has_commands && HasMethod(this._core_bridge, "SaveCommands")) {
+                cmd_res := ""
+                cmd_err_msg := ""
+                try {
+                    cmd_res := this._core_bridge.SaveCommands(src_cmds)
+                } catch Error as cmd_err {
+                    cmd_err_msg := cmd_err.Message
+                }
+                if (!IsObject(cmd_res) || !(HasProp(cmd_res, "ok") && cmd_res.ok) || (HasProp(cmd_res, "fallback") && cmd_res.fallback)) {
+                    err_msg := cmd_err_msg
+                    if (err_msg == "" && IsObject(cmd_res) && HasProp(cmd_res, "error"))
+                        err_msg := String(cmd_res.error)
+                    if (err_msg == "")
+                        err_msg := "CoreBridge SaveCommands failed"
+                    throw Error("导入命令写入核心失败: " . err_msg)
+                }
+            }
+            this.Init()
+            if IsSet(FeatureMatcher)
+                FeatureMatcher.InitFromConfig()
+            return {ok: true, imported_config: has_config, imported_commands: has_commands, commands_file: cmd_file}
+        }
+
         merged_cfg_text := ""
         cmd_text := ""
         if (has_config) {
-            src_cfg := this._LoadJsonFileStrict(src_cfg_path, "导入的 config.json", false, "Map")
             if (this.IsUsingCustomConfigDir()) {
                 merged_cfg_text := JSON.stringify(this._ExtractSyncConfig(src_cfg))
             } else {
@@ -2108,10 +2686,8 @@ class AppSettings {
                 merged_cfg_text := JSON.stringify(merged_cfg)
             }
         }
-        if (has_commands) {
-            this._LoadJsonFileStrict(src_cmd_path, "导入的 " cmd_file, false, "Map")
+        if (has_commands)
             cmd_text := FileRead(src_cmd_path, "UTF-8")
-        }
 
         wrote_cfg := false
         try {
@@ -2547,6 +3123,8 @@ class KeyboardController {
      * 轻量看门狗：仅执行差分自愈，严禁强拆重挂底层钩子
      */
     static watchdog_check() {
+        if A_IsSuspended
+            return
         this.heal_sticky_state("Watchdog")
     }
 
@@ -2843,18 +3421,76 @@ class PhysicalHotkeyRouter {
 
 class CATIAInstance {
     static instances := Map()
+    static _last_prune_tick := 0
+    static PRUNE_INTERVAL_MS := 30000
     pid := 0
+    ctime := 0
     hdr_cache := Map()
 
-    __New(pid) {
+    __New(pid, ctime := 0) {
         this.pid := pid
+        this.ctime := ctime
         this.hdr_cache := Map()
+    }
+
+    static _get_process_creation_time(pid) {
+        if (pid <= 0)
+            return 0
+        if (IsSet(CATIAConnector) && HasMethod(CATIAConnector, "get_process_creation_time")) {
+            try {
+                return CATIAConnector.get_process_creation_time(pid)
+            }
+        }
+        hProc := DllCall("OpenProcess", "UInt", 0x1000, "Int", 0, "UInt", pid, "Ptr")
+        if !hProc
+            return 0
+        try {
+            ftCreate := Buffer(8, 0)
+            ftExit := Buffer(8, 0)
+            ftKernel := Buffer(8, 0)
+            ftUser := Buffer(8, 0)
+            ok := DllCall("GetProcessTimes", "Ptr", hProc,
+                "Ptr", ftCreate.Ptr, "Ptr", ftExit.Ptr, "Ptr", ftKernel.Ptr, "Ptr", ftUser.Ptr, "Int")
+            if (!ok || NumGet(ftExit, 0, "UInt64") != 0)
+                return 0
+            return NumGet(ftCreate, 0, "UInt64")
+        } finally {
+            DllCall("CloseHandle", "Ptr", hProc)
+        }
+    }
+
+    static prune_dead(force := false) {
+        now := A_TickCount
+        if (!force && (now - this._last_prune_tick) < this.PRUNE_INTERVAL_MS)
+            return
+        this._last_prune_tick := now
+        dead := []
+        for p, inst in this.instances {
+            if !ProcessExist(p) {
+                dead.Push(p)
+                continue
+            }
+            if (inst.ctime > 0) {
+                cur_ct := this._get_process_creation_time(p)
+                if (cur_ct > 0 && cur_ct != inst.ctime)
+                    dead.Push(p)
+            }
+        }
+        for p in dead
+            this.instances.Delete(p)
     }
 
     static get_instance(hwnd) {
         pid := WinGetPID(hwnd)
+        this.prune_dead(false)
+        ctime := this._get_process_creation_time(pid)
+        if this.instances.Has(pid) {
+            inst := this.instances[pid]
+            if (ctime > 0 && (inst.ctime == 0 || inst.ctime != ctime))
+                this.instances.Delete(pid)
+        }
         if !this.instances.Has(pid)
-            this.instances[pid] := CATIAInstance(pid)
+            this.instances[pid] := CATIAInstance(pid, ctime)
         return this.instances[pid]
     }
 
@@ -3011,11 +3647,13 @@ class CATIAInstance {
             if corrected_id {
                 this.hdr_cache[original_id] := corrected_id
                 Logger.info("GSD分支: Hdr 修正成功 -> " . corrected_id)
-                retry_com := 0
+                retry_handled := false
                 if (AppSettings.IsComMode() && this.pid) {
-                    retry_com := CATIAConnector.start_command(this.pid, corrected_id, false)
+                    retry_res := CommandEngine.ExecuteCatiaCommand(corrected_id, 0, this.pid)
+                    if IsObject(retry_res)
+                        retry_handled := (retry_res.handled || retry_res.sent) ? true : false
                 }
-                if (retry_com == 0 && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
+                if (!retry_handled && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
                     ControlSetText("c:" . corrected_id, power_input_hwnd)
                     this.safe_send_enter(power_input_hwnd)
                 }
@@ -3076,6 +3714,115 @@ class CATIAInstance {
 }
 
 class CommandEngine {
+    static _intel_client := ""
+
+    static SetIntelClient(client := "") {
+        this._intel_client := IsObject(client) ? client : ""
+    }
+
+    static GetIntelClient() {
+        return this._intel_client
+    }
+
+    static _HasIntelClient() {
+        return IsObject(this._intel_client)
+            && HasMethod(this._intel_client, "CatiaStartCommand")
+            && HasMethod(this._intel_client, "CatiaGetWorkbench")
+    }
+
+    static _ReadField(obj, key, default_val := "") {
+        if !IsObject(obj)
+            return default_val
+        if (obj is Map)
+            return obj.Has(key) ? obj[key] : default_val
+        if ObjHasOwnProp(obj, key)
+            return obj.%key%
+        if HasProp(obj, key)
+            return obj.%key%
+        return default_val
+    }
+
+    static _IsTransportUnavailable(res) {
+        if !IsObject(res)
+            return false
+        return (this._ReadField(res, "fallback", false) ? true : false)
+            && String(this._ReadField(res, "error", "")) == "transport unavailable"
+    }
+
+    static _ResolveRootAndPid(target_hwnd, explicit_pid := 0) {
+        root_hwnd := 0
+        pid := 0
+        if (target_hwnd) {
+            try {
+                if DllCall("IsWindow", "Ptr", target_hwnd) {
+                    root_hwnd := DllCall("user32\GetAncestor", "Ptr", target_hwnd, "UInt", 2, "Ptr")
+                    if !root_hwnd
+                        root_hwnd := target_hwnd
+                    pid := WinGetPID(root_hwnd)
+                }
+            } catch Error as e {
+                root_hwnd := 0
+                pid := 0
+            }
+        }
+        if (explicit_pid) {
+            try pid := Integer(explicit_pid)
+            catch Error as e
+                pid := 0
+        }
+        return { pid: pid, hwnd: root_hwnd }
+    }
+
+    static _DispatchNativeCommand(header_id, target_hwnd := 0, explicit_pid := 0) {
+        if (!this._HasIntelClient())
+            return { handled: false, sent: false, channel: "", error: "", retry_legacy: true }
+        rp := this._ResolveRootAndPid(target_hwnd, explicit_pid)
+        res := ""
+        try {
+            res := this._intel_client.CatiaStartCommand(header_id, rp.pid, rp.hwnd)
+        } catch Error as e {
+            return { handled: true, sent: false, channel: "", error: e.Message, retry_legacy: false }
+        }
+        if (IsObject(res) && this._ReadField(res, "fallback", false) && String(this._ReadField(res, "error", "")) == "transport unavailable")
+            return { handled: false, sent: false, channel: "", error: String(this._ReadField(res, "error", "")), retry_legacy: true }
+        if (!IsObject(res) || !this._ReadField(res, "ok", false) || this._ReadField(res, "fallback", false)) {
+            err_msg := IsObject(res) ? String(this._ReadField(res, "error", "")) : "invalid native response"
+            if (err_msg == "")
+                err_msg := "native RPC failed"
+            return { handled: true, sent: false, channel: "", error: err_msg, retry_legacy: false }
+        }
+        data := this._ReadField(res, "data", "")
+        dom_ok := this._ReadField(data, "ok", false) ? true : false
+        channel := String(this._ReadField(data, "channel", ""))
+        dom_err := String(this._ReadField(data, "error", ""))
+        return { handled: true, sent: dom_ok, channel: channel, error: dom_err, retry_legacy: false }
+    }
+
+    static ExecuteCatiaCommand(header_id, target_hwnd := 0, explicit_pid := 0) {
+        result := this._DispatchNativeCommand(header_id, target_hwnd, explicit_pid)
+        if (!result.retry_legacy)
+            return result
+        rp := this._ResolveRootAndPid(target_hwnd, explicit_pid)
+        status := 0
+        try {
+            if (rp.hwnd)
+                status := CATIAConnector.start_command(rp.hwnd, header_id, true)
+            else if (rp.pid)
+                status := CATIAConnector.start_command(rp.pid, header_id, false)
+        } catch Error as e {
+            status := -1
+        }
+        return {
+            handled: false,
+            sent: status != 0,
+            channel: "",
+            error: "",
+            retry_legacy: false,
+            legacy_attempted: true,
+            legacy_status: status
+        }
+    }
+
     static resolve_com_target_hwnd(power_input_hwnd := 0) {
         active_hwnd := WinExist("A")
         root_hwnd := active_hwnd ? DllCall("GetAncestor", "Ptr", active_hwnd, "UInt", 2, "Ptr") : 0
@@ -3086,29 +3833,64 @@ class CommandEngine {
         return WinExist("ahk_group GroupCATIA")
     }
 
-    static match_current_workbench(workbench_map, target_hwnd := 0) {
-        ; COM 模式优先通过 app.GetWorkbenchId() 识别工作台（无需工作台工具栏保持吸附）
-        ; Bifrost 模式强制启用 COM 工作台识别，不受 UseCOMWorkbench 旧配置影响
-        if (AppSettings.IsComMode() && (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench)) {
-            try {
-                com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
-                if (com_hwnd) {
-                    app := CATIAConnector.get_app_by_hwnd(com_hwnd)
-                    if (app) {
-                        raw_wb := app.GetWorkbenchId()
-                        if (raw_wb != "") {
-                            mapped_wb := AppSettings.ResolveComWorkbenchId(raw_wb, workbench_map)
-                            if (mapped_wb != "") {
-                                return workbench_map.Has(mapped_wb) ? mapped_wb : "CATAfrGeneralWks"
-                            }
-                            EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 未命中映射表，回退 WebBrowser: " . raw_wb)
+    static _MatchComWorkbenchLegacy(com_hwnd, workbench_map) {
+        try {
+            if (com_hwnd) {
+                app := CATIAConnector.get_app_by_hwnd(com_hwnd)
+                if (app) {
+                    raw_wb := app.GetWorkbenchId()
+                    if (raw_wb != "") {
+                        mapped_wb := AppSettings.ResolveComWorkbenchId(raw_wb, workbench_map)
+                        if (mapped_wb != "") {
+                            return workbench_map.Has(mapped_wb) ? mapped_wb : "CATAfrGeneralWks"
                         }
+                        EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 未命中映射表，回退 WebBrowser: " . raw_wb)
                     }
                 }
-            } catch Error as e {
-                if (AppSettings.CATIA_Engine_Mode == "com_standard")
-                    CATIAConnector._invalidate_standard_cache("GetWorkbenchId 异常")
-                EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 异常，回退 WebBrowser: " . e.Message)
+            }
+        } catch Error as e {
+            if (AppSettings.CATIA_Engine_Mode == "com_standard")
+                CATIAConnector._invalidate_standard_cache("GetWorkbenchId 异常")
+            EventFlightRecorder.log("COM_FLOW", "GetWorkbenchId 异常，回退 WebBrowser: " . e.Message)
+        }
+        return ""
+    }
+
+    static match_current_workbench(workbench_map, target_hwnd := 0) {
+        ; COM 模式优先通过 native/Core 或旧 app.GetWorkbenchId() 识别工作台（无需工作台工具栏保持吸附）
+        ; Bifrost 模式强制启用 COM 工作台识别，不受 UseCOMWorkbench 旧配置影响
+        if (AppSettings.IsComMode() && (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench)) {
+            com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
+            if (this._HasIntelClient()) {
+                res := ""
+                try {
+                    rp := this._ResolveRootAndPid(com_hwnd)
+                    res := this._intel_client.CatiaGetWorkbench(rp.pid, rp.hwnd)
+                } catch Error as e {
+                    res := { ok: false, fallback: true, data: "", error: e.Message }
+                }
+                if (this._IsTransportUnavailable(res)) {
+                    legacy_wb := this._MatchComWorkbenchLegacy(com_hwnd, workbench_map)
+                    if (legacy_wb != "")
+                        return legacy_wb
+                } else if (IsObject(res) && this._ReadField(res, "ok", false) && !this._ReadField(res, "fallback", false)) {
+                    data := this._ReadField(res, "data", "")
+                    dom_ok := this._ReadField(data, "ok", false) ? true : false
+                    raw_wb := String(this._ReadField(data, "workbench_id", ""))
+                    if (dom_ok && raw_wb != "") {
+                        mapped_wb := AppSettings.ResolveComWorkbenchId(raw_wb, workbench_map)
+                        if (mapped_wb != "") {
+                            return workbench_map.Has(mapped_wb) ? mapped_wb : "CATAfrGeneralWks"
+                        }
+                        EventFlightRecorder.log("COM_FLOW", "CatiaGetWorkbench 未命中映射表，回退 WebBrowser: " . raw_wb)
+                    }
+                } else if IsObject(res) {
+                    EventFlightRecorder.log("COM_FLOW", "CatiaGetWorkbench 失败，回退 WebBrowser: " . String(this._ReadField(res, "error", "")))
+                }
+            } else {
+                legacy_wb := this._MatchComWorkbenchLegacy(com_hwnd, workbench_map)
+                if (legacy_wb != "")
+                    return legacy_wb
             }
         }
 
@@ -3227,17 +4009,28 @@ class CommandEngine {
         if (AppSettings.IsComMode()) {
             if (!com_target_hwnd)
                 com_target_hwnd := this.resolve_com_target_hwnd(power_input_hwnd)
-            com_status := com_target_hwnd ? CATIAConnector.start_command(com_target_hwnd, target_cmd_id, true) : 0
+            dispatch := this._DispatchNativeCommand(target_cmd_id, com_target_hwnd)
+            if (dispatch.handled) {
+                if (dispatch.sent)
+                    com_status := 1
+            } else if (dispatch.retry_legacy) {
+                com_status := com_target_hwnd ? CATIAConnector.start_command(com_target_hwnd, target_cmd_id, true) : 0
+            }
 
             ; COM 模式下别名命令不向 Power-Input 发回车，必须主动清框防止残留文本粘连
             if (dict_type == "alias" && com_status != 0 && power_input_hwnd && DllCall("IsWindow", "Ptr", power_input_hwnd)) {
                 try ControlSetText("", power_input_hwnd)
             }
-        }
 
-        if (AppSettings.IsComMode() && com_status == -1) {
-            EventFlightRecorder.log("COM_FLOW", "StartCommand 异常 (com_status=-1)，阻断关联回调: " . target_cmd_id)
-            return
+            if (dispatch.handled && !dispatch.sent) {
+                EventFlightRecorder.log("COM_FLOW", "native StartCommand 失败 (fail-closed): " . target_cmd_id . " | " . dispatch.error)
+                return
+            }
+
+            if (com_status == -1) {
+                EventFlightRecorder.log("COM_FLOW", "StartCommand 异常 (com_status=-1)，阻断关联回调: " . target_cmd_id)
+                return
+            }
         }
 
         ; 旧接口模式，或 COM 模式未发射 (com_status == 0：非 ASCII 中文命令 / 冷却 / DLL 缺失) 时走 Power-Input 通道
@@ -3281,12 +4074,63 @@ class CommandEngine {
         }
     }
 
+    static _ResolveHudWorkbenchWebBrowser(com_hwnd) {
+        try {
+            wb_ctrl := ControlGetHwnd("WebBrowser", "ahk_id " . com_hwnd)
+            for button in WinGetControls(wb_ctrl) {
+                button_name := ControlGetText(button, wb_ctrl)
+                if (button_name == "")
+                    continue
+                id := AppSettings.GetWbIdByUI(button_name)
+                if (id != "" && (AppSettings.workbench_list.Has(id) || AppSettings.workbench_mapping.Has(id)))
+                    return {id: id, display: AppSettings.GetWbShortName(id)}
+            }
+            EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 未命中工作台，回退通用工作台")
+        } catch Error as wb_err {
+            EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 回退异常，回退通用工作台: " . wb_err.Message)
+        }
+        return ""
+    }
+
     static resolve_hud_workbench(target_hwnd := 0) {
         fallback := {id: "CATAfrGeneralWks", display: AppSettings.GetWbShortName("CATAfrGeneralWks")}
         com_hwnd := target_hwnd ? target_hwnd : this.resolve_com_target_hwnd()
         if (!com_hwnd) {
             EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别失败：无目标窗口，回退通用工作台")
             return fallback
+        }
+        if (this._HasIntelClient()) {
+            res := ""
+            try {
+                rp := this._ResolveRootAndPid(com_hwnd)
+                res := this._intel_client.CatiaGetWorkbench(rp.pid, rp.hwnd)
+            } catch Error as e {
+                res := { ok: false, fallback: true, data: "", error: e.Message }
+            }
+            if (!this._IsTransportUnavailable(res)) {
+                if (IsObject(res) && this._ReadField(res, "ok", false) && !this._ReadField(res, "fallback", false)) {
+                    data := this._ReadField(res, "data", "")
+                    dom_ok := this._ReadField(data, "ok", false) ? true : false
+                    raw_wb := String(this._ReadField(data, "workbench_id", ""))
+                    if (dom_ok && raw_wb != "") {
+                        mapped := AppSettings.ResolveComWorkbenchId(raw_wb, AppSettings.workbench_list)
+                        if (mapped != "")
+                            return {id: mapped, display: AppSettings.GetWbShortName(mapped)}
+                        EventFlightRecorder.log("COM_FLOW", "HUD CatiaGetWorkbench 未命中映射表，回退 WebBrowser: " . raw_wb)
+                        wb_res := this._ResolveHudWorkbenchWebBrowser(com_hwnd)
+                        if IsObject(wb_res)
+                            return wb_res
+                    } else if (!dom_ok) {
+                        EventFlightRecorder.log("COM_FLOW", "HUD CatiaGetWorkbench 失败，回退通用工作台: " . String(this._ReadField(data, "error", "")))
+                    } else {
+                        EventFlightRecorder.log("COM_FLOW", "HUD GetWorkbenchId 返回空，回退通用工作台")
+                    }
+                } else if IsObject(res) {
+                    EventFlightRecorder.log("COM_FLOW", "HUD CatiaGetWorkbench 异常，回退通用工作台: " . String(this._ReadField(res, "error", "")))
+                }
+                return fallback
+            }
+            ; 仅在核心传输不可用时降级到传统 CATIAConnector 路径
         }
         try {
             app := CATIAConnector.get_app_by_hwnd(com_hwnd)
@@ -3300,20 +4144,9 @@ class CommandEngine {
                 if (mapped != "")
                     return {id: mapped, display: AppSettings.GetWbShortName(mapped)}
                 EventFlightRecorder.log("COM_FLOW", "HUD 工作台识别未命中映射表，回退 WebBrowser: " . raw_wb)
-                try {
-                    wb_ctrl := ControlGetHwnd("WebBrowser", "ahk_id " . com_hwnd)
-                    for button in WinGetControls(wb_ctrl) {
-                        button_name := ControlGetText(button, wb_ctrl)
-                        if (button_name == "")
-                            continue
-                        id := AppSettings.GetWbIdByUI(button_name)
-                        if (id != "" && (AppSettings.workbench_list.Has(id) || AppSettings.workbench_mapping.Has(id)))
-                            return {id: id, display: AppSettings.GetWbShortName(id)}
-                    }
-                    EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 未命中工作台，回退通用工作台: " . raw_wb)
-                } catch Error as wb_err {
-                    EventFlightRecorder.log("COM_FLOW", "HUD WebBrowser 回退异常，回退通用工作台: " . wb_err.Message)
-                }
+                wb_res := this._ResolveHudWorkbenchWebBrowser(com_hwnd)
+                if IsObject(wb_res)
+                    return wb_res
             } else {
                 EventFlightRecorder.log("COM_FLOW", "HUD GetWorkbenchId 返回空，回退通用工作台")
             }
@@ -3390,6 +4223,29 @@ class CommandEngine {
             }
         }
         callback_func := String(callback_func)
+
+        dispatch := this._DispatchNativeCommand(target_cmd_id, target_hwnd)
+        if (dispatch.handled) {
+            if (!dispatch.sent) {
+                code := (dispatch.channel == "" && dispatch.error == "") ? "NOT_READY" : "COM_ERR"
+                EventFlightRecorder.log("HUD", "native StartCommand 失败: " . target_cmd_id . " | " . dispatch.error)
+                return {ok: false, code: code, silent: false, msg: dispatch.error}
+            }
+            if (callback_func != "") {
+                params := []
+                if (Type(callback_args) == "Array") {
+                    for arg in callback_args
+                        params.Push(arg)
+                }
+                if HasMethod(Utilities, callback_func) {
+                    Utilities.%callback_func%(params*)
+                } else if IsSet(%callback_func%) {
+                    %callback_func%(params*)
+                }
+            }
+            EventFlightRecorder.log("HUD", "执行成功: " . target_cmd_id . " (wb=" . wb . ", channel=" . dispatch.channel . ")")
+            return {ok: true, code: "OK", silent: true, msg: ""}
+        }
 
         com_status := 0
         try {
@@ -3485,7 +4341,9 @@ class Utilities {
                 if (A_Index == listbox_items.Length) {
                     Logger.tooltip("已排序完成, 不用继续排序", 3000)
                     Sleep 1000
-                    PostMessage(0x10, 0, , , dialogbox_hwnd)
+                    if WinExist(dialogbox_hwnd) {
+                        try PostMessage(0x10, 0, , , dialogbox_hwnd)
+                    }
                     Exit
                 }
                 continue
@@ -3534,6 +4392,7 @@ class WinEventHook {
     static hook_ptr := 0
     static cb_ptr := 0
     static foreground_listeners := []
+    static _skip_auto_ime_once := false
 
     static AddForegroundListener(fn) {
         if !IsObject(fn)
@@ -3545,7 +4404,7 @@ class WinEventHook {
         this.foreground_listeners.Push(fn)
     }
 
-    static Start() {
+    static Start(skip_auto_ime := false) {
         if (this.hook_ptr)
             return
 
@@ -3564,7 +4423,13 @@ class WinEventHook {
         ; 因此挂载后主动检查一次当前的前台窗口，并模拟一次事件推送
         active_hwnd := WinExist("A")
         if (active_hwnd) {
-            this.OnWinEvent(0, 3, active_hwnd, 0, 0, 0, 0)
+            prev_skip := this._skip_auto_ime_once
+            this._skip_auto_ime_once := skip_auto_ime
+            try {
+                this.OnWinEvent(0, 3, active_hwnd, 0, 0, 0, 0)
+            } finally {
+                this._skip_auto_ime_once := prev_skip
+            }
         }
     }
 
@@ -3580,7 +4445,7 @@ class WinEventHook {
     }
 
     static OnWinEvent(hHook, event, hwnd, idObject, idChild, dwEventThread, dwmsEventTime) {
-        if (event != 3)
+        if (event != 3 || A_IsSuspended)
             return
 
         ; 焦点窗口切换瞬时自愈，杜绝跨窗口修饰键脱节
@@ -3602,9 +4467,9 @@ class WinEventHook {
                 try fn.Call(hwnd)
             }
 
-            if (AppSettings.AutoIME_Enabled && WinActive("ahk_group group_autoime")) {
+            if (!this._skip_auto_ime_once && AppSettings.AutoIME_Enabled && WinActive("ahk_group group_autoime")) {
                 IMEController.switch_ime(IMEController.ime_map["en"])
-                SetTimer(ObjBindMethod(IMEController, "confirm_ime"), -5000)
+                IMEController.schedule_confirm(5000)
             }
         }
         catch Error as err {
@@ -3724,6 +4589,8 @@ class FeatureMatcher {
 
     static SaveToConfig() {
         export_list := this._BuildCleanVectorList()
+        if (AppSettings._CoreBridgeReady())
+            return AppSettings.SaveConfigPatch("WindowRules", export_list, true)
         if (Type(AppSettings.config_obj) != "Map")
             AppSettings.config_obj := Map()
         had_rules := AppSettings.config_obj.Has("WindowRules")

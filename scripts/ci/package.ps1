@@ -56,6 +56,45 @@ function Invoke-CapturedGuiTool {
     }
 }
 
+function Copy-WhitelistedLicenses {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$StageDir
+    )
+    $whitelistedLicenses = @('bifrost', 'yyjson')
+    $stageLicensesDir = Join-Path $StageDir 'licenses'
+    New-Item -ItemType Directory -Path $stageLicensesDir -Force | Out-Null
+    foreach ($licName in $whitelistedLicenses) {
+        $srcDir = Join-Path $RepoRoot (Join-Path 'licenses' $licName)
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+            throw "Required license directory missing: 'licenses/$licName'."
+        }
+        $srcLicFile = Join-Path $srcDir 'LICENSE.txt'
+        if (-not (Test-Path -LiteralPath $srcLicFile -PathType Leaf)) {
+            throw "Required license file missing: 'licenses/$licName/LICENSE.txt'."
+        }
+        $destDir = Join-Path $stageLicensesDir $licName
+        if (Test-Path -LiteralPath $destDir) {
+            Remove-Item -LiteralPath $destDir -Recurse -Force
+        }
+        Copy-Item -LiteralPath $srcDir -Destination $destDir -Recurse -Force
+    }
+}
+
+function Copy-NativeCoreBinary {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$StageDir
+    )
+    $srcBin = Join-Path $RepoRoot 'bin\uclc-core.exe'
+    if (-not (Test-Path -LiteralPath $srcBin -PathType Leaf)) {
+        throw "Required native core binary missing: '$srcBin'."
+    }
+    $destBinDir = Join-Path $StageDir 'bin'
+    New-Item -ItemType Directory -Path $destBinDir -Force | Out-Null
+    Copy-Item -LiteralPath $srcBin -Destination (Join-Path $destBinDir 'uclc-core.exe') -Force
+}
+
 function Assert-StageContents {
     param(
         [Parameter(Mandatory = $true)][string]$StageDir,
@@ -74,6 +113,16 @@ function Assert-StageContents {
         if (Test-Path -LiteralPath $forbPath) {
             throw "Staging assertion failed ($EditionLabel): forbidden entry present '$forb'."
         }
+    }
+    $leakedArtifacts = @(
+        Get-ChildItem -LiteralPath $StageDir -Recurse -File -Force | Where-Object {
+            $_.Extension -in @('.pdb', '.ilk', '.exp', '.lib') -or
+            $_.Name -ieq 'uclc_core_tests.exe'
+        }
+    )
+    if ($leakedArtifacts.Count -ne 0) {
+        $leakedList = ($leakedArtifacts | ForEach-Object { $_.FullName }) -join ', '
+        throw "Staging assertion failed ($EditionLabel): found unexpected native build/test artifact(s): $leakedList"
     }
 }
 
@@ -106,7 +155,16 @@ $forbiddenEntries = @(
     '.agmux-worktrees',
     '.gitattributes',
     'deps.lock.json',
-    'Lib/Version.ahk'
+    'Lib/Version.ahk',
+    'native',
+    'native/third_party',
+    'native/deps.lock.json',
+    'bin/uclc_core_tests.exe',
+    'uclc_core_tests.exe',
+    'licenses/doctest',
+    'licenses/doctest/LICENSE.txt',
+    'Actions/catia_edge_advisor/vbs',
+    'Lib/UCLC_UI.ahk'
 )
 
 # --- A. Script Edition (UCLC-<version>-win-x64-ahk.zip) ---
@@ -116,13 +174,14 @@ New-Item -ItemType Directory -Path $ahkStage -Force | Out-Null
 
 $ahkCopyItems = @(
     'UCLC.ahk',
+    'UCLC_Settings.ahk',
     'Lib',
+    'src',
     'Actions',
     'data',
     'icon',
     'LICENSE',
-    'THIRD_PARTY_NOTICES.md',
-    'licenses'
+    'THIRD_PARTY_NOTICES.md'
 )
 foreach ($item in $ahkCopyItems) {
     $srcPath = Join-Path $repoRoot $item
@@ -131,6 +190,9 @@ foreach ($item in $ahkCopyItems) {
     }
     Copy-Item -LiteralPath $srcPath -Destination $ahkStage -Recurse -Force
 }
+
+Copy-NativeCoreBinary -RepoRoot $repoRoot -StageDir $ahkStage
+Copy-WhitelistedLicenses -RepoRoot $repoRoot -StageDir $ahkStage
 
 $coreAhkPath = Join-Path $ahkStage 'Lib/UCLC_Core.ahk'
 $coreContent = [System.IO.File]::ReadAllText($coreAhkPath, [System.Text.Encoding]::UTF8)
@@ -145,28 +207,60 @@ $injected = [regex]::Replace($coreContent, $anchorPattern, "`${1}`"$safeVersion`
 
 $ahkRequiredFiles = @(
     'UCLC.ahk',
+    'UCLC_Settings.ahk',
     'Lib/UCLC_Core.ahk',
     'Lib/Bifrost/Bifrost64.dll',
     'Lib/Bifrost/Bifrost.ahk',
-    'Actions/catia_edge_advisor/vbs/common.vbs',
-    'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
-    'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
-    'Actions/catia_edge_advisor/vbs/apply_selection.vbs',
+    'bin/uclc-core.exe',
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'licenses/bifrost/LICENSE.txt',
-    'licenses/bifrost/NOTICE.txt'
+    'licenses/bifrost/NOTICE.txt',
+    'licenses/yyjson/LICENSE.txt',
+    'src/shell/RpcClient.ahk',
+    'src/shell/CoreBridge.ahk',
+    'src/shell/EdgeAdvisorClient.ahk',
+    'src/shell/ShellBootstrap.ahk',
+    'src/shell/CatiaIntelClient.ahk',
+    'src/shell/CommandCaptureHook.ahk',
+    'src/shell/overlay/GdipRuntime.ahk',
+    'src/shell/overlay/LayeredOverlayHost.ahk',
+    'src/kernel/EventBus.ahk',
+    'src/kernel/ModuleHost.ahk',
+    'src/modules/desktop_extras/DesktopExtrasModule.ahk',
+    'src/shell/TrayShell.ahk',
+    'src/shell/SubprocessHost.ahk',
+    'src/shell/InputShell.ahk',
+    'src/ui/UiCommon.ahk',
+    'src/ui/Dialogs.ahk',
+    'src/ui/SettingsModel.ahk',
+    'src/ui/SettingsShell.ahk',
+    'src/ui/UiBootstrap.ahk',
+    'src/ui/pages/CommandsPage.ahk',
+    'src/ui/pages/CmdImportModal.ahk',
+    'src/ui/pages/IntegrationHostPage.ahk',
+    'src/ui/pages/GeneralPage.ahk',
+    'src/ui/pages/AdvancedPage.ahk',
+    'src/ui/pages/integration/CatiaMButtonPage.ahk',
+    'src/ui/pages/integration/AutoImePage.ahk',
+    'src/ui/pages/integration/DesktopExtrasPages.ahk',
+    'src/ui/pages/integration/CatiaEnginePage.ahk',
+    'src/ui/pages/integration/HudSettingsPage.ahk',
+    'src/ui/pages/integration/ActionsPage.ahk'
 )
-Assert-StageContents -StageDir $ahkStage -RequiredFiles $ahkRequiredFiles -ForbiddenEntries @($forbiddenEntries + 'UCLC.exe') -EditionLabel 'ahk'
+Assert-StageContents -StageDir $ahkStage -RequiredFiles $ahkRequiredFiles -ForbiddenEntries @($forbiddenEntries + 'UCLC.exe' + 'UCLC_Settings.exe') -EditionLabel 'ahk'
 
-$stagedEntryAhk = Join-Path $ahkStage 'UCLC.ahk'
-Invoke-CapturedGuiTool `
-    -FilePath $env:AHK64_PATH `
-    -ArgumentList @('/validate', '/ErrorStdOut=UTF-8', ('"' + $stagedEntryAhk + '"')) `
-    -WorkingDirectory $ahkStage `
-    -TempDir $env:RUNNER_TEMP `
-    -Label 'ahk-stage-validate'
-Write-Host "[OK] Validated injected staging script '$stagedEntryAhk'"
+foreach ($entryRel in @('UCLC.ahk', 'UCLC_Settings.ahk')) {
+    $stagedEntryAhk = Join-Path $ahkStage $entryRel
+    $valLabel = ($entryRel -replace '\.ahk$', '') -replace '[^A-Za-z0-9-]', '-'
+    Invoke-CapturedGuiTool `
+        -FilePath $env:AHK64_PATH `
+        -ArgumentList @('/validate', '/ErrorStdOut=UTF-8', ('"' + $stagedEntryAhk + '"')) `
+        -WorkingDirectory $ahkStage `
+        -TempDir $env:RUNNER_TEMP `
+        -Label "ahk-stage-validate-$($valLabel.ToLowerInvariant())"
+    Write-Host "[OK] Validated injected staging script '$stagedEntryAhk'"
+}
 
 $zipAhkName = "$pkgAhkName.zip"
 $zipAhkRel = "dist/$zipAhkName"
@@ -201,44 +295,50 @@ try {
         $winFileVer = "0.0.0.$clampedRun"
     }
 
-    $compileEntry = Join-Path $compileSrc 'UCLC.ahk'
-    $entryContent = [System.IO.File]::ReadAllText($compileEntry, [System.Text.Encoding]::UTF8)
-    $entryNewline = if ($entryContent.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $directivesHeader = ";@Ahk2Exe-SetFileVersion $winFileVer$entryNewline;@Ahk2Exe-SetProductVersion $version$entryNewline"
-    [System.IO.File]::WriteAllText($compileEntry, $directivesHeader + $entryContent, $utf8NoBom)
-
+    $compileTargets = @(
+        @{ Script = 'UCLC.ahk'; Exe = 'UCLC.exe'; Label = 'ahk2exe-compile-uclc' },
+        @{ Script = 'UCLC_Settings.ahk'; Exe = 'UCLC_Settings.exe'; Label = 'ahk2exe-compile-settings' }
+    )
     $compileIcon = Join-Path $compileSrc 'icon/UCLC.ico'
     if (-not (Test-Path -LiteralPath $compileIcon -PathType Leaf)) {
         throw "Required compiler icon missing: '$compileIcon'."
     }
 
-    $exeOut = Join-Path $exeStage 'UCLC.exe'
-    $ahk2ExeArgs = @(
-        '/in', ('"' + $compileEntry + '"'),
-        '/out', ('"' + $exeOut + '"'),
-        '/icon', ('"' + $compileIcon + '"'),
-        '/base', ('"' + $env:AHK64_PATH + '"'),
-        '/ahk', ('"' + $env:AHK64_PATH + '"'),
-        '/silent', 'verbose'
-    )
-    Invoke-CapturedGuiTool `
-        -FilePath $env:AHK2EXE_PATH `
-        -ArgumentList $ahk2ExeArgs `
-        -WorkingDirectory $compileSrc `
-        -TempDir $env:RUNNER_TEMP `
-        -Label 'ahk2exe-compile'
+    foreach ($target in $compileTargets) {
+        $compileEntry = Join-Path $compileSrc $target.Script
+        $entryContent = [System.IO.File]::ReadAllText($compileEntry, [System.Text.Encoding]::UTF8)
+        $entryNewline = if ($entryContent.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $directivesHeader = ";@Ahk2Exe-SetFileVersion $winFileVer$entryNewline;@Ahk2Exe-SetProductVersion $version$entryNewline"
+        [System.IO.File]::WriteAllText($compileEntry, $directivesHeader + $entryContent, $utf8NoBom)
 
-    if (-not (Test-Path -LiteralPath $exeOut -PathType Leaf)) {
-        throw "Compilation assertion failed: '$exeOut' was not produced."
-    }
+        $exeOut = Join-Path $exeStage $target.Exe
+        $ahk2ExeArgs = @(
+            '/in', ('"' + $compileEntry + '"'),
+            '/out', ('"' + $exeOut + '"'),
+            '/icon', ('"' + $compileIcon + '"'),
+            '/base', ('"' + $env:AHK64_PATH + '"'),
+            '/ahk', ('"' + $env:AHK64_PATH + '"'),
+            '/silent', 'verbose'
+        )
+        Invoke-CapturedGuiTool `
+            -FilePath $env:AHK2EXE_PATH `
+            -ArgumentList $ahk2ExeArgs `
+            -WorkingDirectory $compileSrc `
+            -TempDir $env:RUNNER_TEMP `
+            -Label $target.Label
 
-    $exeVerInfo = (Get-Item -LiteralPath $exeOut).VersionInfo
-    Write-Host "[INFO] Compiled UCLC.exe metadata: FileVersion='$($exeVerInfo.FileVersion)' ProductVersion='$($exeVerInfo.ProductVersion)'"
-    if ($exeVerInfo.FileVersion -ne $winFileVer) {
-        throw "Compiled UCLC.exe FileVersion mismatch: expected '$winFileVer', got '$($exeVerInfo.FileVersion)'."
-    }
-    if ($exeVerInfo.ProductVersion -ne $version) {
-        throw "Compiled UCLC.exe ProductVersion mismatch: expected '$version', got '$($exeVerInfo.ProductVersion)'."
+        if (-not (Test-Path -LiteralPath $exeOut -PathType Leaf)) {
+            throw "Compilation assertion failed: '$exeOut' was not produced."
+        }
+
+        $exeVerInfo = (Get-Item -LiteralPath $exeOut).VersionInfo
+        Write-Host "[INFO] Compiled $($target.Exe) metadata: FileVersion='$($exeVerInfo.FileVersion)' ProductVersion='$($exeVerInfo.ProductVersion)'"
+        if ($exeVerInfo.FileVersion -ne $winFileVer) {
+            throw "Compiled $($target.Exe) FileVersion mismatch: expected '$winFileVer', got '$($exeVerInfo.FileVersion)'."
+        }
+        if ($exeVerInfo.ProductVersion -ne $version) {
+            throw "Compiled $($target.Exe) ProductVersion mismatch: expected '$version', got '$($exeVerInfo.ProductVersion)'."
+        }
     }
 } finally {
     if (Test-Path -LiteralPath $compileSrc) {
@@ -252,12 +352,13 @@ if (-not (Test-Path -LiteralPath $srcBifrostDll -PathType Leaf)) {
 }
 Copy-Item -LiteralPath $srcBifrostDll -Destination (Join-Path $exeBifrostDir 'Bifrost64.dll') -Force
 
+Copy-NativeCoreBinary -RepoRoot $repoRoot -StageDir $exeStage
+
 $exeCopyItems = @(
     'data',
     'icon',
     'LICENSE',
-    'THIRD_PARTY_NOTICES.md',
-    'licenses'
+    'THIRD_PARTY_NOTICES.md'
 )
 foreach ($item in $exeCopyItems) {
     $srcPath = Join-Path $repoRoot $item
@@ -267,28 +368,21 @@ foreach ($item in $exeCopyItems) {
     Copy-Item -LiteralPath $srcPath -Destination $exeStage -Recurse -Force
 }
 
-$exeVbsSrc = Join-Path $repoRoot 'Actions/catia_edge_advisor/vbs'
-if (-not (Test-Path -LiteralPath $exeVbsSrc -PathType Container)) {
-    throw "Required release source item missing for exe edition: 'Actions/catia_edge_advisor/vbs'."
-}
-$exeVbsParent = Join-Path $exeStage 'Actions/catia_edge_advisor'
-New-Item -ItemType Directory -Path $exeVbsParent -Force | Out-Null
-Copy-Item -LiteralPath $exeVbsSrc -Destination (Join-Path $exeVbsParent 'vbs') -Recurse -Force
+Copy-WhitelistedLicenses -RepoRoot $repoRoot -StageDir $exeStage
 
 $exeRequiredFiles = @(
     'UCLC.exe',
+    'UCLC_Settings.exe',
     'Lib/Bifrost/Bifrost64.dll',
-    'Actions/catia_edge_advisor/vbs/common.vbs',
-    'Actions/catia_edge_advisor/vbs/scan_edges.vbs',
-    'Actions/catia_edge_advisor/vbs/ensure_faces.vbs',
-    'Actions/catia_edge_advisor/vbs/apply_selection.vbs',
+    'bin/uclc-core.exe',
     'data/commands.example.json',
     'icon/UCLC.ico',
     'icon/UCLC_gray.ico',
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     'licenses/bifrost/LICENSE.txt',
-    'licenses/bifrost/NOTICE.txt'
+    'licenses/bifrost/NOTICE.txt',
+    'licenses/yyjson/LICENSE.txt'
 )
 Assert-StageContents -StageDir $exeStage -RequiredFiles $exeRequiredFiles -ForbiddenEntries $forbiddenEntries -EditionLabel 'exe'
 

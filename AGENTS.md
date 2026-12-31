@@ -2,7 +2,7 @@
 
 ## 1. 分支与集成规范 (Branch & Integration Flow)
 
-- **分支与合并模型**：遵循 `ai-brain` 双层合并规范——`v3-dev` 为唯一集成分支及 GitHub 默认分支；`feat/*`、`fix/*`、`test/*`、`refactor/*`、`chore/*` 合入 `v3-dev` 保留 `git merge --no-ff -F <temp_file>`（标题格式 `merge(<scope>): <branch> -> v3-dev`），合入后立即删除短命分支；`agmux/*` 子任务分支一律以 `rebase`/`--ff-only` 或 `squash` 线性合入特性分支。
+- **分支与合并模型**：遵循 `ai-brain` 双层合并规范——`dev` 为唯一集成分支及 GitHub 默认分支；`feat/*`、`fix/*`、`test/*`、`refactor/*`、`chore/*` 合入 `dev` 保留 `git merge --no-ff -F <temp_file>`（标题格式 `merge(<scope>): <branch> -> dev`），合入后立即删除短命分支；`agmux/*` 子任务分支一律以 `rebase`/`--ff-only` 或 `squash` 线性合入特性分支。
 - **`master` 已冻结**：冻结在 `v2.4.2` 作历史归档，严禁合入 v3 改动或直接提交。
 - **暂存与禁区**：严禁 `git add .`（显式指定路径）、对共享分支 `git push --force`、提交密钥或构建/依赖产物（`dist/`、`Lib/Bifrost/Bifrost64.dll`、`licenses/`、`.deps-cache/`）。
 - **消息与正文**：`git commit` / `merge` / `tag` 含多行或中文时一律用 `-F <temp_file>`（UTF-8 无 BOM，用后删除），禁用 `-m`；`non-merge` 实质提交正文须含 `Why / Changes / Verified` 与 Task/Issue 引用。
@@ -19,9 +19,9 @@
 ## 3. CI/CD 修改与测试验证闭环 (CI/CD Verification Loop)
 
 - **触发规则**（`.github/workflows/release.yml`，逻辑拆至 `scripts/ci/release-meta.ps1` 与 `scripts/ci/package.ps1`）：
-  - `push.branches: [v3-dev]`：持续验证 `scripts/verify.ps1`（含离线单测）、依赖校验、双包构建（`-exe.zip` / `-ahk.zip`）与 Attestation，不发 Release。
+  - `push.branches: [dev]`：持续验证 `scripts/verify.ps1`（含离线单测）、依赖校验、双包构建（`-exe.zip` / `-ahk.zip`）与 Attestation，不发 Release。
   - `push.tags: ['v*']`：触发正式或预发布版发版；`schedule`/`workflow_dispatch` 的 `auto-dev` 预发布使用 `v<next>-0.dev.<ahead>.g<sha7>`（`git rev-list --count <last_stable>..HEAD`）并走 `--generate-notes`；`workflow_dispatch` 支持可选 `version`。
-- **验证闭环**：改 `release.yml` 或打包脚本前从 `v3-dev` 切 `test/*` 跑通云端 `workflow_dispatch` 绿灯 -> `--no-ff` 合入 `v3-dev` 确认主干绿灯 -> 清理本地/远端 `test/*` 及测试 artifact。
+- **验证闭环**：改 `release.yml` 或打包脚本前从 `dev` 切 `test/*` 跑通云端 `workflow_dispatch` 绿灯 -> `--no-ff` 合入 `dev` 确认主干绿灯 -> 清理本地/远端 `test/*` 及测试 artifact。
 
 ## 4. Release Notes 规范 (`docs/releases/vX.Y.Z.md`)
 
@@ -29,9 +29,9 @@
 
 ## 5. Tag 驱动发版 SOP (Release Procedure)
 
-1. 确认 `v3-dev` 干净且通过 `/validate` 与 `check_modal_audit.py`；**严禁在源码中手动修改版本号并提交**。
-2. 如需人工更新日志，先将 `docs/releases/vX.Y.Z.md` 提交至 `v3-dev`。
-3. 在 `v3-dev` HEAD 打附注标签并推送：`git tag -a vX.Y.Z -F <tag_msg_file>` 与 `git push origin vX.Y.Z`。
+1. 确认 `dev` 干净且通过 `/validate` 与 `check_modal_audit.py`；**严禁在源码中手动修改版本号并提交**。
+2. 如需人工更新日志，先将 `docs/releases/vX.Y.Z.md` 提交至 `dev`。
+3. 在 `dev` HEAD 打附注标签并推送：`git tag -a vX.Y.Z -F <tag_msg_file>` 与 `git push origin vX.Y.Z`。
 4. GitHub Actions 自动执行发版链路：
    - 运行固定版本 AutoHotkey v2 `/validate`、`python scripts/check_modal_audit.py` 与 `scripts/fetch-deps.ps1` 校验；
    - 仅在 `dist/` staging 副本注入 `_BUILD_VERSION`（匹配行数 `== 1` 硬断言）；

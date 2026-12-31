@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     branches:
-      - 'v3-dev'
+      - 'dev'
     tags:
       - 'v*'
   schedule:
@@ -125,7 +125,7 @@ jobs:
         if: >-
           steps.meta.outputs.should_run == 'true' &&
           (steps.meta.outputs.publish_mode == 'tag' ||
-           (steps.meta.outputs.publish_mode == 'auto-dev' && github.ref == 'refs/heads/v3-dev'))
+           (steps.meta.outputs.publish_mode == 'auto-dev' && github.ref == 'refs/heads/dev'))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLISH_MODE: ${{ steps.meta.outputs.publish_mode }}

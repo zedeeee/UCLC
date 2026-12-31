@@ -162,6 +162,7 @@ class AboutGUI extends Gui {
     __New() {
         super.__New("-Resize -MaximizeBox", "关于 UCLC")
         this.OnEvent("Escape", (*) => this.Destroy())
+        this.OnEvent("Close", (*) => this.Destroy())
         UIFont.Apply(this, "s9")
 
         ; 图标与标题
@@ -203,7 +204,7 @@ class AboutGUI extends Gui {
 show_about_gui(*) {
     static about_dlg := ""
     try {
-        if (about_dlg && WinExist(about_dlg.Hwnd)) {
+        if IsObject(about_dlg) && WinExist(about_dlg.Hwnd) {
             about_dlg.Show()
             return
         }

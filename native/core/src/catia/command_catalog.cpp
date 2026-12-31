@@ -2521,6 +2521,30 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         scan_files_total_.fetch_add(1u, std::memory_order_relaxed);
     };
 
+    std::vector<std::string> readable_candidates;
+    auto consider_candidate_with_fp = [&](const std::string& path_utf8, const FileFingerprint& fp) {
+        const std::string file_name = FileNameFromPath(path_utf8);
+        const std::string lower_name = ToLowerAscii(file_name);
+        const bool is_catnls = EndsWith(lower_name, ".catnls");
+        const bool is_catrsc = EndsWith(lower_name, ".catrsc");
+        const bool is_dic = EndsWith(lower_name, ".dic");
+        const bool is_settings = EndsWith(lower_name, ".catsettings");
+        const bool is_dll = EndsWith(lower_name, ".dll");
+        if (!is_catnls && !is_catrsc && !is_dic && !is_settings && !is_dll) {
+            return;
+        }
+        if (is_dll && (!opts.scan_dlls || !IsCodeBinDllPath(path_utf8))) {
+            return;
+        }
+        if (!seen_files.insert(ToLowerAscii(path_utf8)).second) {
+            return;
+        }
+        snapshot_files.emplace(NormalizePathKey(path_utf8), fp);
+        readable_candidates.push_back(path_utf8);
+        scan_files_total_.store(readable_candidates.size(), std::memory_order_relaxed);
+    };
+    (void)consider_candidate;
+
     auto scan_root = [&](const std::string& root) {
         if (root.empty()) {
             return;
@@ -2536,65 +2560,83 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         }
         stats.scanned_roots.push_back(root);
 
-        auto walk_dir = [&](const std::filesystem::path& dir_path) {
-            std::string norm_dir = WideToUtf8(dir_path.lexically_normal().wstring());
-            if (!norm_dir.empty()) {
-                std::replace(norm_dir.begin(), norm_dir.end(), '\\', '/');
-                while (norm_dir.size() > 1u && norm_dir.back() == '/') {
-                    norm_dir.pop_back();
+        auto walk_dir = [&](const std::filesystem::path& start_dir) {
+            std::vector<std::wstring> dir_stack;
+            dir_stack.push_back(start_dir.lexically_normal().wstring());
+            while (!dir_stack.empty()) {
+                std::wstring cur_dir = std::move(dir_stack.back());
+                dir_stack.pop_back();
+                while (!cur_dir.empty() && (cur_dir.back() == L'\\' || cur_dir.back() == L'/')) {
+                    cur_dir.pop_back();
                 }
-                norm_dir = ToLowerAscii(norm_dir);
-                if (!seen_walked_dirs.insert(norm_dir).second) {
-                    return;
+                if (cur_dir.empty()) {
+                    continue;
                 }
-            }
-            std::error_code walk_ec;
-            std::filesystem::recursive_directory_iterator it(
-                dir_path,
-                std::filesystem::directory_options::skip_permission_denied,
-                walk_ec
-            );
-            if (walk_ec) {
-                stats.warnings.push_back("Failed to enumerate root '" + root + "': " + walk_ec.message());
-                return;
-            }
-            const std::filesystem::recursive_directory_iterator end;
-            while (it != end) {
-                std::error_code entry_ec;
-                if (it->is_directory(entry_ec) && !entry_ec) {
-                    const std::string dir_utf8 = WideToUtf8(it->path().wstring());
-                    if (!dir_utf8.empty() && IsCatiaDocumentationPath(dir_utf8)) {
-                        stats.warnings.push_back("Skipped documentation path (compliance): " + dir_utf8);
-                        it.disable_recursion_pending();
-                        it.increment(walk_ec);
-                        if (walk_ec) {
-                            stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + walk_ec.message());
-                            break;
-                        }
-                        continue;
-                    }
-                    const std::string leaf_name = WideToUtf8(it->path().filename().wstring());
-                    if (IsSkippedLanguageSubdir(leaf_name)) {
-                        it.disable_recursion_pending();
-                        it.increment(walk_ec);
-                        if (walk_ec) {
-                            stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + walk_ec.message());
-                            break;
-                        }
+                std::string norm_dir = WideToUtf8(cur_dir);
+                if (!norm_dir.empty()) {
+                    std::replace(norm_dir.begin(), norm_dir.end(), '\\', '/');
+                    norm_dir = ToLowerAscii(norm_dir);
+                    if (!seen_walked_dirs.insert(norm_dir).second) {
                         continue;
                     }
                 }
-                if (it->is_regular_file(entry_ec) && !entry_ec) {
-                    const std::string file_utf8 = WideToUtf8(it->path().wstring());
-                    if (!file_utf8.empty()) {
-                        consider_candidate(file_utf8);
+                const std::wstring pattern = cur_dir + L"\\*";
+                WIN32_FIND_DATAW fd{};
+                HANDLE h_find = FindFirstFileExW(
+                    pattern.c_str(),
+                    FindExInfoBasic,
+                    &fd,
+                    FindExSearchNameMatch,
+                    nullptr,
+                    FIND_FIRST_EX_LARGE_FETCH
+                );
+                if (h_find == INVALID_HANDLE_VALUE) {
+                    const DWORD err = GetLastError();
+                    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_ACCESS_DENIED) {
+                        stats.warnings.push_back("Failed to enumerate root '" + root + "': Win32 error " + std::to_string(err));
                     }
+                    continue;
                 }
-                it.increment(walk_ec);
-                if (walk_ec) {
-                    stats.warnings.push_back("Enumeration stopped under root '" + root + "': " + walk_ec.message());
-                    break;
-                }
+                do {
+                    const wchar_t* name = fd.cFileName;
+                    if (name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'))) {
+                        continue;
+                    }
+                    std::wstring full_wide = cur_dir;
+                    full_wide.push_back(L'\\');
+                    full_wide.append(name);
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                        const std::string dir_utf8 = WideToUtf8(full_wide);
+                        if (!dir_utf8.empty() && IsCatiaDocumentationPath(dir_utf8)) {
+                            stats.warnings.push_back("Skipped documentation path (compliance): " + dir_utf8);
+                            continue;
+                        }
+                        const std::string leaf_name = WideToUtf8(name);
+                        if (IsSkippedLanguageSubdir(leaf_name)) {
+                            continue;
+                        }
+                        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                            continue;
+                        }
+                        dir_stack.push_back(std::move(full_wide));
+                        continue;
+                    }
+                    const std::string file_utf8 = WideToUtf8(full_wide);
+                    if (file_utf8.empty()) {
+                        continue;
+                    }
+                    ULARGE_INTEGER ft_val{};
+                    ft_val.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+                    ft_val.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+                    ULARGE_INTEGER sz_val{};
+                    sz_val.LowPart = fd.nFileSizeLow;
+                    sz_val.HighPart = fd.nFileSizeHigh;
+                    FileFingerprint fp{};
+                    fp.mtime_ns = static_cast<std::int64_t>(ft_val.QuadPart) * 100LL;
+                    fp.size = static_cast<std::int64_t>(sz_val.QuadPart);
+                    consider_candidate_with_fp(file_utf8, fp);
+                } while (FindNextFileW(h_find, &fd));
+                FindClose(h_find);
             }
         };
 
@@ -2636,18 +2678,6 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         scan_root(root);
     }
 
-    std::vector<std::string> readable_candidates;
-    readable_candidates.reserve(candidate_files.size());
-    for (const std::string& candidate : candidate_files) {
-        FileFingerprint fingerprint;
-        std::string stat_error;
-        if (!StatFileFingerprint(candidate, fingerprint, stat_error)) {
-            stats.warnings.push_back("Skipped file '" + candidate + "': " + stat_error);
-            continue;
-        }
-        snapshot_files.emplace(NormalizePathKey(candidate), fingerprint);
-        readable_candidates.push_back(candidate);
-    }
     scan_files_total_.store(snapshot_files.size(), std::memory_order_relaxed);
 
     const std::string scan_signature = BuildScanSignature(
@@ -2660,14 +2690,40 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         env_file_signature_paths
     );
 
+    const std::string prev_scan_signature = QueryMeta(db_, "scan_signature");
+    const std::size_t existing_commands = QueryCount(db_, "SELECT COUNT(*) FROM commands;");
     if (!opts.full_rebuild &&
-        QueryCount(db_, "SELECT COUNT(*) FROM commands;") > 0u &&
-        QueryMeta(db_, "scan_signature") == scan_signature &&
+        existing_commands > 0u &&
+        prev_scan_signature == scan_signature &&
         CatalogFilesMatchSnapshot(db_, snapshot_files)) {
         stats.cache_hit = true;
         stats.files_scanned = 0u;
         scan_files_scanned_.store(0u, std::memory_order_relaxed);
         stats.commands_total = QueryCount(db_, "SELECT COUNT(*) FROM commands;");
+        stats.aliases_total = QueryCount(db_, "SELECT COUNT(*) FROM command_aliases;");
+        stats.shortcuts_total = QueryCount(db_, "SELECT COUNT(*) FROM user_shortcuts;");
+        ReportScanPhase("done");
+        const auto end_time = std::chrono::steady_clock::now();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+        stats.elapsed_ms = elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0u;
+        if (out_stats != nullptr) {
+            *out_stats = std::move(stats);
+        }
+        return true;
+    }
+
+    if (!opts.full_rebuild &&
+        existing_commands > 0u &&
+        snapshot_files.empty() &&
+        install_roots.empty() &&
+        msg_catalog_paths.empty() &&
+        dict_paths.empty() &&
+        settings_dirs.empty() &&
+        prev_scan_signature != scan_signature) {
+        stats.cache_hit = false;
+        stats.files_scanned = 0u;
+        scan_files_scanned_.store(0u, std::memory_order_relaxed);
+        stats.commands_total = existing_commands;
         stats.aliases_total = QueryCount(db_, "SELECT COUNT(*) FROM command_aliases;");
         stats.shortcuts_total = QueryCount(db_, "SELECT COUNT(*) FROM user_shortcuts;");
         ReportScanPhase("done");

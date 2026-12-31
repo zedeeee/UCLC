@@ -1172,10 +1172,11 @@ class CmdImportModal {
                 pct := 100
         }
         if IsObject(this.Btn_ScanCore) {
-            if (pct >= 0)
+            if (pct >= 0) {
                 try this.Btn_ScanCore.Text := "扫描中 " . String(pct) . "%"
-            else
+            } else {
                 try this.Btn_ScanCore.Text := "扫描中..."
+            }
         }
         status_text := "本机命令库：" . phase_label
         if (pct >= 0)

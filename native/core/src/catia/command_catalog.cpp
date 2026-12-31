@@ -232,6 +232,10 @@ bool IEqualsAscii(std::string_view a, std::string_view b) noexcept {
     return a.size() == b.size() && StartsWithAscii(a, b);
 }
 
+bool IsGeneralWorkbench(std::string_view wb) noexcept {
+    return IEqualsAscii(wb, "CATAfrGeneralWks") || IEqualsAscii(wb, "CATAfrGeneral");
+}
+
 bool Utf8ToWide(std::string_view utf8, std::wstring& out) {
     out.clear();
     if (utf8.empty()) {
@@ -3416,6 +3420,13 @@ std::vector<SearchHit> CommandCatalog::Search(
     };
 
     const std::string cols(kCommandSelectCols);
+    const std::string active_wb(active_workbench);
+    const std::size_t exact_fetch_cap = std::max<std::size_t>(limit * 4u, 20u);
+    const int exact_fetch_limit = static_cast<int>(exact_fetch_cap);
+    const std::string workbench_pref_order =
+        " ORDER BY CASE WHEN ? <> '' AND LOWER(c.workbench_id) = LOWER(?) THEN 0"
+        " WHEN LOWER(c.workbench_id) IN ('catafrgeneralwks', 'catafrgeneral') THEN 1 ELSE 2 END,"
+        " c.confidence DESC, c.header_id ASC";
 
     exec_query(
         "SELECT " + cols + " FROM commands c" + kCommandJoins +
@@ -3430,10 +3441,10 @@ std::vector<SearchHit> CommandCatalog::Search(
         "SELECT " + cols +
             " FROM commands c" + kCommandJoins +
             " WHERE c.title_zh = ? COLLATE NOCASE OR c.title_en = ? COLLATE NOCASE"
-            " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias = ? COLLATE NOCASE)"
-            " LIMIT ?",
-        {trimmed, trimmed, trimmed},
-        fetch_limit,
+            " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias = ? COLLATE NOCASE)" +
+            workbench_pref_order + " LIMIT ?",
+        {trimmed, trimmed, trimmed, active_wb, active_wb},
+        exact_fetch_limit,
         false,
         false
     );
@@ -3445,9 +3456,9 @@ std::vector<SearchHit> CommandCatalog::Search(
             " WHERE c.header_id LIKE ? ESCAPE '\\'"
             " OR c.title_zh LIKE ? ESCAPE '\\'"
             " OR c.title_en LIKE ? ESCAPE '\\'"
-            " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias LIKE ? ESCAPE '\\')"
-            " LIMIT ?",
-        {prefix_pattern, prefix_pattern, prefix_pattern, prefix_pattern},
+            " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias LIKE ? ESCAPE '\\')" +
+            workbench_pref_order + " LIMIT ?",
+        {prefix_pattern, prefix_pattern, prefix_pattern, prefix_pattern, active_wb, active_wb},
         fetch_limit,
         false,
         false
@@ -3475,9 +3486,9 @@ std::vector<SearchHit> CommandCatalog::Search(
                 " OR c.title_en LIKE ? ESCAPE '\\'"
                 " OR c.short_help_zh LIKE ? ESCAPE '\\'"
                 " OR c.short_help_en LIKE ? ESCAPE '\\'"
-                " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias LIKE ? ESCAPE '\\')"
-                " LIMIT ?",
-            {like_pattern, like_pattern, like_pattern, like_pattern, like_pattern, like_pattern},
+                " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias LIKE ? ESCAPE '\\')" +
+                workbench_pref_order + " LIMIT ?",
+            {like_pattern, like_pattern, like_pattern, like_pattern, like_pattern, like_pattern, active_wb, active_wb},
             fetch_limit,
             false,
             true
@@ -3531,7 +3542,10 @@ std::vector<SearchHit> CommandCatalog::Search(
 
         const bool workbench_match = !active_workbench.empty() && IEqualsAscii(rec.workbench_id, active_workbench);
         SearchHit hit;
-        hit.score = static_cast<double>(tier) + (workbench_match ? 150.0 : 0.0) + rec.confidence;
+        hit.score = static_cast<double>(tier) +
+                    (workbench_match ? 150.0
+                                     : (IsGeneralWorkbench(rec.workbench_id) ? 75.0 : 0.0)) +
+                    rec.confidence;
         hit.match_reason = reason;
         hit.cmd = std::move(rec);
         hits.push_back(std::move(hit));

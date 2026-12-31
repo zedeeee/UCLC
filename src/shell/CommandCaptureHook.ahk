@@ -13,6 +13,7 @@ class CommandCaptureHook {
     _on_events_cb := ""
     _active := false
     _hotkey_registered := false
+    _enter_hotkey_registered := false
     _win_event_installed := false
     _win_event_handle := ""
     _poll_timer_armed := false
@@ -20,6 +21,12 @@ class CommandCaptureHook {
     _sampler_started := false
     _pending_click := ""
     _last_error := ""
+
+    _wb_cache := ""
+    _menu_active := false
+    _menu_hwnd := 0
+    _menu_pid := 0
+    _last_menu_label := ""
 
     _hotkey_fn := ""
     _win_event_install_fn := ""
@@ -29,9 +36,12 @@ class CommandCaptureHook {
     _is_catia_fn := ""
     _get_window_info_fn := ""
     _clock_fn := ""
+    _menu_item_name_fn := ""
+    _focused_input_fn := ""
     _win_event_dedupe := ""
 
     _on_lbutton_cb := ""
+    _on_enter_cb := ""
     _on_probe_timer_cb := ""
     _on_poll_timer_cb := ""
     _on_win_event_cb := ""
@@ -42,6 +52,7 @@ class CommandCaptureHook {
         this._on_events_cb := on_events_cb
         this._active := false
         this._hotkey_registered := false
+        this._enter_hotkey_registered := false
         this._win_event_installed := false
         this._win_event_handle := ""
         this._poll_timer_armed := false
@@ -51,6 +62,11 @@ class CommandCaptureHook {
         this._last_error := ""
         this._clock_fn := ""
         this._win_event_dedupe := Map()
+        this._wb_cache := Map()
+        this._menu_active := false
+        this._menu_hwnd := 0
+        this._menu_pid := 0
+        this._last_menu_label := ""
 
         this._hotkey_fn := ObjBindMethod(this, "_DefaultHotkey")
         this._win_event_install_fn := ObjBindMethod(this, "_DefaultWinEventInstall")
@@ -59,6 +75,8 @@ class CommandCaptureHook {
         this._window_at_cursor_fn := ObjBindMethod(this, "_DefaultWindowAtCursor")
         this._is_catia_fn := ObjBindMethod(this, "_DefaultIsCatia")
         this._get_window_info_fn := ObjBindMethod(this, "_DefaultGetWindowInfo")
+        this._menu_item_name_fn := ObjBindMethod(this, "_DefaultMenuItemName")
+        this._focused_input_fn := ObjBindMethod(this, "_DefaultFocusedInput")
 
         fn := this._PickOpt(opts, "hotkey_fn")
         if IsObject(fn)
@@ -81,10 +99,17 @@ class CommandCaptureHook {
         fn := this._PickOpt(opts, "get_window_info_fn")
         if IsObject(fn)
             this._get_window_info_fn := fn
+        fn := this._PickOpt(opts, "menu_item_name_fn")
+        if IsObject(fn)
+            this._menu_item_name_fn := fn
+        fn := this._PickOpt(opts, "focused_input_fn")
+        if IsObject(fn)
+            this._focused_input_fn := fn
         this._clock_fn := this._PickOpt(opts, "clock_fn")
 
         this._hotif_cb := (*) => this._active
         this._on_lbutton_cb := ObjBindMethod(this, "_OnLButton")
+        this._on_enter_cb := ObjBindMethod(this, "_OnEnter")
         this._on_probe_timer_cb := ObjBindMethod(this, "_OnProbeTimer")
         this._on_poll_timer_cb := ObjBindMethod(this, "_OnPollTimer")
         this._on_win_event_cb := ObjBindMethod(this, "_OnWinEvent")
@@ -126,6 +151,8 @@ class CommandCaptureHook {
 
             this._hotkey_fn.Call("~*LButton", this._on_lbutton_cb, "On")
             this._hotkey_registered := true
+            this._hotkey_fn.Call("~*Enter", this._on_enter_cb, "On")
+            this._enter_hotkey_registered := true
 
             handle := this._win_event_install_fn.Call(this._on_win_event_cb)
             this._win_event_handle := handle
@@ -165,8 +192,15 @@ class CommandCaptureHook {
                 this._hotkey_registered := false
                 try this._hotkey_fn.Call("~*LButton", this._on_lbutton_cb, "Off")
             }
+            if this._enter_hotkey_registered {
+                this._enter_hotkey_registered := false
+                try this._hotkey_fn.Call("~*Enter", this._on_enter_cb, "Off")
+            }
         } finally {
             this._pending_click := ""
+            this._menu_active := false
+            this._menu_hwnd := 0
+            this._menu_pid := 0
             if (was_active || this._sampler_started) {
                 this._sampler_started := false
                 try {
@@ -201,6 +235,18 @@ class CommandCaptureHook {
         }
         if !hwnd
             return
+        info := ""
+        try info := this._get_window_info_fn.Call(hwnd)
+        catch Error as e {
+            this._last_error := e.Message
+            info := ""
+        }
+        if (String(this._Pick(info, "class", "")) == "#32768") {
+            if !this._IsCatiaHwnd(hwnd)
+                return
+            this._HandleMenuClick(hwnd, info)
+            return
+        }
         is_catia := false
         try is_catia := this._is_catia_fn.Call(hwnd) ? true : false
         catch Error as e {
@@ -210,11 +256,12 @@ class CommandCaptureHook {
         if !is_catia
             return
 
-        info := ""
-        try info := this._get_window_info_fn.Call(hwnd)
-        catch Error as e {
-            this._last_error := e.Message
-            return
+        if !IsObject(info) {
+            try info := this._get_window_info_fn.Call(hwnd)
+            catch Error as e {
+                this._last_error := e.Message
+                return
+            }
         }
         root_hwnd := Integer(this._Pick(info, "root_hwnd", hwnd))
         if !root_hwnd
@@ -236,6 +283,67 @@ class CommandCaptureHook {
         }
     }
 
+    _HandleMenuClick(hwnd, info) {
+        label := ""
+        fn := this._menu_item_name_fn
+        if IsObject(fn) {
+            try label := Trim(String(fn.Call(hwnd, 0, 0)))
+            catch Error as e {
+                this._last_error := e.Message
+            }
+        }
+        if (label == "")
+            label := this._last_menu_label
+        label := Trim(StrReplace(label, "&", ""))
+        if (label == "")
+            return
+        pid := Integer(this._Pick(info, "pid", this._menu_pid))
+        root_hwnd := Integer(this._Pick(info, "root_hwnd", hwnd))
+        if !root_hwnd
+            root_hwnd := Integer(hwnd)
+        wb := this._ResolveWorkbenchId(pid, root_hwnd)
+        if !IsObject(this._sampler)
+            return
+        try this._sampler.EmitMenuItem(pid, hwnd, label, wb)
+        catch Error as e {
+            this._last_error := e.Message
+        }
+    }
+
+    _OnEnter(*) {
+        if !this._active
+            return
+        input := ""
+        try input := this._focused_input_fn.Call()
+        catch Error as e {
+            this._last_error := e.Message
+            return
+        }
+        if !IsObject(input)
+            return
+        root_hwnd := Integer(this._Pick(input, "root_hwnd", 0))
+        if !root_hwnd
+            root_hwnd := Integer(this._Pick(input, "hwnd", 0))
+        if !root_hwnd
+            return
+        if !this._IsCatiaHwnd(root_hwnd)
+            return
+        ctrl_class := String(this._Pick(input, "class", ""))
+        if (InStr(ctrl_class, "Edit") == 0)
+            return
+        text := Trim(String(this._Pick(input, "text", "")))
+        if !RegExMatch(text, "^(?i)c:")
+            return
+        pid := Integer(this._Pick(input, "pid", 0))
+        wb := this._ResolveWorkbenchId(pid, root_hwnd)
+        if !IsObject(this._sampler)
+            return
+        try this._sampler.EmitPowerInput(pid, root_hwnd, text, wb)
+        catch Error as e {
+            this._last_error := e.Message
+        }
+    }
+
     _OnProbeTimer() {
         this._debounce_timer_armed := false
         if !this._active
@@ -251,6 +359,7 @@ class CommandCaptureHook {
         ctrl_class := ""
         if ctx.Has("class")
             ctrl_class := String(ctx["class"])
+        wb := this._ResolveWorkbenchId(pid, root_hwnd)
 
         labels := []
         if IsObject(this._intel) {
@@ -262,12 +371,12 @@ class CommandCaptureHook {
             labels := this._ExtractProbeLabels(probe_res)
         }
         for button_label in labels {
-            try this._sampler.EmitToolbarDiff(pid, root_hwnd, button_label, "")
+            try this._sampler.EmitToolbarDiff(pid, root_hwnd, button_label, wb)
             catch Error as e {
                 this._last_error := e.Message
             }
         }
-        try this._sampler.EmitClick(pid, root_hwnd, "", ctrl_class)
+        try this._sampler.EmitClick(pid, root_hwnd, wb, ctrl_class)
         catch Error as e {
             this._last_error := e.Message
         }
@@ -275,11 +384,23 @@ class CommandCaptureHook {
 
     _OnWinEvent(hHook, event, hwnd, idObject := 0, idChild := 0, *) {
         try {
+            if !this._active || !hwnd
+                return
+            if (event == 0x0006) {
+                this._HandleMenuPopupStart(hwnd, idObject, idChild)
+                return
+            }
+            if (event == 0x0007) {
+                this._HandleMenuPopupEnd(hwnd)
+                return
+            }
+            if (event == 0x8005) {
+                this._HandleObjectFocus(hwnd, idObject, idChild)
+                return
+            }
             if (event != 0x0003 && event != 0x0010 && event != 0x8002)
                 return
             if (idObject != 0 || idChild != 0)
-                return
-            if !this._active || !hwnd
                 return
             if !this._IsCatiaHwnd(hwnd)
                 return
@@ -292,10 +413,10 @@ class CommandCaptureHook {
             title := Trim(String(this._Pick(info, "title", "")))
             if (title == "")
                 return
+            root_hwnd := Integer(this._Pick(info, "root_hwnd", hwnd))
+            if !root_hwnd
+                root_hwnd := Integer(hwnd)
             if (event == 0x8002 || event == 0x0003) {
-                root_hwnd := Integer(this._Pick(info, "root_hwnd", hwnd))
-                if !root_hwnd
-                    root_hwnd := Integer(hwnd)
                 if (root_hwnd != Integer(hwnd))
                     return
                 is_visible := this._Pick(info, "is_visible", true) ? true : false
@@ -309,13 +430,137 @@ class CommandCaptureHook {
             pid := Integer(this._Pick(info, "pid", 0))
             if !IsObject(this._sampler)
                 return
-            try this._sampler.EmitDialogOpen(pid, hwnd, title, "")
+            wb := this._ResolveWorkbenchId(pid, root_hwnd)
+            try this._sampler.EmitDialogOpen(pid, hwnd, title, wb)
             catch Error as e {
                 this._last_error := e.Message
             }
         } catch Error as e {
             this._last_error := e.Message
         }
+    }
+
+    _HandleMenuPopupStart(hwnd, idObject := 0, idChild := 0) {
+        if !this._active || !hwnd
+            return
+        info := ""
+        try info := this._get_window_info_fn.Call(hwnd)
+        catch Error as e {
+            this._last_error := e.Message
+            return
+        }
+        cls := String(this._Pick(info, "class", ""))
+        if (cls != "#32768" && !this._IsCatiaHwnd(hwnd))
+            return
+        if !this._IsCatiaHwnd(hwnd)
+            return
+        pid := Integer(this._Pick(info, "pid", 0))
+        this._menu_active := true
+        this._menu_hwnd := Integer(hwnd)
+        this._menu_pid := pid
+        this._last_menu_label := ""
+        if !IsObject(this._sampler)
+            return
+        try this._sampler.EmitMenuOpen(pid, hwnd, "#32768")
+        catch Error as e {
+            this._last_error := e.Message
+        }
+    }
+
+    _HandleObjectFocus(hwnd, idObject := 0, idChild := 0) {
+        if !this._active || !hwnd
+            return
+        if (idObject != 0 || idChild <= 0)
+            return
+        info := ""
+        try info := this._get_window_info_fn.Call(hwnd)
+        catch Error as e {
+            this._last_error := e.Message
+            return
+        }
+        if (String(this._Pick(info, "class", "")) != "#32768")
+            return
+        if !this._IsCatiaHwnd(hwnd)
+            return
+        label := ""
+        fn := this._menu_item_name_fn
+        if IsObject(fn) {
+            try label := Trim(String(fn.Call(hwnd, idChild, 0x8005)))
+            catch Error as e {
+                this._last_error := e.Message
+            }
+        }
+        label := Trim(StrReplace(label, "&", ""))
+        if (label == "")
+            return
+        this._last_menu_label := label
+        pid := Integer(this._Pick(info, "pid", this._menu_pid))
+        root_hwnd := Integer(this._Pick(info, "root_hwnd", hwnd))
+        if !root_hwnd
+            root_hwnd := Integer(hwnd)
+        wb := this._ResolveWorkbenchId(pid, root_hwnd)
+        if !IsObject(this._sampler)
+            return
+        try this._sampler.EmitMenuItem(pid, hwnd, label, wb)
+        catch Error as e {
+            this._last_error := e.Message
+        }
+    }
+
+    _HandleMenuPopupEnd(hwnd) {
+        if !this._active || !hwnd || !this._menu_active
+            return
+        if !this._IsCatiaHwnd(hwnd)
+            return
+        info := ""
+        try info := this._get_window_info_fn.Call(hwnd)
+        catch Error as e {
+            this._last_error := e.Message
+        }
+        cls := String(this._Pick(info, "class", ""))
+        if (cls != "" && cls != "#32768")
+            return
+        pid := Integer(this._Pick(info, "pid", this._menu_pid))
+        this._menu_active := false
+        this._menu_hwnd := 0
+        this._menu_pid := 0
+        if !IsObject(this._sampler)
+            return
+        try this._sampler.EmitMenuClose(pid, hwnd, "#32768")
+        catch Error as e {
+            this._last_error := e.Message
+        }
+    }
+
+    _ResolveWorkbenchId(pid, root_hwnd) {
+        key := Integer(root_hwnd)
+        now_ms := this._NowMs()
+        if !IsObject(this._wb_cache)
+            this._wb_cache := Map()
+        if (key && this._wb_cache.Has(key)) {
+            entry := this._wb_cache[key]
+            if (IsObject(entry) && (now_ms - Integer(entry["ts"]) < 1500))
+                return String(entry["wb"])
+        }
+        wb := ""
+        if IsObject(this._intel) && HasMethod(this._intel, "CatiaGetWorkbench") {
+            res := ""
+            try res := this._intel.CatiaGetWorkbench(pid, root_hwnd)
+            catch Error as e {
+                this._last_error := e.Message
+            }
+            if CommandCaptureHook._ResultOk(res) {
+                data := this._Pick(res, "data", "")
+                if IsObject(data) {
+                    cand := Trim(String(this._Pick(data, "workbench_id", "")))
+                    if (cand != "")
+                        wb := cand
+                }
+            }
+        }
+        if key
+            this._wb_cache[key] := Map("wb", wb, "ts", now_ms)
+        return wb
     }
 
     _NowMs() {
@@ -494,7 +739,103 @@ class CommandCaptureHook {
         win_hwnd := 0
         ctrl_hwnd := 0
         try MouseGetPos(, , &win_hwnd, &ctrl_hwnd, 2)
+        pt := Buffer(8, 0)
+        if DllCall("GetCursorPos", "Ptr", pt) {
+            point_hwnd := DllCall("WindowFromPoint", "Int64", NumGet(pt, 0, "Int64"), "Ptr")
+            if point_hwnd {
+                cls := ""
+                try cls := WinGetClass(point_hwnd)
+                if (cls == "#32768")
+                    return point_hwnd
+            }
+        }
         return ctrl_hwnd ? ctrl_hwnd : win_hwnd
+    }
+
+    _DefaultFocusedInput() {
+        ctrl_hwnd := 0
+        try ctrl_hwnd := ControlGetFocus("A")
+        if !ctrl_hwnd
+            return ""
+        info := ""
+        try info := this._DefaultGetWindowInfo(ctrl_hwnd)
+        text := ""
+        try text := ControlGetText(ctrl_hwnd, "A")
+        catch {
+            try text := ControlGetText("", "ahk_id " ctrl_hwnd)
+        }
+        return Map(
+            "hwnd", ctrl_hwnd,
+            "root_hwnd", this._Pick(info, "root_hwnd", ctrl_hwnd),
+            "pid", this._Pick(info, "pid", 0),
+            "class", this._Pick(info, "class", ""),
+            "text", text
+        )
+    }
+
+    _DefaultMenuItemName(hwnd, idChild := 0, event := 0) {
+        if !hwnd
+            return ""
+        label := ""
+        if (idChild > 0) {
+            for id_obj in [0xFFFFFFFC, 0xFFFFFFFD] {
+                pacc := 0
+                var_child := Buffer(A_PtrSize == 8 ? 24 : 16, 0)
+                hr := -1
+                try hr := DllCall("oleacc\AccessibleObjectFromEvent"
+                    , "Ptr", hwnd
+                    , "UInt", id_obj
+                    , "UInt", idChild
+                    , "Ptr*", &pacc
+                    , "Ptr", var_child
+                    , "Int")
+                catch Error as e {
+                    this._last_error := e.Message
+                }
+                if (hr >= 0 && pacc) {
+                    label := this._ReadAccName(pacc, var_child)
+                    try ComCall(2, pacc)
+                }
+                if (label != "")
+                    break
+            }
+            return label
+        }
+        pt := Buffer(8, 0)
+        if DllCall("GetCursorPos", "Ptr", pt) {
+            pacc := 0
+            var_child := Buffer(A_PtrSize == 8 ? 24 : 16, 0)
+            hr := -1
+            try hr := DllCall("oleacc\AccessibleObjectFromPoint"
+                , "Int64", NumGet(pt, 0, "Int64")
+                , "Ptr*", &pacc
+                , "Ptr", var_child
+                , "Int")
+            catch Error as e {
+                this._last_error := e.Message
+            }
+            if (hr >= 0 && pacc) {
+                label := this._ReadAccName(pacc, var_child)
+                try ComCall(2, pacc)
+            }
+        }
+        return label
+    }
+
+    _ReadAccName(pacc, var_ptr) {
+        name_ptr := 0
+        hr := -1
+        try hr := ComCall(10, pacc, "Ptr", var_ptr, "Ptr*", &name_ptr, "Int")
+        catch Error as e {
+            this._last_error := e.Message
+            return ""
+        }
+        name := ""
+        if (hr >= 0 && name_ptr) {
+            try name := StrGet(name_ptr, "UTF-16")
+            try DllCall("oleaut32\SysFreeString", "Ptr", name_ptr)
+        }
+        return name
     }
 
     _DefaultIsCatia(hwnd) {
@@ -532,7 +873,7 @@ class CommandCaptureHook {
     }
 
     static WinEventIds() {
-        return [0x0003, 0x0010, 0x8002]
+        return [0x0003, 0x0006, 0x0007, 0x0010, 0x8002, 0x8005]
     }
 
     _DefaultWinEventInstall(cb) {

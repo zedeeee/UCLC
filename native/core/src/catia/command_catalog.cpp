@@ -54,6 +54,11 @@ constexpr const char* kSchemaSql =
     "  key TEXT PRIMARY KEY,"
     "  value TEXT NOT NULL"
     ");"
+    "CREATE TABLE IF NOT EXISTS catalog_files ("
+    "  path TEXT PRIMARY KEY,"
+    "  mtime_ns INTEGER NOT NULL,"
+    "  size INTEGER NOT NULL"
+    ");"
     "CREATE TABLE IF NOT EXISTS commands ("
     "  header_id TEXT PRIMARY KEY,"
     "  title_en TEXT NOT NULL DEFAULT '',"
@@ -966,6 +971,41 @@ yyjson_mut_val* BuildCommandJson(yyjson_mut_doc* doc, const CommandRecord& cmd) 
     return obj;
 }
 
+yyjson_mut_val* BuildScanResultJson(yyjson_mut_doc* doc, const ScanStats& stats) {
+    yyjson_mut_val* obj = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_bool(doc, obj, "ok", true);
+    yyjson_mut_obj_add_uint(doc, obj, "files_scanned", static_cast<std::uint64_t>(stats.files_scanned));
+    yyjson_mut_obj_add_uint(doc, obj, "commands_total", static_cast<std::uint64_t>(stats.commands_total));
+    yyjson_mut_obj_add_uint(doc, obj, "aliases_total", static_cast<std::uint64_t>(stats.aliases_total));
+    yyjson_mut_obj_add_uint(doc, obj, "shortcuts_total", static_cast<std::uint64_t>(stats.shortcuts_total));
+    yyjson_mut_obj_add_uint(doc, obj, "elapsed_ms", stats.elapsed_ms);
+    yyjson_mut_obj_add_bool(doc, obj, "auto_discovered", stats.auto_discovered);
+    yyjson_mut_obj_add_bool(doc, obj, "cache_hit", stats.cache_hit);
+    yyjson_mut_obj_add_val(doc, obj, "scanned_roots", BuildJsonStringArray(doc, stats.scanned_roots));
+    yyjson_mut_obj_add_val(doc, obj, "warnings", BuildJsonStringArray(doc, stats.warnings));
+    return obj;
+}
+
+void AddScanStatusCommonJson(
+    yyjson_mut_doc* doc,
+    yyjson_mut_val* obj,
+    const ScanProgressSnapshot& status
+) {
+    yyjson_mut_obj_add_uint(doc, obj, "job_id", status.job_id);
+    AddJsonStr(doc, obj, "state", status.state);
+    yyjson_mut_obj_add_bool(doc, obj, "running", status.running);
+    AddJsonStr(doc, obj, "phase", status.phase);
+    yyjson_mut_obj_add_uint(doc, obj, "files_scanned", static_cast<std::uint64_t>(status.files_scanned));
+    yyjson_mut_obj_add_uint(doc, obj, "files_total", static_cast<std::uint64_t>(status.files_total));
+    yyjson_mut_obj_add_uint(doc, obj, "elapsed_ms", status.elapsed_ms);
+    if (status.result.has_value()) {
+        yyjson_mut_obj_add_val(doc, obj, "result", BuildScanResultJson(doc, *status.result));
+    } else {
+        yyjson_mut_obj_add_val(doc, obj, "result", yyjson_mut_null(doc));
+    }
+    AddJsonStr(doc, obj, "error", status.error);
+}
+
 bool IsOptionalParamsValid(yyjson_val* params) noexcept {
     return params == nullptr || yyjson_is_null(params) || yyjson_is_obj(params) || yyjson_is_arr(params);
 }
@@ -1033,6 +1073,150 @@ bool ReadOptionalString(
         return false;
     }
     out.assign(yyjson_get_str(val), yyjson_get_len(val));
+    return true;
+}
+
+std::string NormalizePathKey(const std::string& utf8_path) {
+    std::string norm;
+    const std::filesystem::path path = PathFromUtf8(utf8_path);
+    if (!path.empty()) {
+        norm = WideToUtf8(path.lexically_normal().wstring());
+    }
+    if (norm.empty()) {
+        norm = utf8_path;
+    }
+    std::replace(norm.begin(), norm.end(), '\\', '/');
+    return ToLowerAscii(norm);
+}
+
+struct FileFingerprint {
+    std::int64_t mtime_ns = 0;
+    std::int64_t size = 0;
+};
+
+bool StatFileFingerprint(
+    const std::string& utf8_path,
+    FileFingerprint& out,
+    std::string& out_error
+) {
+    out = FileFingerprint{};
+    const std::filesystem::path path = PathFromUtf8(utf8_path);
+    if (path.empty()) {
+        out_error = "invalid UTF-8 path";
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::file_status status = std::filesystem::status(path, ec);
+    if (ec) {
+        out_error = ec.message();
+        return false;
+    }
+    if (!std::filesystem::exists(status)) {
+        out_error = "file does not exist";
+        return false;
+    }
+    if (!std::filesystem::is_regular_file(status)) {
+        out_error = "not a regular file";
+        return false;
+    }
+    const std::filesystem::file_time_type mtime = std::filesystem::last_write_time(path, ec);
+    if (ec) {
+        out_error = ec.message();
+        return false;
+    }
+    const std::uintmax_t size = std::filesystem::file_size(path, ec);
+    if (ec) {
+        out_error = ec.message();
+        return false;
+    }
+    out.mtime_ns = static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(mtime.time_since_epoch()).count()
+    );
+    out.size = static_cast<std::int64_t>(size);
+    return true;
+}
+
+std::string JoinSignatureList(const std::string& label, std::vector<std::string> values) {
+    for (std::string& value : values) {
+        value = NormalizePathKey(value);
+    }
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    std::string out = label + "=";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (i > 0u) {
+            out.push_back('\x1f');
+        }
+        out.append(values[i]);
+    }
+    out.push_back('\n');
+    return out;
+}
+
+std::string BuildScanSignature(
+    bool scan_dlls,
+    std::size_t max_dll_bytes,
+    const std::vector<std::string>& install_roots,
+    const std::vector<std::string>& msg_catalog_paths,
+    const std::vector<std::string>& dict_paths,
+    const std::vector<std::string>& settings_dirs,
+    const std::vector<std::string>& env_files
+) {
+    std::string out = "v1\n";
+    out += "scan_dlls=";
+    out.push_back(scan_dlls ? '1' : '0');
+    out.push_back('\n');
+    out += "max_dll_bytes=" + std::to_string(static_cast<std::uint64_t>(max_dll_bytes)) + "\n";
+    out += JoinSignatureList("install_roots", install_roots);
+    out += JoinSignatureList("msg_catalog_paths", msg_catalog_paths);
+    out += JoinSignatureList("dict_paths", dict_paths);
+    out += JoinSignatureList("settings_dirs", settings_dirs);
+    out += JoinSignatureList("env_files", env_files);
+    return out;
+}
+
+bool CatalogFilesMatchSnapshot(
+    sqlite3* db,
+    const std::map<std::string, FileFingerprint>& snapshot
+) {
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db, "SELECT path, mtime_ns, size FROM catalog_files;")) {
+        return false;
+    }
+    std::size_t row_count = 0u;
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        ++row_count;
+        const std::string path = ColText(stmt.get(), 0);
+        const sqlite3_int64 mtime_ns = sqlite3_column_int64(stmt.get(), 1);
+        const sqlite3_int64 size = sqlite3_column_int64(stmt.get(), 2);
+        const auto it = snapshot.find(path);
+        if (it == snapshot.end()) {
+            return false;
+        }
+        if (it->second.mtime_ns != static_cast<std::int64_t>(mtime_ns) ||
+            it->second.size != static_cast<std::int64_t>(size)) {
+            return false;
+        }
+    }
+    return row_count == snapshot.size();
+}
+
+bool ParseScanOptionsFromJson(yyjson_val* params, ScanOptions& opts, std::string& out_error) {
+    if (params == nullptr || yyjson_is_null(params)) {
+        return true;
+    }
+    if (!yyjson_is_obj(params)) {
+        out_error = "Invalid params: expected JSON object";
+        return false;
+    }
+    if (!ReadOptionalStringArray(params, "install_roots", opts.install_roots, out_error) ||
+        !ReadOptionalStringArray(params, "env_files", opts.env_files, out_error) ||
+        !ReadOptionalStringArray(params, "settings_dirs", opts.settings_dirs, out_error) ||
+        !ReadOptionalBool(params, "auto_discover", true, opts.auto_discover, out_error) ||
+        !ReadOptionalBool(params, "full_rebuild", false, opts.full_rebuild, out_error) ||
+        !ReadOptionalBool(params, "scan_dlls", true, opts.scan_dlls, out_error)) {
+        return false;
+    }
     return true;
 }
 
@@ -1959,6 +2143,16 @@ bool CommandCatalog::Open(std::string* out_error) {
 }
 
 void CommandCatalog::Close() {
+    std::thread to_join;
+    {
+        std::lock_guard<std::mutex> state_lock(scan_state_mutex_);
+        if (scan_thread_.joinable()) {
+            to_join = std::move(scan_thread_);
+        }
+    }
+    if (to_join.joinable()) {
+        to_join.join();
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (db_ != nullptr) {
         sqlite3_close(db_);
@@ -1967,8 +2161,97 @@ void CommandCatalog::Close() {
     open_ = false;
 }
 
+ScanProgressSnapshot CommandCatalog::BuildScanStatusLocked() const {
+    ScanProgressSnapshot status;
+    status.state = scan_state_;
+    status.running = scan_running_.load(std::memory_order_acquire);
+    status.job_id = scan_job_id_;
+    status.phase = scan_phase_;
+    status.files_scanned = scan_files_scanned_.load(std::memory_order_relaxed);
+    status.files_total = scan_files_total_.load(std::memory_order_relaxed);
+    status.result = scan_last_result_;
+    status.error = scan_last_error_;
+    if (status.running && status.job_id > 0u) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - scan_start_steady_
+        ).count();
+        status.elapsed_ms = elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0u;
+    } else if (status.result.has_value()) {
+        status.elapsed_ms = status.result->elapsed_ms;
+    } else if (status.job_id > 0u && status.state == "error") {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - scan_start_steady_
+        ).count();
+        status.elapsed_ms = elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0u;
+    } else {
+        status.elapsed_ms = 0u;
+    }
+    return status;
+}
+
+void CommandCatalog::ReportScanPhase(std::string phase) {
+    std::lock_guard<std::mutex> state_lock(scan_state_mutex_);
+    scan_phase_ = std::move(phase);
+}
+
+ScanProgressSnapshot CommandCatalog::GetScanStatus() const {
+    std::lock_guard<std::mutex> state_lock(scan_state_mutex_);
+    return BuildScanStatusLocked();
+}
+
+AsyncScanStartResult CommandCatalog::StartAsyncScan(const ScanOptions& opts) {
+    std::lock_guard<std::mutex> state_lock(scan_state_mutex_);
+    if (scan_running_.load(std::memory_order_acquire)) {
+        AsyncScanStartResult result;
+        result.started = false;
+        result.already_running = true;
+        result.status = BuildScanStatusLocked();
+        return result;
+    }
+    if (scan_thread_.joinable()) {
+        scan_thread_.join();
+    }
+
+    ++scan_job_id_;
+    scan_state_ = "running";
+    scan_phase_ = "discovering";
+    scan_last_error_.clear();
+    scan_last_result_.reset();
+    scan_start_steady_ = std::chrono::steady_clock::now();
+    scan_files_scanned_.store(0u, std::memory_order_relaxed);
+    scan_files_total_.store(0u, std::memory_order_relaxed);
+    scan_running_.store(true, std::memory_order_release);
+
+    scan_thread_ = std::thread([this, opts]() {
+        ScanStats stats;
+        std::string error;
+        const bool ok = Scan(opts, &stats, &error);
+        std::lock_guard<std::mutex> finish_lock(scan_state_mutex_);
+        if (ok) {
+            scan_state_ = "done";
+            scan_phase_ = "done";
+            scan_last_result_ = std::move(stats);
+        } else {
+            scan_state_ = "error";
+            scan_phase_ = "error";
+            scan_last_error_ = error.empty() ? std::string("catalog scan failed") : std::move(error);
+            scan_last_result_.reset();
+        }
+        scan_running_.store(false, std::memory_order_release);
+    });
+
+    AsyncScanStartResult result;
+    result.started = true;
+    result.already_running = false;
+    result.status = BuildScanStatusLocked();
+    return result;
+}
+
 bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::string* out_error) {
     const auto start_time = std::chrono::steady_clock::now();
+    scan_files_scanned_.store(0u, std::memory_order_relaxed);
+    scan_files_total_.store(0u, std::memory_order_relaxed);
+    ReportScanPhase("discovering");
 
     const bool run_auto_discovery =
         opts.auto_discover && opts.install_roots.empty() && opts.env_files.empty();
@@ -1983,6 +2266,7 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (!open_ || db_ == nullptr) {
+        ReportScanPhase("error");
         SetError(out_error, "Catalog is not open");
         return false;
     }
@@ -1992,16 +2276,35 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
     std::vector<std::string> msg_catalog_paths;
     std::vector<std::string> dict_paths;
     std::vector<std::string> settings_dirs = opts.settings_dirs;
+    std::map<std::string, FileFingerprint> snapshot_files;
+    std::vector<std::string> env_file_signature_paths;
+    std::set<std::string> seen_env_signature;
+
+    auto record_env_signature = [&](const std::string& env_file) {
+        const std::string key = NormalizePathKey(env_file);
+        if (seen_env_signature.insert(key).second) {
+            env_file_signature_paths.push_back(key);
+        }
+    };
 
     auto process_env_file = [&](const std::string& raw_env_file) {
         const std::string env_file = TrimCopy(raw_env_file);
         if (env_file.empty()) {
             return;
         }
+        record_env_signature(env_file);
         if (IsCatiaDocumentationPath(env_file)) {
             stats.warnings.push_back("Skipped documentation path (compliance): " + env_file);
             return;
         }
+        FileFingerprint fingerprint;
+        std::string stat_error;
+        if (!StatFileFingerprint(env_file, fingerprint, stat_error)) {
+            stats.warnings.push_back("Skipped env file '" + env_file + "': " + stat_error);
+            return;
+        }
+        snapshot_files.emplace(NormalizePathKey(env_file), fingerprint);
+        scan_files_total_.store(snapshot_files.size(), std::memory_order_relaxed);
         std::vector<std::uint8_t> bytes;
         std::string read_error;
         if (!ReadFileBytes(env_file, kMaxTextFileBytes, bytes, &read_error)) {
@@ -2009,6 +2312,7 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
             return;
         }
         ++stats.files_scanned;
+        scan_files_scanned_.store(stats.files_scanned, std::memory_order_relaxed);
         std::string_view raw;
         if (!bytes.empty()) {
             raw = std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -2086,6 +2390,9 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
     drop_documentation_paths(dict_paths);
     drop_documentation_paths(settings_dirs);
 
+    ReportScanPhase("enumerating");
+    scan_files_total_.store(snapshot_files.size(), std::memory_order_relaxed);
+
     AggMap agg;
     std::vector<std::tuple<std::string, std::string, std::string>> shortcuts;
     std::set<std::tuple<std::string, std::string, std::string>> seen_shortcuts;
@@ -2108,9 +2415,6 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
             if (!opts.scan_dlls || !IsCodeBinDllPath(path_utf8)) {
                 return;
             }
-        }
-        if (!seen_files.insert(ToLowerAscii(path_utf8)).second) {
-            return;
         }
 
         std::vector<std::uint8_t> bytes;
@@ -2192,6 +2496,31 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         }
     };
 
+    std::vector<std::string> candidate_files;
+
+    auto consider_candidate = [&](const std::string& path_utf8) {
+        const std::string file_name = FileNameFromPath(path_utf8);
+        const std::string lower_name = ToLowerAscii(file_name);
+        const bool is_catnls = EndsWith(lower_name, ".catnls");
+        const bool is_catrsc = EndsWith(lower_name, ".catrsc");
+        const bool is_dic = EndsWith(lower_name, ".dic");
+        const bool is_settings = EndsWith(lower_name, ".catsettings");
+        const bool is_dll = EndsWith(lower_name, ".dll");
+        if (!is_catnls && !is_catrsc && !is_dic && !is_settings && !is_dll) {
+            return;
+        }
+        if (is_dll) {
+            if (!opts.scan_dlls || !IsCodeBinDllPath(path_utf8)) {
+                return;
+            }
+        }
+        if (!seen_files.insert(ToLowerAscii(path_utf8)).second) {
+            return;
+        }
+        candidate_files.push_back(path_utf8);
+        scan_files_total_.fetch_add(1u, std::memory_order_relaxed);
+    };
+
     auto scan_root = [&](const std::string& root) {
         if (root.empty()) {
             return;
@@ -2258,7 +2587,7 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
                 if (it->is_regular_file(entry_ec) && !entry_ec) {
                     const std::string file_utf8 = WideToUtf8(it->path().wstring());
                     if (!file_utf8.empty()) {
-                        process_file(file_utf8);
+                        consider_candidate(file_utf8);
                     }
                 }
                 it.increment(walk_ec);
@@ -2307,6 +2636,58 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         scan_root(root);
     }
 
+    std::vector<std::string> readable_candidates;
+    readable_candidates.reserve(candidate_files.size());
+    for (const std::string& candidate : candidate_files) {
+        FileFingerprint fingerprint;
+        std::string stat_error;
+        if (!StatFileFingerprint(candidate, fingerprint, stat_error)) {
+            stats.warnings.push_back("Skipped file '" + candidate + "': " + stat_error);
+            continue;
+        }
+        snapshot_files.emplace(NormalizePathKey(candidate), fingerprint);
+        readable_candidates.push_back(candidate);
+    }
+    scan_files_total_.store(snapshot_files.size(), std::memory_order_relaxed);
+
+    const std::string scan_signature = BuildScanSignature(
+        opts.scan_dlls,
+        opts.max_dll_bytes,
+        install_roots,
+        msg_catalog_paths,
+        dict_paths,
+        settings_dirs,
+        env_file_signature_paths
+    );
+
+    if (!opts.full_rebuild &&
+        QueryCount(db_, "SELECT COUNT(*) FROM commands;") > 0u &&
+        QueryMeta(db_, "scan_signature") == scan_signature &&
+        CatalogFilesMatchSnapshot(db_, snapshot_files)) {
+        stats.cache_hit = true;
+        stats.files_scanned = 0u;
+        scan_files_scanned_.store(0u, std::memory_order_relaxed);
+        stats.commands_total = QueryCount(db_, "SELECT COUNT(*) FROM commands;");
+        stats.aliases_total = QueryCount(db_, "SELECT COUNT(*) FROM command_aliases;");
+        stats.shortcuts_total = QueryCount(db_, "SELECT COUNT(*) FROM user_shortcuts;");
+        ReportScanPhase("done");
+        const auto end_time = std::chrono::steady_clock::now();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
+        stats.elapsed_ms = elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0u;
+        if (out_stats != nullptr) {
+            *out_stats = std::move(stats);
+        }
+        return true;
+    }
+
+    ReportScanPhase("scanning");
+    for (const std::string& candidate : readable_candidates) {
+        process_file(candidate);
+        scan_files_scanned_.store(stats.files_scanned, std::memory_order_relaxed);
+    }
+
+    ReportScanPhase("committing");
+
     const std::string last_scan_utc = NowUtcIso8601();
     std::string install_roots_joined;
     for (std::size_t i = 0; i < install_roots.size(); ++i) {
@@ -2318,19 +2699,18 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
 
     std::string tx_error;
     if (!ExecSql(db_, "BEGIN IMMEDIATE;", &tx_error)) {
+        ReportScanPhase("error");
         SetError(out_error, "Failed to begin catalog transaction: " + tx_error);
         return false;
     }
 
     bool tx_ok = true;
     {
-        if (opts.full_rebuild) {
-            if (!ExecSql(
-                    db_,
-                    "DELETE FROM commands; DELETE FROM command_aliases; DELETE FROM user_shortcuts; DELETE FROM commands_fts;",
-                    &tx_error)) {
-                tx_ok = false;
-            }
+        if (!ExecSql(
+                db_,
+                "DELETE FROM commands; DELETE FROM command_aliases; DELETE FROM user_shortcuts; DELETE FROM commands_fts;",
+                &tx_error)) {
+            tx_ok = false;
         }
 
         SqliteStmt command_stmt;
@@ -2411,13 +2791,42 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
             tx_ok = false;
         }
 
+        if (tx_ok && !ExecSql(db_, "DELETE FROM catalog_files;", &tx_error)) {
+            tx_ok = false;
+        }
+        SqliteStmt files_stmt;
+        if (tx_ok &&
+            !files_stmt.Prepare(
+                db_,
+                "INSERT INTO catalog_files(path, mtime_ns, size) VALUES(?, ?, ?);",
+                &tx_error
+            )) {
+            tx_ok = false;
+        }
+        if (tx_ok) {
+            for (const auto& kv : snapshot_files) {
+                sqlite3_stmt* stmt = files_stmt.get();
+                sqlite3_reset(stmt);
+                sqlite3_clear_bindings(stmt);
+                BindText(stmt, 1, kv.first);
+                sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(kv.second.mtime_ns));
+                sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(kv.second.size));
+                if (sqlite3_step(stmt) != SQLITE_DONE) {
+                    tx_error = sqlite3_errmsg(db_);
+                    tx_ok = false;
+                    break;
+                }
+            }
+        }
+
         SqliteStmt meta_stmt;
         if (tx_ok && !meta_stmt.Prepare(db_, kUpsertMetaSql, &tx_error)) {
             tx_ok = false;
         }
         if (tx_ok) {
             if (!WriteMeta(meta_stmt.get(), "last_scan_utc", last_scan_utc) ||
-                !WriteMeta(meta_stmt.get(), "install_roots", install_roots_joined)) {
+                !WriteMeta(meta_stmt.get(), "install_roots", install_roots_joined) ||
+                !WriteMeta(meta_stmt.get(), "scan_signature", scan_signature)) {
                 tx_error = sqlite3_errmsg(db_);
                 tx_ok = false;
             }
@@ -2432,15 +2841,18 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
 
     if (!tx_ok) {
         ExecSql(db_, "ROLLBACK;");
+        ReportScanPhase("error");
         SetError(out_error, "Catalog scan failed: " + tx_error);
         return false;
     }
     if (!ExecSql(db_, "COMMIT;", &tx_error)) {
         ExecSql(db_, "ROLLBACK;");
+        ReportScanPhase("error");
         SetError(out_error, "Failed to commit catalog scan: " + tx_error);
         return false;
     }
 
+    ReportScanPhase("done");
     const auto end_time = std::chrono::steady_clock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
     stats.elapsed_ms = elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0u;
@@ -2795,21 +3207,10 @@ void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalo
         [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
             rpc::MethodResponse resp;
             ScanOptions opts;
-            if (params != nullptr && !yyjson_is_null(params)) {
-                if (!yyjson_is_obj(params)) {
-                    resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected JSON object"};
-                    return resp;
-                }
-                std::string param_error;
-                if (!ReadOptionalStringArray(params, "install_roots", opts.install_roots, param_error) ||
-                    !ReadOptionalStringArray(params, "env_files", opts.env_files, param_error) ||
-                    !ReadOptionalStringArray(params, "settings_dirs", opts.settings_dirs, param_error) ||
-                    !ReadOptionalBool(params, "auto_discover", true, opts.auto_discover, param_error) ||
-                    !ReadOptionalBool(params, "full_rebuild", false, opts.full_rebuild, param_error) ||
-                    !ReadOptionalBool(params, "scan_dlls", true, opts.scan_dlls, param_error)) {
-                    resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
-                    return resp;
-                }
+            std::string param_error;
+            if (!ParseScanOptionsFromJson(params, opts, param_error)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                return resp;
             }
             ScanStats stats;
             std::string scan_error;
@@ -2820,16 +3221,42 @@ void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalo
                 };
                 return resp;
             }
+            resp.result = BuildScanResultJson(out_doc, stats);
+            return resp;
+        }
+    );
+
+    dispatcher.RegisterMethod(
+        "catalog.scan_start",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            ScanOptions opts;
+            std::string param_error;
+            if (!ParseScanOptionsFromJson(params, opts, param_error)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                return resp;
+            }
+            const AsyncScanStartResult started = catalog.StartAsyncScan(opts);
             yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
-            yyjson_mut_obj_add_bool(out_doc, obj, "ok", true);
-            yyjson_mut_obj_add_uint(out_doc, obj, "files_scanned", static_cast<std::uint64_t>(stats.files_scanned));
-            yyjson_mut_obj_add_uint(out_doc, obj, "commands_total", static_cast<std::uint64_t>(stats.commands_total));
-            yyjson_mut_obj_add_uint(out_doc, obj, "aliases_total", static_cast<std::uint64_t>(stats.aliases_total));
-            yyjson_mut_obj_add_uint(out_doc, obj, "shortcuts_total", static_cast<std::uint64_t>(stats.shortcuts_total));
-            yyjson_mut_obj_add_uint(out_doc, obj, "elapsed_ms", stats.elapsed_ms);
-            yyjson_mut_obj_add_bool(out_doc, obj, "auto_discovered", stats.auto_discovered);
-            yyjson_mut_obj_add_val(out_doc, obj, "scanned_roots", BuildJsonStringArray(out_doc, stats.scanned_roots));
-            yyjson_mut_obj_add_val(out_doc, obj, "warnings", BuildJsonStringArray(out_doc, stats.warnings));
+            yyjson_mut_obj_add_bool(out_doc, obj, "started", started.started);
+            yyjson_mut_obj_add_bool(out_doc, obj, "already_running", started.already_running);
+            AddScanStatusCommonJson(out_doc, obj, started.status);
+            resp.result = obj;
+            return resp;
+        }
+    );
+
+    dispatcher.RegisterMethod(
+        "catalog.scan_status",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            if (!IsOptionalParamsValid(params)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected object, array, or null"};
+                return resp;
+            }
+            const ScanProgressSnapshot status = catalog.GetScanStatus();
+            yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+            AddScanStatusCommonJson(out_doc, obj, status);
             resp.result = obj;
             return resp;
         }

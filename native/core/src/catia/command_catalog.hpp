@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -7,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "../json_rpc.hpp"
@@ -67,8 +70,27 @@ struct ScanStats {
     std::size_t shortcuts_total = 0;
     std::uint64_t elapsed_ms = 0;
     bool auto_discovered = false;
+    bool cache_hit = false;
     std::vector<std::string> scanned_roots;
     std::vector<std::string> warnings;
+};
+
+struct ScanProgressSnapshot {
+    std::string state = "idle";
+    bool running = false;
+    std::uint64_t job_id = 0;
+    std::string phase = "idle";
+    std::size_t files_scanned = 0;
+    std::size_t files_total = 0;
+    std::uint64_t elapsed_ms = 0;
+    std::optional<ScanStats> result;
+    std::string error;
+};
+
+struct AsyncScanStartResult {
+    bool started = false;
+    bool already_running = false;
+    ScanProgressSnapshot status;
 };
 
 struct CatalogStatus {
@@ -155,6 +177,9 @@ public:
 
     bool Scan(const ScanOptions& opts, ScanStats* out_stats = nullptr, std::string* out_error = nullptr);
 
+    AsyncScanStartResult StartAsyncScan(const ScanOptions& opts);
+    ScanProgressSnapshot GetScanStatus() const;
+
     std::optional<CommandRecord> GetByHeaderId(std::string_view header_id) const;
 
     std::vector<SearchHit> Search(
@@ -173,13 +198,28 @@ public:
     CatalogStatus GetStatus() const;
 
 private:
+    ScanProgressSnapshot BuildScanStatusLocked() const;
+    void ReportScanPhase(std::string phase);
+
     std::string db_path_;
     mutable std::mutex mutex_;
     sqlite3* db_ = nullptr;
     bool open_ = false;
+
+    mutable std::mutex scan_state_mutex_;
+    std::thread scan_thread_;
+    std::atomic<bool> scan_running_{false};
+    std::atomic<std::size_t> scan_files_scanned_{0};
+    std::atomic<std::size_t> scan_files_total_{0};
+    std::uint64_t scan_job_id_ = 0;
+    std::string scan_state_ = "idle";
+    std::string scan_phase_ = "idle";
+    std::chrono::steady_clock::time_point scan_start_steady_{};
+    std::optional<ScanStats> scan_last_result_;
+    std::string scan_last_error_;
 };
 
-// Registers catalog.status / catalog.scan / catalog.search / catalog.get / catalog.list.
+// Registers catalog.status/scan/scan_start/scan_status/search/get/list.
 void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalog& catalog);
 
 } // namespace uclc::catia

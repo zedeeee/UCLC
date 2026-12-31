@@ -79,8 +79,10 @@ class SubprocessHost {
             if (this._edge_pid > 0) {
                 if ProcessExist(this._edge_pid) {
                     this._RequestEdgeShutdown(this._edge_pid, 1500)
-                    if ProcessExist(this._edge_pid)
+                    if ProcessExist(this._edge_pid) {
                         this._Log("Edge 子进程未在 1500ms 内退出，保留 PID=" . this._edge_pid)
+                        return
+                    }
                 }
                 this._edge_pid := 0
             }
@@ -166,7 +168,8 @@ class SubprocessHost {
     }
 
     static _Log(msg) {
-        try Logger.info("[SubprocessHost] " . msg)
+        if IsSet(Logger)
+            try Logger.info("[SubprocessHost] " . msg)
     }
 }
 

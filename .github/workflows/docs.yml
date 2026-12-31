@@ -3,7 +3,7 @@ name: Docs
 on:
   push:
     branches:
-      - 'v3-dev'
+      - 'dev'
     paths:
       - 'docs/**'
       - 'pic/**'
@@ -51,7 +51,7 @@ jobs:
           path: docs/.vitepress/dist
 
   deploy:
-    if: github.ref == 'refs/heads/v3-dev'
+    if: github.ref == 'refs/heads/dev'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

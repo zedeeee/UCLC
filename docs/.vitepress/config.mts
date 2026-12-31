@@ -69,7 +69,7 @@ export default defineConfig({
       { icon: 'github', link: 'https://github.com/zedeeee/UCLC' }
     ],
     editLink: {
-      pattern: 'https://github.com/zedeeee/UCLC/edit/v3-dev/docs/:path',
+      pattern: 'https://github.com/zedeeee/UCLC/edit/dev/docs/:path',
       text: '在 GitHub 上编辑此页'
     },
     search: {

@@ -118,7 +118,7 @@ function Resolve-ReleaseMeta {
             }
 
             if (-not [string]::IsNullOrEmpty($latestSha) -and $latestSha -eq $headSha) {
-                Write-Host "[SKIP] v3-dev HEAD $headSha already published as auto dev pre-release '$latestTag'."
+                Write-Host "[SKIP] dev HEAD $headSha already published as auto dev pre-release '$latestTag'."
                 Write-MetaOutput -ShouldRun 'false' -Mode 'auto-dev' -Version ''
                 return
             }
@@ -163,8 +163,8 @@ function Resolve-ReleaseMeta {
         }
         $version = "v$nextMinor-0.dev.$ahead.g$sha7"
 
-        if ($env:GITHUB_REF -ne 'refs/heads/v3-dev') {
-            Write-Host "[INFO] Dry-run auto-dev mode on non-v3-dev ref '$env:GITHUB_REF'; publish and cleanup will be skipped."
+        if ($env:GITHUB_REF -ne 'refs/heads/dev') {
+            Write-Host "[INFO] Dry-run auto-dev mode on non-dev ref '$env:GITHUB_REF'; publish and cleanup will be skipped."
         }
         $shouldRun = 'true'
     } else {

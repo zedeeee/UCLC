@@ -698,3 +698,33 @@ TEST_CASE("command_capture: JSON-RPC endpoints capture.start/stop/status/ingest_
         CHECK(yyjson_arr_size(yyjson_obj_get(result, "events")) == 0u);
     }
 }
+
+TEST_CASE("command_capture: click after dialog open preserves pending dialog evidence") {
+    CommandCaptureEngine engine;
+    engine.Start();
+
+    CHECK(engine.IngestSignal(MakeSignal(SignalKind::DialogOpen, 1000, 100, "DialogTitle")));
+    CHECK(engine.GetStatus().has_pending);
+
+    CHECK(engine.IngestSignal(MakeSignal(SignalKind::Click, 1050, 100)));
+    CaptureStatus after_click = engine.GetStatus();
+    CHECK(after_click.pending_cancelled == 0u);
+    CHECK(after_click.has_pending);
+
+    CHECK(engine.Tick(1179) == 0u);
+    CHECK(engine.Tick(1180) == 1u);
+
+    const auto events = engine.Poll(0, 64, 1180);
+    REQUIRE(events.size() == 1u);
+    CHECK(events[0].timestamp_ms == 1000u);
+    CHECK(events[0].pid == 100u);
+    CHECK(events[0].primary_source == "dialog_title");
+    CHECK(events[0].raw_label == "DialogTitle");
+    CHECK(events[0].confidence == doctest::Approx(0.85).epsilon(0.0001));
+    CHECK(ContainsSource(events[0], "dialog_title"));
+    CHECK(ContainsSource(events[0], "click"));
+
+    const CaptureStatus status = engine.GetStatus();
+    CHECK(status.events_emitted == 1u);
+    CHECK(status.pending_cancelled == 0u);
+}

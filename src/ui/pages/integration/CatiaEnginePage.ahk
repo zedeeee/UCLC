@@ -165,12 +165,27 @@ class CatiaEnginePage extends ISettingsPage {
         if (!IsObject(intel) || !HasMethod(intel, "CatiaConfigure"))
             return false
         try {
+            dll_path := ""
+            timeout_ms := 1500
+            fail_cooldown_ms := 2000
+            try {
+                if IsSet(CATIAConnector) {
+                    if CATIAConnector.HasMethod("_resolve_dll_path")
+                        dll_path := String(CATIAConnector._resolve_dll_path())
+                    timeout_ms := Integer(CATIAConnector.default_timeout_ms)
+                    fail_cooldown_ms := Integer(CATIAConnector.fail_cooldown_ms)
+                }
+            } catch {
+            }
             use_com_workbench := (AppSettings.CATIA_Engine_Mode == "com_bifrost" || AppSettings.CATIA_COM_Workbench) ? true : false
             res := intel.CatiaConfigure(Map(
                 "mode", AppSettings.CATIA_Engine_Mode,
                 "use_com_workbench", use_com_workbench,
+                "bifrost_dll_path", dll_path,
                 "bifrost_module", AppSettings.CATIA_Bifrost_Module,
-                "bifrost_symbol", AppSettings.CATIA_Bifrost_Symbol
+                "bifrost_symbol", AppSettings.CATIA_Bifrost_Symbol,
+                "timeout_ms", timeout_ms,
+                "fail_cooldown_ms", fail_cooldown_ms
             ))
             if (!IsObject(res) || !this._ReadField(res, "ok", false))
                 return false

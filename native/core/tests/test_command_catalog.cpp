@@ -1916,6 +1916,331 @@ TEST_CASE("command_catalog: async scan_start and scan_status lifecycle") {
     CHECK(done.result->commands_total == 7u);
 }
 
+TEST_CASE("command_catalog: ParseCatEnvText expands CSIDL_* tokens case-insensitively") {
+    using uclc::catia::ParseCatEnvText;
+
+    const auto get_env = [](const wchar_t* name) -> std::wstring {
+        const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+        if (needed == 0) {
+            return {};
+        }
+        std::wstring buffer(static_cast<std::size_t>(needed), L'\0');
+        const DWORD written = GetEnvironmentVariableW(name, buffer.data(), needed);
+        if (written == 0 || written >= needed) {
+            return {};
+        }
+        buffer.resize(static_cast<std::size_t>(written));
+        return buffer;
+    };
+    const auto set_env = [](const wchar_t* name, const std::wstring& value) {
+        SetEnvironmentVariableW(name, value.empty() ? nullptr : value.c_str());
+    };
+
+    const std::wstring saved_appdata = get_env(L"APPDATA");
+    const std::wstring saved_local_appdata = get_env(L"LOCALAPPDATA");
+    const std::wstring saved_program_data = get_env(L"ProgramData");
+    const std::wstring saved_user_profile = get_env(L"USERPROFILE");
+
+    set_env(L"APPDATA", L"C:\\UclcTest\\Roaming");
+    set_env(L"LOCALAPPDATA", L"C:\\UclcTest\\Local");
+    set_env(L"ProgramData", L"C:\\UclcTest\\ProgramData");
+    set_env(L"USERPROFILE", L"C:\\UclcTest\\Profile");
+
+    const std::string env_text =
+        "CATUserSettingPath=CSIDL_APPDATA\\DassaultSystemes\\CATSettings\n"
+        "CATMsgCatalogPath=csidl_local_appdata\\DS\\msg\n"
+        "CATDictionaryPath=CSIDL_PERSONAL\\dict\n"
+        "CATInstallPath=CSIDL_COMMON_APPDATA\\DS\\win_b64\n";
+
+    const uclc::catia::CatEnvPaths paths = ParseCatEnvText(env_text);
+    REQUIRE(paths.user_setting_paths.size() == 1u);
+    CHECK(paths.user_setting_paths[0] == "C:\\UclcTest\\Roaming\\DassaultSystemes\\CATSettings");
+    REQUIRE(paths.msg_catalog_paths.size() == 1u);
+    CHECK(paths.msg_catalog_paths[0] == "C:\\UclcTest\\Local\\DS\\msg");
+    REQUIRE(paths.dict_paths.size() == 1u);
+    CHECK(paths.dict_paths[0] == "C:\\UclcTest\\Profile\\Documents\\dict");
+    REQUIRE(paths.install_roots.size() == 1u);
+    CHECK(paths.install_roots[0] == "C:\\UclcTest\\ProgramData\\DS\\win_b64");
+
+    set_env(L"APPDATA", L"");
+    const uclc::catia::CatEnvPaths untouched =
+        ParseCatEnvText("CATUserSettingPath=CSIDL_APPDATA\\DassaultSystemes\\CATSettings\n");
+    REQUIRE(untouched.user_setting_paths.size() == 1u);
+    CHECK(untouched.user_setting_paths[0] == "CSIDL_APPDATA\\DassaultSystemes\\CATSettings");
+
+    set_env(L"APPDATA", saved_appdata);
+    set_env(L"LOCALAPPDATA", saved_local_appdata);
+    set_env(L"ProgramData", saved_program_data);
+    set_env(L"USERPROFILE", saved_user_profile);
+}
+
+TEST_CASE("command_catalog: DiscoverLocalCatiaSources populates settings_dirs for existing dirs") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path settings = temp.path / L"CATSettings";
+    std::error_code ec;
+    std::filesystem::create_directories(settings, ec);
+
+    DiscoverySources sources;
+    const std::string existing = WideToUtf8Test(settings.wstring());
+    const std::string missing = WideToUtf8Test((temp.path / L"NoSuchCATSettings").wstring());
+    sources.settings_dirs = {existing, missing};
+
+    ScanOptions out;
+    std::vector<std::string> warnings;
+    DiscoverLocalCatiaSources(sources, out, warnings);
+    REQUIRE(out.settings_dirs.size() == 1u);
+    CHECK(out.settings_dirs[0] == existing);
+    CHECK(out.install_roots.empty());
+    CHECK(out.env_files.empty());
+    CHECK(warnings.empty());
+}
+
+TEST_CASE("command_catalog: ListShortcuts merges user and default shortcuts with dedup") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+    const std::filesystem::path en =
+        temp.path / L"install" / L"win_b64" / L"resources" / L"msgcatalog" / L"English";
+    WriteBytes(
+        en / L"PartDesign.CATRsc",
+        "CATPocketHdr.Accelerator = \"Ctrl+P\";\n"
+    );
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+
+    std::size_t total = 0u;
+    std::size_t user_count = 0u;
+    std::size_t default_count = 0u;
+    const auto all = catalog.ListShortcuts("all", 500, 0, &total, &user_count, &default_count);
+    CHECK(total == 3u);
+    CHECK(user_count == 2u);
+    CHECK(default_count == 1u);
+    REQUIRE(all.size() == 3u);
+    CHECK(all[0].header_id == "CATPadHdr");
+    CHECK(all[0].accelerator == "Ctrl+U");
+    CHECK(all[0].source == "user");
+    CHECK_FALSE(all[0].source_file.empty());
+    CHECK(all[0].title_zh == "拉伸凸台");
+    CHECK(all[0].title_en == "Pad");
+    CHECK(all[0].workbench_id == "PartDesign");
+    CHECK(all[1].header_id == "CATSketchHdr");
+    CHECK(all[1].accelerator == "Ctrl+Shift+S");
+    CHECK(all[1].source == "user");
+    CHECK(all[1].title_en == "Sketch");
+    CHECK(all[1].workbench_id == "Sketcher");
+    CHECK(all[2].header_id == "CATPocketHdr");
+    CHECK(all[2].accelerator == "Ctrl+P");
+    CHECK(all[2].source == "default");
+    CHECK_FALSE(all[2].source_file.empty());
+    CHECK(all[2].title_zh == "凹槽");
+    CHECK(all[2].title_en == "Pocket");
+    CHECK(all[2].workbench_id == "PartDesign");
+
+    std::size_t filtered_total = 0u;
+    std::size_t filtered_user = 0u;
+    std::size_t filtered_default = 0u;
+    const auto users = catalog.ListShortcuts("user", 500, 0, &filtered_total, &filtered_user, &filtered_default);
+    CHECK(filtered_total == 2u);
+    CHECK(filtered_user == 2u);
+    CHECK(filtered_default == 1u);
+    REQUIRE(users.size() == 2u);
+    CHECK(users[0].source == "user");
+    CHECK(users[1].source == "user");
+
+    const auto defaults = catalog.ListShortcuts("default", 500, 0, &filtered_total, &filtered_user, &filtered_default);
+    CHECK(filtered_total == 1u);
+    CHECK(filtered_user == 2u);
+    CHECK(filtered_default == 1u);
+    REQUIRE(defaults.size() == 1u);
+    CHECK(defaults[0].header_id == "CATPocketHdr");
+    CHECK(defaults[0].source == "default");
+
+    const auto page = catalog.ListShortcuts("all", 1, 1, &total, &user_count, &default_count);
+    CHECK(total == 3u);
+    REQUIRE(page.size() == 1u);
+    CHECK(page[0].header_id == "CATSketchHdr");
+
+    const auto clamped = catalog.ListShortcuts("all", 0, 0, &total, &user_count, &default_count);
+    CHECK(total == 3u);
+    CHECK(clamped.size() == 1u);
+}
+
+TEST_CASE("command_catalog: JSON-RPC catalog.shortcuts filtering, pagination, validation") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+    const std::filesystem::path en =
+        temp.path / L"install" / L"win_b64" / L"resources" / L"msgcatalog" / L"English";
+    WriteBytes(
+        en / L"PartDesign.CATRsc",
+        "CATPocketHdr.Accelerator = \"Ctrl+P\";\n"
+    );
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = false;
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+
+    uclc::rpc::RuntimeInfo info;
+    info.pid = 4646u;
+    info.parent_pid = 1441u;
+    uclc::rpc::JsonRpcDispatcher dispatcher(std::move(info));
+    RegisterCatalogRpcMethods(dispatcher, catalog);
+
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.shortcuts","params":{},"id":1})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 3u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "user_count")) == 2u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "default_count")) == 1u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "offset")) == 0u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "limit")) == 500u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        REQUIRE(yyjson_arr_size(items) == 3u);
+        yyjson_val* first = yyjson_arr_get(items, 0);
+        REQUIRE(yyjson_is_obj(first));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "header_id"))) == "CATPadHdr");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "accelerator"))) == "Ctrl+U");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "source"))) == "user");
+        CHECK(yyjson_is_str(yyjson_obj_get(first, "source_file")));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "title_zh"))) == "拉伸凸台");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "title_en"))) == "Pad");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(first, "workbench_id"))) == "PartDesign");
+        yyjson_val* third = yyjson_arr_get(items, 2);
+        REQUIRE(yyjson_is_obj(third));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(third, "header_id"))) == "CATPocketHdr");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(third, "source"))) == "default");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(third, "accelerator"))) == "Ctrl+P");
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.shortcuts","params":{"source":"user"},"id":2})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 2u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "user_count")) == 2u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "default_count")) == 1u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        REQUIRE(yyjson_arr_size(items) == 2u);
+        for (std::size_t i = 0; i < 2u; ++i) {
+            yyjson_val* item = yyjson_arr_get(items, i);
+            REQUIRE(yyjson_is_obj(item));
+            CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(item, "source"))) == "user");
+        }
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.shortcuts","params":{"source":"default"},"id":3})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 1u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "user_count")) == 2u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "default_count")) == 1u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        REQUIRE(yyjson_arr_size(items) == 1u);
+        yyjson_val* item = yyjson_arr_get(items, 0);
+        REQUIRE(yyjson_is_obj(item));
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(item, "header_id"))) == "CATPocketHdr");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(item, "source"))) == "default");
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.shortcuts","params":{"source":"all","limit":2,"offset":1},"id":4})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* result = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 3u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "offset")) == 1u);
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "limit")) == 2u);
+        yyjson_val* items = yyjson_obj_get(result, "items");
+        REQUIRE(yyjson_is_arr(items));
+        REQUIRE(yyjson_arr_size(items) == 2u);
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(yyjson_arr_get(items, 0), "header_id"))) == "CATSketchHdr");
+        CHECK(std::string_view(yyjson_get_str(yyjson_obj_get(yyjson_arr_get(items, 1), "header_id"))) == "CATPocketHdr");
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.shortcuts","params":{"source":""},"id":5})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 3u);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.shortcuts","params":{"source":"bogus"},"id":6})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* err = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "error");
+        REQUIRE(yyjson_is_obj(err));
+        CHECK(yyjson_get_int(yyjson_obj_get(err, "code")) == uclc::rpc::kInvalidParams);
+    }
+    {
+        const auto res = dispatcher.Dispatch(
+            R"({"jsonrpc":"2.0","method":"catalog.shortcuts","params":null,"id":7})"
+        );
+        REQUIRE(res.response_json.has_value());
+        const auto doc = ParseJson(*res.response_json);
+        REQUIRE(doc != nullptr);
+        yyjson_val* root = yyjson_doc_get_root(doc.get());
+        CHECK(yyjson_obj_get(root, "error") == nullptr);
+        yyjson_val* result = yyjson_obj_get(root, "result");
+        REQUIRE(yyjson_is_obj(result));
+        CHECK(yyjson_get_uint(yyjson_obj_get(result, "total")) == 3u);
+    }
+}
+
 TEST_CASE("command_catalog: Close during and after async scan does not deadlock") {
     using namespace uclc::catia;
 

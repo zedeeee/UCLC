@@ -44,11 +44,22 @@ struct CatalogListResult {
     std::vector<CommandRecord> items;
 };
 
+struct CatalogShortcutRecord {
+    std::string header_id;
+    std::string accelerator;
+    std::string source;       // "user" or "default"
+    std::string source_file;
+    std::string title_zh;
+    std::string title_en;
+    std::string workbench_id;
+};
+
 // Candidate local sources for CATIA discovery, collected from the OS or injected by tests.
 struct DiscoverySources {
     std::vector<std::string> catia_exe_paths;
     std::vector<std::string> catenv_dirs;
     std::vector<std::string> program_files_dirs;
+    std::vector<std::string> settings_dirs;
 };
 
 struct ScanOptions {
@@ -193,6 +204,15 @@ public:
         std::size_t limit,
         std::size_t offset,
         std::size_t* out_total = nullptr
+    ) const;
+
+    std::vector<CatalogShortcutRecord> ListShortcuts(
+        std::string_view source = "all",
+        std::size_t limit = 500,
+        std::size_t offset = 0,
+        std::size_t* out_total = nullptr,
+        std::size_t* out_user_count = nullptr,
+        std::size_t* out_default_count = nullptr
     ) const;
 
     CatalogStatus GetStatus() const;

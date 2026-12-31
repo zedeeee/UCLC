@@ -1076,6 +1076,40 @@ bool ReadOptionalString(
     return true;
 }
 
+bool ReadOptionalIntParam(
+    yyjson_val* params,
+    const char* key,
+    std::uint64_t default_value,
+    std::uint64_t min_value,
+    std::uint64_t max_value,
+    std::uint64_t& out,
+    std::string& out_error
+) {
+    out = default_value;
+    if (params == nullptr || !yyjson_is_obj(params)) {
+        return true;
+    }
+    yyjson_val* val = yyjson_obj_get(params, key);
+    if (val == nullptr || yyjson_is_null(val)) {
+        return true;
+    }
+    if (yyjson_is_uint(val)) {
+        out = yyjson_get_uint(val);
+    } else if (yyjson_is_sint(val)) {
+        const std::int64_t raw = yyjson_get_sint(val);
+        out = raw < 0 ? min_value : static_cast<std::uint64_t>(raw);
+    } else {
+        out_error = std::string("Invalid params: '") + key + "' must be an integer";
+        return false;
+    }
+    if (out < min_value) {
+        out = min_value;
+    } else if (out > max_value) {
+        out = max_value;
+    }
+    return true;
+}
+
 std::string NormalizePathKey(const std::string& utf8_path) {
     std::string norm;
     const std::filesystem::path path = PathFromUtf8(utf8_path);
@@ -1335,6 +1369,54 @@ CatEnvPaths ParseCatEnvText(std::string_view text) {
         pos = line_end + 1u;
     }
 
+    auto lookup_env_value = [&](const std::string& name, bool& found) -> std::string {
+        found = false;
+        const std::string upper_name = ToUpperAscii(name);
+        const auto env_it = raw_env.find(upper_name);
+        if (env_it != raw_env.end()) {
+            found = true;
+            return env_it->second;
+        }
+        std::wstring wide_name;
+        if (Utf8ToWide(name, wide_name)) {
+            const DWORD needed = GetEnvironmentVariableW(wide_name.c_str(), nullptr, 0);
+            if (needed > 0) {
+                std::wstring buffer(static_cast<std::size_t>(needed), L'\0');
+                const DWORD written = GetEnvironmentVariableW(wide_name.c_str(), buffer.data(), needed);
+                if (written > 0 && written < needed) {
+                    buffer.resize(static_cast<std::size_t>(written));
+                    found = true;
+                    return WideToUtf8(buffer);
+                }
+            }
+        }
+        return {};
+    };
+
+    auto resolve_csidl_token = [&](std::string_view token, std::string& out) -> bool {
+        std::string env_name;
+        std::string suffix;
+        if (IEqualsAscii(token, "CSIDL_APPDATA")) {
+            env_name = "APPDATA";
+        } else if (IEqualsAscii(token, "CSIDL_LOCAL_APPDATA")) {
+            env_name = "LOCALAPPDATA";
+        } else if (IEqualsAscii(token, "CSIDL_COMMON_APPDATA")) {
+            env_name = "ProgramData";
+        } else if (IEqualsAscii(token, "CSIDL_PERSONAL")) {
+            env_name = "USERPROFILE";
+            suffix = "\\Documents";
+        } else {
+            return false;
+        }
+        bool found = false;
+        const std::string base = lookup_env_value(env_name, found);
+        if (!found || base.empty()) {
+            return false;
+        }
+        out = base + suffix;
+        return true;
+    };
+
     auto expand = [&](auto&& self, std::string_view value, int depth) -> std::string {
         if (depth >= kMaxEnvExpansionDepth) {
             return std::string(value);
@@ -1343,6 +1425,32 @@ CatEnvPaths ParseCatEnvText(std::string_view text) {
         std::size_t i = 0;
         while (i < value.size()) {
             if (value[i] != '%') {
+                const bool at_segment_start =
+                    i == 0u || value[i - 1u] == '\\' || value[i - 1u] == '/' ||
+                    value[i - 1u] == ';' || value[i - 1u] == ' ' || value[i - 1u] == '\t';
+                if (at_segment_start && StartsWithAscii(value.substr(i), "CSIDL_")) {
+                    std::size_t token_end = i;
+                    while (token_end < value.size()) {
+                        const char c = value[token_end];
+                        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                        (c >= '0' && c <= '9') || c == '_';
+                        if (!ok) {
+                            break;
+                        }
+                        ++token_end;
+                    }
+                    const bool boundary_ok =
+                        token_end == value.size() ||
+                        value[token_end] == '\\' || value[token_end] == '/' ||
+                        value[token_end] == ';' || value[token_end] == '"';
+                    std::string replacement;
+                    if (boundary_ok &&
+                        resolve_csidl_token(value.substr(i, token_end - i), replacement)) {
+                        out.append(self(self, replacement, depth + 1));
+                        i = token_end;
+                        continue;
+                    }
+                }
                 out.push_back(value[i]);
                 ++i;
                 continue;
@@ -1358,28 +1466,8 @@ CatEnvPaths ParseCatEnvText(std::string_view text) {
                 continue;
             }
             const std::string name(value.substr(i + 1u, close - i - 1u));
-            const std::string upper_name = ToUpperAscii(name);
-            std::string replacement;
             bool found = false;
-            const auto env_it = raw_env.find(upper_name);
-            if (env_it != raw_env.end()) {
-                replacement = env_it->second;
-                found = true;
-            } else {
-                std::wstring wide_name;
-                if (Utf8ToWide(name, wide_name)) {
-                    const DWORD needed = GetEnvironmentVariableW(wide_name.c_str(), nullptr, 0);
-                    if (needed > 0) {
-                        std::wstring buffer(static_cast<std::size_t>(needed), L'\0');
-                        const DWORD written = GetEnvironmentVariableW(wide_name.c_str(), buffer.data(), needed);
-                        if (written > 0 && written < needed) {
-                            buffer.resize(static_cast<std::size_t>(written));
-                            replacement = WideToUtf8(buffer);
-                            found = true;
-                        }
-                    }
-                }
-            }
+            const std::string replacement = lookup_env_value(name, found);
             if (found) {
                 out.append(self(self, replacement, depth + 1));
             } else {
@@ -1902,6 +1990,15 @@ DiscoverySources CollectDefaultDiscoverySources() {
         );
     }
 
+    const std::string appdata_base = EnvVarToString(L"APPDATA");
+    if (!appdata_base.empty()) {
+        const std::string settings_dir =
+            JoinPathUtf8(appdata_base, L"DassaultSystemes", L"CATSettings");
+        if (!settings_dir.empty()) {
+            sources.settings_dirs.push_back(settings_dir);
+        }
+    }
+
     std::set<std::string> seen_program_files;
     const wchar_t* const program_files_vars[] = {L"ProgramFiles", L"ProgramFiles(x86)"};
     for (const wchar_t* var : program_files_vars) {
@@ -1997,6 +2094,21 @@ void DiscoverLocalCatiaSources(
                 warnings.push_back("Failed to enumerate CATEnv directory '" + dir + "': " + ec.message());
                 break;
             }
+        }
+    }
+
+    for (const std::string& raw_dir : src.settings_dirs) {
+        const std::string dir = TrimCopy(raw_dir);
+        if (dir.empty()) {
+            continue;
+        }
+        const std::filesystem::path dir_path = PathFromUtf8(dir);
+        if (dir_path.empty()) {
+            continue;
+        }
+        std::error_code ec;
+        if (std::filesystem::is_directory(dir_path, ec) && !ec) {
+            out.settings_dirs.push_back(dir);
         }
     }
 
@@ -2340,6 +2452,11 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
             install_roots.end(),
             discovered.install_roots.begin(),
             discovered.install_roots.end()
+        );
+        settings_dirs.insert(
+            settings_dirs.end(),
+            discovered.settings_dirs.begin(),
+            discovered.settings_dirs.end()
         );
         for (const std::string& env_file : discovered.env_files) {
             process_env_file(env_file);
@@ -3200,6 +3317,144 @@ std::vector<CommandRecord> CommandCatalog::List(
     return items;
 }
 
+std::vector<CatalogShortcutRecord> CommandCatalog::ListShortcuts(
+    std::string_view source,
+    std::size_t limit,
+    std::size_t offset,
+    std::size_t* out_total,
+    std::size_t* out_user_count,
+    std::size_t* out_default_count
+) const {
+    if (out_total != nullptr) {
+        *out_total = 0u;
+    }
+    if (out_user_count != nullptr) {
+        *out_user_count = 0u;
+    }
+    if (out_default_count != nullptr) {
+        *out_default_count = 0u;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<CatalogShortcutRecord> items;
+    if (!open_ || db_ == nullptr) {
+        return items;
+    }
+    if (limit < 1u) {
+        limit = 1u;
+    } else if (limit > 2000u) {
+        limit = 2000u;
+    }
+
+    std::map<std::pair<std::string, std::string>, CatalogShortcutRecord> merged;
+
+    {
+        SqliteStmt stmt;
+        if (stmt.Prepare(
+                db_,
+                "SELECT header_id, accelerator, source_file, title_zh, title_en, workbench_id"
+                " FROM commands WHERE TRIM(accelerator) <> '';"
+            )) {
+            while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                CatalogShortcutRecord rec;
+                rec.header_id = ColText(stmt.get(), 0);
+                rec.accelerator = ColText(stmt.get(), 1);
+                rec.source = "default";
+                rec.source_file = ColText(stmt.get(), 2);
+                rec.title_zh = ColText(stmt.get(), 3);
+                rec.title_en = ColText(stmt.get(), 4);
+                rec.workbench_id = ColText(stmt.get(), 5);
+                if (rec.header_id.empty() || rec.accelerator.empty()) {
+                    continue;
+                }
+                auto key = std::make_pair(ToLowerAscii(rec.header_id), ToLowerAscii(rec.accelerator));
+                merged.emplace(std::move(key), std::move(rec));
+            }
+        }
+    }
+    {
+        SqliteStmt stmt;
+        if (stmt.Prepare(
+                db_,
+                "SELECT s.header_id, s.accelerator, s.source_file,"
+                " COALESCE(c.title_zh,''), COALESCE(c.title_en,''), COALESCE(c.workbench_id,'')"
+                " FROM user_shortcuts s"
+                " LEFT JOIN commands c ON c.header_id = s.header_id COLLATE NOCASE;"
+            )) {
+            while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                CatalogShortcutRecord rec;
+                rec.header_id = ColText(stmt.get(), 0);
+                rec.accelerator = ColText(stmt.get(), 1);
+                rec.source = "user";
+                rec.source_file = ColText(stmt.get(), 2);
+                rec.title_zh = ColText(stmt.get(), 3);
+                rec.title_en = ColText(stmt.get(), 4);
+                rec.workbench_id = ColText(stmt.get(), 5);
+                if (rec.header_id.empty() || rec.accelerator.empty()) {
+                    continue;
+                }
+                auto key = std::make_pair(ToLowerAscii(rec.header_id), ToLowerAscii(rec.accelerator));
+                merged[std::move(key)] = std::move(rec);
+            }
+        }
+    }
+
+    std::vector<CatalogShortcutRecord> all;
+    all.reserve(merged.size());
+    std::size_t user_count = 0u;
+    std::size_t default_count = 0u;
+    for (auto& kv : merged) {
+        if (kv.second.source == "user") {
+            ++user_count;
+        } else {
+            ++default_count;
+        }
+        all.push_back(std::move(kv.second));
+    }
+    std::sort(all.begin(), all.end(), [](const CatalogShortcutRecord& a, const CatalogShortcutRecord& b) {
+        const bool a_user = a.source == "user";
+        const bool b_user = b.source == "user";
+        if (a_user != b_user) {
+            return a_user;
+        }
+        if (a.header_id != b.header_id) {
+            return a.header_id < b.header_id;
+        }
+        return a.accelerator < b.accelerator;
+    });
+
+    if (out_user_count != nullptr) {
+        *out_user_count = user_count;
+    }
+    if (out_default_count != nullptr) {
+        *out_default_count = default_count;
+    }
+
+    const std::string filter = ToLowerAscii(source);
+    std::vector<CatalogShortcutRecord> filtered;
+    filtered.reserve(all.size());
+    for (CatalogShortcutRecord& rec : all) {
+        if (filter == "user" && rec.source != "user") {
+            continue;
+        }
+        if (filter == "default" && rec.source != "default") {
+            continue;
+        }
+        filtered.push_back(std::move(rec));
+    }
+    if (out_total != nullptr) {
+        *out_total = filtered.size();
+    }
+    if (offset >= filtered.size()) {
+        return items;
+    }
+    const std::size_t count = std::min(limit, filtered.size() - offset);
+    items.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        items.push_back(std::move(filtered[offset + i]));
+    }
+    return items;
+}
+
 CatalogStatus CommandCatalog::GetStatus() const {
     std::lock_guard<std::mutex> lock(mutex_);
     CatalogStatus status;
@@ -3460,6 +3715,90 @@ void RegisterCatalogRpcMethods(rpc::JsonRpcDispatcher& dispatcher, CommandCatalo
             yyjson_mut_val* items_arr = yyjson_mut_arr(out_doc);
             for (const CommandRecord& cmd : items) {
                 yyjson_mut_arr_add_val(items_arr, BuildCommandJson(out_doc, cmd));
+            }
+            yyjson_mut_obj_add_val(out_doc, obj, "items", items_arr);
+            resp.result = obj;
+            return resp;
+        }
+    );
+
+    dispatcher.RegisterMethod(
+        "catalog.shortcuts",
+        [&catalog](yyjson_val* params, yyjson_mut_doc* out_doc) -> rpc::MethodResponse {
+            rpc::MethodResponse resp;
+            if (params != nullptr && !yyjson_is_null(params) && !yyjson_is_obj(params)) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, "Invalid params: expected JSON object"};
+                return resp;
+            }
+
+            std::string source = "all";
+            std::string param_error;
+            if (params != nullptr && yyjson_is_obj(params)) {
+                std::string raw_source;
+                if (!ReadOptionalString(params, "source", raw_source, param_error)) {
+                    resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                    return resp;
+                }
+                if (!raw_source.empty()) {
+                    const std::string lower_source = ToLowerAscii(raw_source);
+                    if (lower_source != "all" && lower_source != "user" && lower_source != "default") {
+                        resp.error = rpc::RpcError{
+                            rpc::kInvalidParams,
+                            "Invalid params: 'source' must be one of \"\", \"all\", \"user\", or \"default\""
+                        };
+                        return resp;
+                    }
+                    source = lower_source;
+                }
+            }
+
+            std::uint64_t limit_raw = 500u;
+            std::uint64_t offset_raw = 0u;
+            if (!ReadOptionalIntParam(params, "limit", 500u, 1u, 2000u, limit_raw, param_error) ||
+                !ReadOptionalIntParam(
+                    params,
+                    "offset",
+                    0u,
+                    0u,
+                    static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()),
+                    offset_raw,
+                    param_error
+                )) {
+                resp.error = rpc::RpcError{rpc::kInvalidParams, std::move(param_error)};
+                return resp;
+            }
+
+            const std::size_t limit = static_cast<std::size_t>(limit_raw);
+            const std::size_t offset = static_cast<std::size_t>(offset_raw);
+            std::size_t total = 0u;
+            std::size_t user_count = 0u;
+            std::size_t default_count = 0u;
+            const std::vector<CatalogShortcutRecord> items = catalog.ListShortcuts(
+                source,
+                limit,
+                offset,
+                &total,
+                &user_count,
+                &default_count
+            );
+
+            yyjson_mut_val* obj = yyjson_mut_obj(out_doc);
+            yyjson_mut_obj_add_uint(out_doc, obj, "total", static_cast<std::uint64_t>(total));
+            yyjson_mut_obj_add_uint(out_doc, obj, "user_count", static_cast<std::uint64_t>(user_count));
+            yyjson_mut_obj_add_uint(out_doc, obj, "default_count", static_cast<std::uint64_t>(default_count));
+            yyjson_mut_obj_add_uint(out_doc, obj, "offset", static_cast<std::uint64_t>(offset));
+            yyjson_mut_obj_add_uint(out_doc, obj, "limit", static_cast<std::uint64_t>(limit));
+            yyjson_mut_val* items_arr = yyjson_mut_arr(out_doc);
+            for (const CatalogShortcutRecord& rec : items) {
+                yyjson_mut_val* item_obj = yyjson_mut_obj(out_doc);
+                AddJsonStr(out_doc, item_obj, "header_id", rec.header_id);
+                AddJsonStr(out_doc, item_obj, "accelerator", rec.accelerator);
+                AddJsonStr(out_doc, item_obj, "source", rec.source);
+                AddJsonStr(out_doc, item_obj, "source_file", rec.source_file);
+                AddJsonStr(out_doc, item_obj, "title_zh", rec.title_zh);
+                AddJsonStr(out_doc, item_obj, "title_en", rec.title_en);
+                AddJsonStr(out_doc, item_obj, "workbench_id", rec.workbench_id);
+                yyjson_mut_arr_add_val(items_arr, item_obj);
             }
             yyjson_mut_obj_add_val(out_doc, obj, "items", items_arr);
             resp.result = obj;

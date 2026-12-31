@@ -291,6 +291,9 @@ class BlindTypingInput {
     _CondLetter(ThisHotkey := "") {
         if (!this.running)
             return false
+        ; 显式单键只让出别名的后续字符；空缓冲区和组合键仍由命令处理。
+        if (this._IsExplicitHotkey(ThisHotkey) && (!this.IsBuffering() || StrLen(ThisHotkey) != 1))
+            return false
         res := this._focus_guard.Evaluate()
         return this._CanCaptureLetter(res)
     }
@@ -455,8 +458,7 @@ class BlindTypingInput {
             HotIf(this._cond_letter)
             Loop 26 {
                 ch := Chr(96 + A_Index)
-                if (!this._IsExplicitHotkey(ch))
-                    this._TryHotkey(ch, ObjBindMethod(this, "_OnChar", ch), this._cond_letter)
+                this._TryHotkey(ch, ObjBindMethod(this, "_OnChar", ch), this._cond_letter)
                 up := "+" ch
                 if (!this._IsExplicitHotkey(up))
                     this._TryHotkey(up, ObjBindMethod(this, "_OnChar", StrUpper(ch)), this._cond_letter)
@@ -1063,6 +1065,20 @@ class HudRuntime {
             try this._preview_renderer.Destroy()
         }
         this._preview_renderer := ""
+    }
+
+    ; 在 HotIf 阶段让出单键，不吞掉输入后再模拟补发。
+    static CanRunSingleKey(power_input_hwnd := unset) {
+        if (this.IsRunning())
+            return !this._controller.IsBuffering()
+
+        ; 非 HUD 模式下，Space 提交的是 Power-Input 中已有的文本。
+        if !IsSet(power_input_hwnd)
+            power_input_hwnd := CATIAWindow.get_power_input_edit_hwnd()
+        if (power_input_hwnd) {
+            try return ControlGetText(power_input_hwnd) == ""
+        }
+        return true
     }
 
     static SetExplicitHotkeys(hk_map) {

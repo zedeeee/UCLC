@@ -402,6 +402,39 @@ TestDpi() {
 
 TestFocusGuard() {
     _out("=== [4] HudFocusGuard ===")
+    ; 直接调用条件和字符处理，不注册系统热键，也不需要 CATIA。
+    guard := { Evaluate: (*) => { allow: true } }
+    typing := BlindTypingInput("", "", "", "", "", guard, ["K", "+m"])
+    typing.running := true
+    _check(!typing._CondLetter("k"), "显式单键在 HUD 缓冲区为空时优先")
+    _check(typing._CondLetter("p"), "普通字符可以开始输入别名")
+    typing.buffer := "p"
+    _check(typing._CondLetter("K"), "单键可以作为别名后续字符")
+    typing._OnChar("k")
+    _check(typing.buffer == "pk", "别名保留与快捷键相同的字母")
+    _check(!typing._CondLetter("+m"), "显式组合键不作为别名字符")
+    guard.Evaluate := (*) => { allow: false }
+    _check(!typing._CondLetter("k"), "输入中仍遵守焦点保护")
+    guard.Evaluate := (*) => { allow: true }
+    previous := HudRuntime._controller
+    input_gui := Gui()
+    try {
+        HudRuntime._controller := typing
+        _check(!HudRuntime.CanRunSingleKey(), "HUD 输入期间命令让出单键")
+        typing.Clear()
+        _check(!typing._CondLetter("k") && HudRuntime.CanRunSingleKey(), "清空别名后恢复单键快捷键")
+
+        HudRuntime._controller := ""
+        edit := input_gui.AddEdit(, "p")
+        _check(!HudRuntime.CanRunSingleKey(edit.Hwnd), "Power-Input 有文本时单键透传")
+        edit.Value := ""
+        _check(HudRuntime.CanRunSingleKey(edit.Hwnd), "Power-Input 为空时允许单键")
+        _check(HudRuntime.CanRunSingleKey(0), "没有 Power-Input 时允许单键")
+    } finally {
+        HudRuntime._controller := previous
+        input_gui.Destroy()
+    }
+
     cases := [
         { state: { in_catia_group: false, is_dialog: false, ctrl_class: "" }, allow: false, reason: "NOT_CATIA", label: "非 CATIA 前台" },
         { state: { in_catia_group: true, is_dialog: true, ctrl_class: "" }, allow: false, reason: "DIALOG", label: "CATIA 对话框" },

@@ -220,6 +220,7 @@ class SettingsShell {
     static _intel_client := ""
     static _edge_client := ""
     static _module_host := ""
+    static OnConfigSaved := ""
 
     static SetCoreBridge(bridge) {
         SettingsShell._core_bridge := bridge
@@ -251,6 +252,12 @@ class SettingsShell {
 
     static GetModuleHost() {
         return SettingsShell._module_host
+    }
+
+    static _NotifyConfigSaved() {
+        if IsObject(SettingsShell.OnConfigSaved) {
+            try SettingsShell.OnConfigSaved.Call()
+        }
     }
 
     static GetActiveHwnd() {
@@ -542,7 +549,7 @@ class SettingsShell {
         return out
     }
 
-    FlushAllPending() {
+    FlushAllPending(notify := true) {
         ok := true
         for page in this.pages {
             if (IsObject(page) && HasMethod(page, "FlushPending")) {
@@ -554,11 +561,13 @@ class SettingsShell {
                 }
             }
         }
+        if (ok && notify)
+            SettingsShell._NotifyConfigSaved()
         return ok
     }
 
     SaveAllChanges() {
-        if (!this.FlushAllPending())
+        if (!this.FlushAllPending(false))
             return false
         for page in this.pages {
             if (IsObject(page) && HasMethod(page, "Save")) {
@@ -574,6 +583,7 @@ class SettingsShell {
                 this.model.reset_commands_baseline()
             }
         }
+        SettingsShell._NotifyConfigSaved()
         return true
     }
 
@@ -668,7 +678,7 @@ class SettingsShell {
                 return true
             }
         } else {
-            if (!this.FlushAllPending())
+            if (!this.FlushAllPending(false))
                 return true
         }
         this._closed_via_on_close := true

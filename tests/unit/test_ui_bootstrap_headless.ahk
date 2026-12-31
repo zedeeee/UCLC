@@ -174,8 +174,17 @@ _TestBlueprintInvariants() {
     line_count := StrLen(RegExReplace(trimmed, "[^\n]", "")) + 1
     AssertTrue(line_count > 0 && line_count < 80, "UCLC.ahk line count < 80 (actual=" . line_count . ")")
     AssertEq(InStr(ucpl_text, "UCLC_UI.ahk"), 0, "UCLC.ahk must not reference retired Lib/UCLC_UI.ahk")
-    AssertTrue(InStr(ucpl_text, "UiBootstrap.ahk") > 0, "UCLC.ahk includes UiBootstrap.ahk")
+    AssertEq(InStr(ucpl_text, "UiBootstrap.ahk"), 0, "UCLC.ahk must not include UiBootstrap.ahk")
+    AssertTrue(InStr(ucpl_text, "CatiaEdgeAdvisor.ahk") > 0, "UCLC.ahk includes CatiaEdgeAdvisor.ahk")
+    AssertTrue(InStr(ucpl_text, "SubprocessHost.ahk") > 0, "UCLC.ahk includes SubprocessHost.ahk")
     AssertTrue(InStr(ucpl_text, "InputShell.ahk") > 0, "UCLC.ahk includes InputShell.ahk")
+
+    settings_path := repo_root . "\UCLC_Settings.ahk"
+    AssertTrue(FileExist(settings_path) != "", "UCLC_Settings.ahk exists")
+    if FileExist(settings_path) {
+        settings_text := FileRead(settings_path, "UTF-8")
+        AssertTrue(InStr(settings_text, "UiBootstrap.ahk") > 0, "UCLC_Settings.ahk includes UiBootstrap.ahk")
+    }
 }
 
 _TestUiBootstrapIntegration() {

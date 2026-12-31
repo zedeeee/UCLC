@@ -23,7 +23,7 @@ class UclcCoreBridge {
         norm := Map()
         if !IsObject(opts)
             return norm
-        keys := ["exe_path", "pipe_name", "pipe_token", "config_dir", "catalog_db", "enable_default_config", "connect_timeout_ms", "io_timeout_ms", "auto_restart", "max_restart_attempts", "client_factory"]
+        keys := ["exe_path", "pipe_name", "pipe_token", "config_dir", "catalog_db", "enable_default_config", "connect_timeout_ms", "io_timeout_ms", "auto_restart", "attach_only", "max_restart_attempts", "client_factory"]
         for key in keys {
             if (opts is Map) {
                 if (opts.Has(key))
@@ -39,7 +39,7 @@ class UclcCoreBridge {
 
     _BuildRealClientOpts() {
         eff := Map()
-        for key in ["pipe_name", "connect_timeout_ms", "io_timeout_ms", "auto_restart", "max_restart_attempts"] {
+        for key in ["pipe_name", "connect_timeout_ms", "io_timeout_ms", "auto_restart", "attach_only", "max_restart_attempts"] {
             if (this._opts.Has(key))
                 eff[key] := this._opts[key]
         }
@@ -76,13 +76,16 @@ class UclcCoreBridge {
                     throw Error("client_factory did not return a client object", -1)
             } else {
                 eff_opts := this._BuildRealClientOpts()
-                exe_path := eff_opts.Has("exe_path") ? eff_opts["exe_path"] : ""
-                if (exe_path == "" || !FileExist(exe_path)) {
-                    this._available := false
-                    this._last_error := "uclc-core.exe not found: " . exe_path
-                    this._client := ""
-                    this._Log("start failed: " . this._last_error)
-                    return false
+                attach_only := eff_opts.Has("attach_only") ? (eff_opts["attach_only"] ? true : false) : false
+                if (!attach_only) {
+                    exe_path := eff_opts.Has("exe_path") ? eff_opts["exe_path"] : ""
+                    if (exe_path == "" || !FileExist(exe_path)) {
+                        this._available := false
+                        this._last_error := "uclc-core.exe not found: " . exe_path
+                        this._client := ""
+                        this._Log("start failed: " . this._last_error)
+                        return false
+                    }
                 }
                 client := UclcRpcClient(eff_opts)
             }
@@ -129,6 +132,14 @@ class UclcCoreBridge {
 
     GetLastError() {
         return this._last_error
+    }
+
+    GetPipeToken() {
+        if (IsObject(this._client) && HasMethod(this._client, "GetPipeToken"))
+            return this._client.GetPipeToken()
+        if (this._opts.Has("pipe_name"))
+            return String(this._opts["pipe_name"])
+        return ""
     }
 
     GetStatus() {

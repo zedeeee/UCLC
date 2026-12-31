@@ -1104,7 +1104,7 @@ class HudRuntime {
         try {
             cfg := ""
             try cfg := AppSettings.GetHudConfig()
-            renderer := GdipLayeredRenderer(cfg)
+            renderer := _LazyHudRendererProxy(() => GdipLayeredRenderer(AppSettings.GetHudConfig()), cfg)
             matcher := _HudAppSettingsMatcher()
             on_exec := ""
             on_rep := ""
@@ -1166,5 +1166,258 @@ class HudRuntime {
             }
         } catch {
         }
+    }
+}
+
+class _LazyHudRendererProxy {
+    __New(factory, cfg := "") {
+        this._factory := factory
+        this._inner := ""
+        this._pending_cfg := ""
+        this._pending_hover := ""
+        this._pending_hover_set := false
+        this._pending_hover_cb := ""
+        this._pending_hover_cb_set := false
+        this._dock_mode := "cursor"
+        this._destroyed := false
+        if IsObject(cfg)
+            this.ApplyAppearance(cfg)
+    }
+
+    _Ensure() {
+        if (this._destroyed)
+            return ""
+        if IsObject(this._inner)
+            return this._inner
+        inner := this._factory.Call()
+        this._inner := inner
+        if (this._pending_hover_cb_set) {
+            try inner.SetHoverCallback(this._pending_hover_cb)
+            this._pending_hover_cb_set := false
+        }
+        if IsObject(this._pending_cfg) {
+            try inner.ApplyAppearance(this._pending_cfg)
+            this._pending_cfg := ""
+        }
+        if (this._pending_hover_set) {
+            try inner.SetPreviewHover(this._pending_hover, false)
+            this._pending_hover_set := false
+        }
+        return this._inner
+    }
+
+    hwnd {
+        get {
+            return IsObject(this._inner) ? this._inner.hwnd : 0
+        }
+    }
+
+    input_hwnd {
+        get {
+            return IsObject(this._inner) ? this._inner.input_hwnd : 0
+        }
+    }
+
+    list_hwnd {
+        get {
+            return IsObject(this._inner) ? this._inner.list_hwnd : 0
+        }
+    }
+
+    input_render_count {
+        get {
+            return IsObject(this._inner) ? this._inner.input_render_count : 0
+        }
+    }
+
+    list_render_count {
+        get {
+            return IsObject(this._inner) ? this._inner.list_render_count : 0
+        }
+    }
+
+    GetMeta() {
+        if IsObject(this._inner)
+            return this._inner.GetMeta()
+        return {
+            name: "GDI+ DWM-Dual (lazy)",
+            dock_mode: this._dock_mode,
+            input_hwnd: 0,
+            list_hwnd: 0,
+            hwnd: 0,
+            input_alpha: 128,
+            list_idle_alpha: 13,
+            list_hover_alpha: 255,
+            dwm_corner_hr: -1,
+            dwm_border_hr: -1,
+            text_hint: 5,
+            font_size: 12,
+            in_render_count: 0,
+            list_render_count: 0
+        }
+    }
+
+    GetHwnd() {
+        return IsObject(this._inner) ? this._inner.GetHwnd() : 0
+    }
+
+    IsVisible() {
+        return IsObject(this._inner) ? this._inner.IsVisible() : false
+    }
+
+    GetRect() {
+        if !IsObject(this._inner)
+            return { x: 0, y: 0, w: 0, h: 0 }
+        if this._inner.HasMethod("GetRect")
+            return this._inner.GetRect()
+        if this._inner.HasMethod("GetWindowRects")
+            return this._inner.GetWindowRects().input
+        return { x: 0, y: 0, w: 0, h: 0 }
+    }
+
+    ComputeInputLogicalHeight(status_only := false) {
+        if IsObject(this._inner)
+            return this._inner.ComputeInputLogicalHeight(status_only)
+        if (this._dock_mode == "bottom")
+            return GdipLayeredRenderer.BOTTOM_INPUT_HEIGHT
+        return status_only ? 34 : 36
+    }
+
+    ComputeListLogicalHeight(item_count) {
+        if IsObject(this._inner)
+            return this._inner.ComputeListLogicalHeight(item_count)
+        if (item_count < 0)
+            item_count := 0
+        area_h := (item_count > 0) ? (Min(item_count, GdipLayeredRenderer.VISIBLE_ROWS) * GdipLayeredRenderer.ROW_H_FIRST + GdipLayeredRenderer.LIST_TOP_PAD * 2) : 26
+        return area_h + GdipLayeredRenderer.LIST_BOTTOM_BAR_H
+    }
+
+    ComputeLogicalHeight(item_count, status_only := false) {
+        if IsObject(this._inner)
+            return this._inner.ComputeLogicalHeight(item_count, status_only)
+        if (status_only)
+            return this.ComputeInputLogicalHeight(true)
+        gap := (this._dock_mode == "bottom") ? 0 : GdipLayeredRenderer.INPUT_GAP
+        return this.ComputeInputLogicalHeight(false) + gap + this.ComputeListLogicalHeight(item_count)
+    }
+
+    Render(state, anchor_rect := "", only_list := false) {
+        inner := this._Ensure()
+        if !IsObject(inner)
+            return
+        inner.Render(state, anchor_rect, only_list)
+    }
+
+    RenderStatusOnly(text, anchor_rect := "") {
+        inner := this._Ensure()
+        if !IsObject(inner)
+            return
+        inner.RenderStatusOnly(text, anchor_rect)
+    }
+
+    RenderListSelection(selected_idx, scroll_offset := -1) {
+        if IsObject(this._inner)
+            this._inner.RenderListSelection(selected_idx, scroll_offset)
+    }
+
+    Hide() {
+        if IsObject(this._inner)
+            this._inner.Hide()
+    }
+
+    SetClickThrough(enable := true) {
+        if IsObject(this._inner)
+            this._inner.SetClickThrough(enable)
+    }
+
+    SetHoverCallback(fn) {
+        if IsObject(this._inner) {
+            this._inner.SetHoverCallback(fn)
+            return
+        }
+        this._pending_hover_cb := fn
+        this._pending_hover_cb_set := true
+    }
+
+    SetPreviewHover(active, apply_now := true) {
+        if IsObject(this._inner)
+            return this._inner.SetPreviewHover(active, apply_now)
+        if (this._destroyed)
+            return false
+        this._pending_hover := active ? true : false
+        this._pending_hover_set := true
+        return true
+    }
+
+    ApplyAppearance(cfg) {
+        if (this._destroyed)
+            return false
+        if IsObject(this._inner)
+            return this._inner.ApplyAppearance(cfg)
+        if !IsObject(cfg)
+            return false
+        has_dm := false
+        dm := ""
+        if (cfg is Map) {
+            if cfg.Has("dock_mode") {
+                dm := cfg["dock_mode"]
+                has_dm := true
+            }
+        } else if cfg.HasProp("dock_mode") {
+            dm := cfg.dock_mode
+            has_dm := true
+        }
+        if (has_dm && Trim(String(dm)) != "")
+            this._dock_mode := (StrLower(Trim(String(dm))) == "bottom") ? "bottom" : "cursor"
+        this._pending_cfg := cfg
+        return true
+    }
+
+    IsPointInList(screen_x, screen_y) {
+        if IsObject(this._inner)
+            return this._inner.IsPointInList(screen_x, screen_y)
+        return false
+    }
+
+    HitTestListItem(screen_x, screen_y) {
+        if IsObject(this._inner)
+            return this._inner.HitTestListItem(screen_x, screen_y)
+        return 0
+    }
+
+    UpdateHover() {
+        if IsObject(this._inner) && this._inner.HasMethod("UpdateHover")
+            return this._inner.UpdateHover()
+        return false
+    }
+
+    StepFade() {
+        if IsObject(this._inner) && this._inner.HasMethod("StepFade")
+            return this._inner.StepFade()
+    }
+
+    Stop() {
+        if IsObject(this._inner) && this._inner.HasMethod("Stop")
+            return this._inner.Stop()
+    }
+
+    Destroy() {
+        if (this._destroyed)
+            return
+        this._destroyed := true
+        inner := this._inner
+        this._inner := ""
+        if IsObject(inner) {
+            try inner.Destroy()
+        }
+        this._pending_cfg := ""
+        this._pending_hover := ""
+        this._pending_hover_set := false
+        this._pending_hover_cb := ""
+        this._pending_hover_cb_set := false
+    }
+
+    __Delete() {
+        try this.Destroy()
     }
 }

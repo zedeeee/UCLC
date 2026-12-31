@@ -776,7 +776,14 @@ class CommandCaptureHook {
     _DefaultMenuItemName(hwnd, idChild := 0, event := 0) {
         if !hwnd
             return ""
-        label := ""
+        if !DllCall("IsWindow", "Ptr", hwnd, "Int")
+            return ""
+        ; Prefer zero-COM Win32 MN_GETHMENU + GetMenuStringW for #32768 menus to avoid
+        ; x64 VARIANT/ComCall SEH crashes inside oleacc during rapid menu teardown.
+        label := this._ReadWin32MenuItemName(hwnd, idChild)
+        if (label != "")
+            return label
+        ; Safe IDispatch fallback only (never raw vtable ComCall with VARIANT buffer).
         if (idChild > 0) {
             for id_obj in [0xFFFFFFFC, 0xFFFFFFFD] {
                 pacc := 0
@@ -794,8 +801,9 @@ class CommandCaptureHook {
                 }
                 if (hr >= 0 && pacc) {
                     label := this._ReadAccName(pacc, var_child)
-                    try ComCall(2, pacc)
+                    try ObjRelease(pacc)
                 }
+                try DllCall("oleaut32\VariantClear", "Ptr", var_child)
                 if (label != "")
                     break
             }
@@ -816,26 +824,65 @@ class CommandCaptureHook {
             }
             if (hr >= 0 && pacc) {
                 label := this._ReadAccName(pacc, var_child)
-                try ComCall(2, pacc)
+                try ObjRelease(pacc)
             }
+            try DllCall("oleaut32\VariantClear", "Ptr", var_child)
         }
         return label
     }
 
-    _ReadAccName(pacc, var_ptr) {
-        name_ptr := 0
-        hr := -1
-        try hr := ComCall(10, pacc, "Ptr", var_ptr, "Ptr*", &name_ptr, "Int")
-        catch Error as e {
+    _ReadWin32MenuItemName(hwnd, idChild := 0) {
+        hmenu := 0
+        try {
+            ok := DllCall("SendMessageTimeoutW"
+                , "Ptr", hwnd
+                , "UInt", 0x01E1 ; MN_GETHMENU
+                , "Ptr", 0
+                , "Ptr", 0
+                , "UInt", 0x0002 ; SMTO_ABORTIFHUNG
+                , "UInt", 50
+                , "Ptr*", &hmenu
+                , "Ptr")
+            if (!ok || !hmenu)
+                return ""
+            idx := -1
+            if (idChild > 0) {
+                idx := Integer(idChild) - 1
+            } else {
+                pt := Buffer(8, 0)
+                if DllCall("GetCursorPos", "Ptr", pt)
+                    idx := DllCall("MenuItemFromPoint", "Ptr", hwnd, "Ptr", hmenu, "Int64", NumGet(pt, 0, "Int64"), "Int")
+            }
+            if (idx < 0)
+                return ""
+            buf := Buffer(512, 0)
+            len := DllCall("GetMenuStringW", "Ptr", hmenu, "UInt", idx, "Ptr", buf, "Int", 256, "UInt", 0x0400, "Int")
+            if (len <= 0)
+                return ""
+            return StrGet(buf, len, "UTF-16")
+        } catch Error as e {
             this._last_error := e.Message
             return ""
         }
-        name := ""
-        if (hr >= 0 && name_ptr) {
-            try name := StrGet(name_ptr, "UTF-16")
-            try DllCall("oleaut32\SysFreeString", "Ptr", name_ptr)
+    }
+
+    _ReadAccName(pacc, var_ptr) {
+        if !pacc
+            return ""
+        try {
+            vt := NumGet(var_ptr, 0, "UShort")
+            child_id := (vt == 3) ? NumGet(var_ptr, 8, "Int") : 0 ; VT_I4 = 3
+            raw_disp := ComObjQuery(pacc, "{00020400-0000-0000-C000-000000000046}")
+            if (!IsObject(raw_disp) || !raw_disp.Ptr)
+                return ""
+            ObjAddRef(raw_disp.Ptr)
+            acc := ComObjFromPtr(raw_disp.Ptr)
+            val := acc.accName[child_id]
+            return IsSet(val) ? String(val) : ""
+        } catch Error as e {
+            this._last_error := e.Message
+            return ""
         }
-        return name
     }
 
     _DefaultIsCatia(hwnd) {

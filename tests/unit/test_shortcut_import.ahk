@@ -51,7 +51,82 @@ _TestOnError(err, mode) {
 
 _RunAllTests() {
     _TestAcceleratorConverter()
+    _TestAliasAndSourceHelpers()
+    _TestFallbackImportHelper()
     _TestCatalogShortcutsContract()
+}
+
+_JoinList(arr, sep := "|") {
+    out := ""
+    for item in arr
+        out .= (out == "" ? "" : sep) . String(item)
+    return out
+}
+
+_TestAliasAndSourceHelpers() {
+    P(s) => _JoinList(ShortcutImportModal.ParseAliasesInput(s))
+
+    AssertEq(P(""), "", "ParseAliasesInput empty")
+    AssertEq(P("   "), "", "ParseAliasesInput whitespace only")
+    AssertEq(P("aa, bb"), "AA|BB", "ParseAliasesInput comma split + uppercase")
+    AssertEq(P("aa，bb"), "AA|BB", "ParseAliasesInput Chinese comma split")
+    AssertEq(P(" aa   bb`tcc "), "AA|BB|CC", "ParseAliasesInput whitespace split + trim")
+    AssertEq(P("aa, BB，cc dd"), "AA|BB|CC", "ParseAliasesInput mixed delimiters capped at 3")
+    AssertEq(P("aa, AA, bb, Bb, cc"), "AA|BB|CC", "ParseAliasesInput case-insensitive dedupe")
+    AssertEq(P("a1, b2, c3, d4, e5"), "A1|B2|C3", "ParseAliasesInput caps at 3 aliases")
+    AssertEq(P("x，y z"), "X|Y|Z", "ParseAliasesInput Chinese comma + spaces")
+
+    AssertEq(_JoinList(ShortcutImportModal.NormalizeAliases(["a", "A", "b", "c", "d"])), "A|B|C", "NormalizeAliases max 3 + dedupe")
+    AssertEq(_JoinList(ShortcutImportModal.NormalizeAliases(["a", "b", "c"], 2)), "A|B", "NormalizeAliases respects max_count")
+    AssertEq(_JoinList(ShortcutImportModal.NormalizeAliases("not-an-array")), "", "NormalizeAliases non-array returns empty")
+
+    AssertEq(ShortcutImportModal.JoinAliasesDisplay(["AA", "BB"]), "AA, BB", "JoinAliasesDisplay joins with comma-space")
+    AssertEq(ShortcutImportModal.JoinAliasesDisplay([]), "", "JoinAliasesDisplay empty array")
+
+    AssertEq(ShortcutImportModal.SourceDisplayLabel("user"), "自定义", "SourceDisplayLabel user")
+    AssertEq(ShortcutImportModal.SourceDisplayLabel("default"), "默认", "SourceDisplayLabel default")
+    AssertEq(ShortcutImportModal.SourceDisplayLabel("USER"), "自定义", "SourceDisplayLabel case-insensitive user")
+    AssertEq(ShortcutImportModal.SourceDisplayLabel("other"), "other", "SourceDisplayLabel unknown passthrough")
+}
+
+_TestFallbackImportHelper() {
+    AssertTrue(ShortcutImportModal.IsFallbackStatus("热键冲突: Pad"), "IsFallbackStatus hotkey conflict prefix")
+    AssertTrue(ShortcutImportModal.IsFallbackStatus("已满(2个)"), "IsFallbackStatus hotkeys full")
+    AssertTrue(ShortcutImportModal.IsFallbackStatus("无法转换"), "IsFallbackStatus unconvertible")
+    AssertTrue(!ShortcutImportModal.IsFallbackStatus("可导入"), "IsFallbackStatus rejects importable")
+    AssertTrue(!ShortcutImportModal.IsFallbackStatus("待新增命令"), "IsFallbackStatus rejects new command")
+    AssertTrue(!ShortcutImportModal.IsFallbackStatus("已存在"), "IsFallbackStatus rejects existing")
+    AssertTrue(!ShortcutImportModal.IsFallbackStatus(""), "IsFallbackStatus rejects empty")
+
+    cmds := Map()
+    rows := [
+        Map("header_id", "H1", "title", "Title 1", "workbench_id", "WB_A"),
+        Map("header_id", "H2", "title", "", "workbench_id", "")
+    ]
+    added := ShortcutImportModal.AddFallbackCommandsTo(cmds, rows)
+    AssertEq(added, 2, "AddFallbackCommandsTo adds both commands")
+    AssertTrue(cmds.Has("WB_A") && cmds["WB_A"].Length == 1, "AddFallbackCommandsTo targets workbench_id")
+    cmd1 := cmds["WB_A"][1]
+    AssertEq(cmd1["desc"], "Title 1", "fallback command desc from title")
+    AssertEq(cmd1["command"], "H1", "fallback command id preserved")
+    AssertEq(cmd1["hotkeys"].Length, 0, "fallback command hotkeys empty")
+    AssertEq(cmd1["aliases"].Length, 0, "fallback command aliases empty")
+    AssertTrue(cmds.Has("CATAfrGeneralWks") && cmds["CATAfrGeneralWks"].Length == 1, "AddFallbackCommandsTo empty workbench defaults")
+    cmd2 := cmds["CATAfrGeneralWks"][1]
+    AssertEq(cmd2["desc"], "H2", "fallback missing title falls back to command id")
+    AssertEq(cmd2["command"], "H2", "fallback default workbench command id")
+
+    more := [
+        Map("header_id", "H1", "title", "Dup", "workbench_id", "WB_B"),
+        Map("header_id", "H3", "title", "Title 3", "workbench_id", "WB_A")
+    ]
+    added2 := ShortcutImportModal.AddFallbackCommandsTo(cmds, more)
+    AssertEq(added2, 1, "AddFallbackCommandsTo skips existing command ids")
+    AssertTrue(!cmds.Has("WB_B"), "AddFallbackCommandsTo does not re-add existing command")
+    AssertEq(cmds["WB_A"].Length, 2, "AddFallbackCommandsTo appends new command to existing workbench")
+
+    AssertEq(ShortcutImportModal.AddFallbackCommandsTo("not-a-map", rows), 0, "AddFallbackCommandsTo invalid commands_obj")
+    AssertEq(ShortcutImportModal.AddFallbackCommandsTo(cmds, "not-an-array"), 0, "AddFallbackCommandsTo invalid rows")
 }
 
 _TestAcceleratorConverter() {

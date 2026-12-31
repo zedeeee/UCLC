@@ -88,7 +88,7 @@ _RunLifecycleTests() {
     AssertEq(hook.Start(), true, "Start: returns true")
     AssertEq(hook.IsActive(), true, "Start: active after Start")
     AssertEq(env.ActiveHotkeyCount(), 1, "Start: 1 hotkey registered")
-    AssertEq(env.ActiveWinEventCount(), 1, "Start: 1 WinEvent hook installed")
+    AssertEq(env.ActiveWinEventCount(), 3, "Start: 3 WinEvent hooks installed (0x0003/0x0010/0x8002)")
     AssertEq(env.ActiveTimerCount(), 1, "Start: 1 poll timer armed")
     AssertEq(intel.clear_calls, 1, "Start: ResetSession calls capture.clear")
     AssertEq(intel.start_calls, 1, "Start: calls capture.start")
@@ -97,7 +97,7 @@ _RunLifecycleTests() {
     ; --- repeated Start is idempotent (no duplicate registrations) ---
     AssertEq(hook.Start(), true, "Repeated Start: returns true")
     AssertEq(env.ActiveHotkeyCount(), 1, "Repeated Start: still 1 hotkey")
-    AssertEq(env.ActiveWinEventCount(), 1, "Repeated Start: still 1 WinEvent hook")
+    AssertEq(env.ActiveWinEventCount(), 3, "Repeated Start: still 3 WinEvent hooks")
     AssertEq(env.ActiveTimerCount(), 1, "Repeated Start: still 1 timer")
     AssertEq(env.hotkey_on_calls, 1, "Repeated Start: hotkey On called once")
     AssertEq(env.win_event_install_calls, 1, "Repeated Start: WinEvent installed once")
@@ -175,7 +175,7 @@ _RunLifecycleTests() {
     AssertEq(Integer(sig_click["hwnd"]), catia_root, "Probe timer: click root hwnd")
     AssertEq(sig_click["control_class"], "Button", "Probe timer: click control_class")
 
-    ; --- WinEvent emits dialog_open only for CATIA windows with a title ---
+    ; --- WinEvent emits dialog_open for CATIA dialogs on 0x0003/0x8002/0x0010 ---
     dialog_hwnd := 0x3001
     env.catia_hwnds[dialog_hwnd] := true
     env.hwnd_info[dialog_hwnd] := Map(
@@ -185,18 +185,87 @@ _RunLifecycleTests() {
         "title", "Pad Definition",
         "class", "#32770"
     )
-    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0003), "WinEvent F1: callback available for event 0x0003")
-    AssertEq(intel.ingest_calls.Length, 2, "WinEvent F1: event 0x0003 ignored (no dialog_open)")
-    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0010), "WinEvent: callback available")
-    AssertEq(intel.ingest_calls.Length, 3, "WinEvent: dialog_open emitted")
+    clock_holder.value := 5000
+    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0003), "WinEvent 0x0003: callback available")
+    AssertEq(intel.ingest_calls.Length, 3, "WinEvent 0x0003: dialog_open emitted")
     sig_dialog := intel.ingest_calls[3]
-    AssertEq(sig_dialog["kind"], "dialog_open", "WinEvent: kind dialog_open")
-    AssertEq(sig_dialog["text"], "Pad Definition", "WinEvent: dialog title forwarded")
-    AssertEq(Integer(sig_dialog["pid"]), 4242, "WinEvent: dialog pid")
-    AssertEq(Integer(sig_dialog["hwnd"]), dialog_hwnd, "WinEvent: dialog hwnd")
+    AssertEq(sig_dialog["kind"], "dialog_open", "WinEvent 0x0003: kind dialog_open")
+    AssertEq(sig_dialog["text"], "Pad Definition", "WinEvent 0x0003: dialog title forwarded")
+    AssertEq(Integer(sig_dialog["pid"]), 4242, "WinEvent 0x0003: dialog pid")
+    AssertEq(Integer(sig_dialog["hwnd"]), dialog_hwnd, "WinEvent 0x0003: dialog hwnd")
+
+    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x8002), "WinEvent 0x8002: callback available")
+    AssertEq(intel.ingest_calls.Length, 3, "WinEvent 0x8002: same (hwnd,title) within 800ms deduped")
+    clock_holder.value := 5800
+    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x8002), "WinEvent 0x8002: callback available at +800ms")
+    AssertEq(intel.ingest_calls.Length, 4, "WinEvent 0x8002: dialog_open emitted after dedupe window")
+    sig_show := intel.ingest_calls[4]
+    AssertEq(sig_show["kind"], "dialog_open", "WinEvent 0x8002: kind dialog_open")
+    AssertEq(sig_show["text"], "Pad Definition", "WinEvent 0x8002: dialog title forwarded")
+    AssertEq(Integer(sig_show["hwnd"]), dialog_hwnd, "WinEvent 0x8002: dialog hwnd")
+
+    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0010), "WinEvent 0x0010: callback available")
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent 0x0010: dialog_open emitted")
+    AssertEq(intel.ingest_calls[5]["kind"], "dialog_open", "WinEvent 0x0010: kind dialog_open")
+
+    ; --- idObject / idChild must be zero ---
+    env.TriggerWinEvent(dialog_hwnd, 0x0010, 1, 0)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent: idObject != 0 ignored")
+    env.TriggerWinEvent(dialog_hwnd, 0x0010, 0, 1)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent: idChild != 0 ignored")
+    env.TriggerWinEvent(dialog_hwnd, 0x0003, 1, 0)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent: idObject != 0 ignored for 0x0003")
+
+    ; --- unsupported events are ignored ---
+    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x8001), "WinEvent: callback available for unsupported event")
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent: unsupported event ignored")
+
+    ; --- "CATIA V5" main frame title skipped for 0x8002/0x0003 ---
+    main_hwnd := 0x3003
+    env.catia_hwnds[main_hwnd] := true
+    env.hwnd_info[main_hwnd] := Map(
+        "hwnd", main_hwnd,
+        "root_hwnd", main_hwnd,
+        "pid", 4242,
+        "title", "CATIA V5 - [Catia]",
+        "class", "CATIAFrame"
+    )
+    env.TriggerWinEvent(main_hwnd, 0x8002)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent 0x8002: CATIA V5 main frame title ignored")
+    env.TriggerWinEvent(main_hwnd, 0x0003)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent 0x0003: CATIA V5 main frame title ignored")
+
+    ; --- child window (root_hwnd != hwnd) ignored for 0x8002/0x0003 ---
+    child_hwnd := 0x3004
+    env.catia_hwnds[child_hwnd] := true
+    env.hwnd_info[child_hwnd] := Map(
+        "hwnd", child_hwnd,
+        "root_hwnd", main_hwnd,
+        "pid", 4242,
+        "title", "Child Dialog",
+        "class", "#32770"
+    )
+    env.TriggerWinEvent(child_hwnd, 0x8002)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent 0x8002: child hwnd ignored")
+    env.TriggerWinEvent(child_hwnd, 0x0003)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent 0x0003: child hwnd ignored")
+
+    ; --- invisible window ignored for 0x8002/0x0003 ---
+    hidden_hwnd := 0x3005
+    env.catia_hwnds[hidden_hwnd] := true
+    env.hwnd_info[hidden_hwnd] := Map(
+        "hwnd", hidden_hwnd,
+        "root_hwnd", hidden_hwnd,
+        "pid", 4242,
+        "title", "Hidden Dialog",
+        "class", "#32770",
+        "is_visible", false
+    )
+    env.TriggerWinEvent(hidden_hwnd, 0x8002)
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent 0x8002: invisible window ignored")
 
     env.TriggerWinEvent(0x9999, 0x0010)
-    AssertEq(intel.ingest_calls.Length, 3, "WinEvent: non-CATIA hwnd ignored")
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent: non-CATIA hwnd ignored")
 
     untitled_hwnd := 0x3002
     env.catia_hwnds[untitled_hwnd] := true
@@ -208,10 +277,7 @@ _RunLifecycleTests() {
         "class", "#32770"
     )
     env.TriggerWinEvent(untitled_hwnd, 0x0010)
-    AssertEq(intel.ingest_calls.Length, 3, "WinEvent: empty title ignored")
-
-    AssertTrue(env.TriggerWinEvent(dialog_hwnd, 0x0003), "WinEvent F1: non-dialog event callback available")
-    AssertEq(intel.ingest_calls.Length, 3, "WinEvent F1: non-dialog event ignored after dialog_open")
+    AssertEq(intel.ingest_calls.Length, 5, "WinEvent: empty title ignored")
 
     ; --- F6: present empty diff must not fall back to buttons ---
     intel.probe_response := Map(
@@ -229,8 +295,8 @@ _RunLifecycleTests() {
     env.cursor_hwnd := catia_child
     AssertTrue(env.TriggerHotkey(), "F6 prep: CATIA click arms debounce")
     AssertTrue(env.FireDebounce(), "F6: debounce fires")
-    AssertEq(intel.ingest_calls.Length, 4, "F6: empty diff suppresses buttons fallback; only click emitted")
-    AssertEq(intel.ingest_calls[4]["kind"], "click", "F6: emitted signal is click (no toolbar_diff)")
+    AssertEq(intel.ingest_calls.Length, 6, "F6: empty diff suppresses buttons fallback; only click emitted")
+    AssertEq(intel.ingest_calls[6]["kind"], "click", "F6: emitted signal is click (no toolbar_diff)")
 
     ; --- poll timer delivers captured events to callback ---
     intel.poll_events := [Map("seq", 11, "header_id", "CATPrtPadHdr", "raw_label", "Pad", "primary_source", "toolbar_diff")]
@@ -259,9 +325,10 @@ _RunLifecycleTests() {
     AssertEq(hook.IsActive(), false, "Stop: inactive")
     AssertEq(env.ActiveHotkeyCount(), 0, "Stop: 0 hotkeys")
     AssertEq(env.ActiveWinEventCount(), 0, "Stop: 0 WinEvent hooks")
+    AssertEq(env.win_event_removed_hooks, 3, "Stop: all 3 WinEvent hook handles unhooked")
     AssertEq(env.ActiveTimerCount(), 0, "Stop: 0 timers (poll + pending debounce cancelled)")
     AssertEq(env.hotkey_off_calls, 1, "Stop: hotkey Off called")
-    AssertEq(env.win_event_remove_calls, 1, "Stop: WinEvent removed")
+    AssertEq(env.win_event_remove_calls, 1, "Stop: WinEvent removed once")
     AssertEq(intel.stop_calls, 1, "Stop: sampler.Stop calls capture.stop")
 
     ; --- repeated Stop is idempotent ---
@@ -299,7 +366,7 @@ _RunLifecycleTests() {
     AssertEq(hook.Start(), true, "Restart: Start after Stop returns true")
     AssertEq(hook.IsActive(), true, "Restart: active")
     AssertEq(env.ActiveHotkeyCount(), 1, "Restart: 1 hotkey")
-    AssertEq(env.ActiveWinEventCount(), 1, "Restart: 1 WinEvent hook")
+    AssertEq(env.ActiveWinEventCount(), 3, "Restart: 3 WinEvent hooks")
     AssertEq(env.ActiveTimerCount(), 1, "Restart: 1 poll timer")
     AssertEq(intel.clear_calls, 2, "Restart: ResetSession calls capture.clear again")
     AssertEq(intel.start_calls, 2, "Restart: calls capture.start again")
@@ -423,6 +490,7 @@ class FakeHookEnv {
     last_hotkey_cb := ""
     last_poll_cb := ""
     last_debounce_cb := ""
+    win_event_removed_hooks := 0
     _next_handle := 0
 
     __New() {
@@ -472,24 +540,37 @@ class FakeHookEnv {
     WinEventInstall(cb) {
         if this.fail_win_event_install
             throw Error("mock WinEvent install failed")
-        this._next_handle += 1
-        handle := this._next_handle
-        this.win_events[handle] := cb
+        handle_ids := []
+        for ev in [0x0003, 0x0010, 0x8002] {
+            this._next_handle += 1
+            h := this._next_handle
+            this.win_events[h] := Map("cb", cb, "event", ev)
+            handle_ids.Push(h)
+        }
         this.win_event_install_calls += 1
         this.last_win_event_cb := cb
-        return handle
+        return Map("hooks", handle_ids, "cb_ptr", 0)
     }
 
     WinEventRemove(handle) {
         this.win_event_remove_calls += 1
-        if this.win_events.Has(handle)
-            this.win_events.Delete(handle)
+        ids := []
+        if (handle is Map && handle.Has("hooks"))
+            ids := handle["hooks"]
+        else
+            ids.Push(handle)
+        for h in ids {
+            if this.win_events.Has(h) {
+                this.win_events.Delete(h)
+                this.win_event_removed_hooks += 1
+            }
+        }
     }
 
-    TriggerWinEvent(hwnd, event := 0x0003) {
+    TriggerWinEvent(hwnd, event := 0x0003, id_object := 0, id_child := 0) {
         if !IsObject(this.last_win_event_cb)
             return false
-        this.last_win_event_cb.Call(0, event, hwnd, 0, 0, 0, 0)
+        this.last_win_event_cb.Call(0, event, hwnd, id_object, id_child, 0, 0)
         return true
     }
 

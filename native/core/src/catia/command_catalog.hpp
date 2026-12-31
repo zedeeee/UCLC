@@ -25,6 +25,7 @@ struct CommandRecord {
     std::string short_help_en;
     std::string short_help_zh;
     std::string icon_name;
+    std::string icon_path;
     std::string workbench_id;
     std::string accelerator;
     std::string source_layer;

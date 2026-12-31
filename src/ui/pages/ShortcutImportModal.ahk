@@ -139,6 +139,132 @@ class ShortcutImportModal {
     }
 
     ; -------------------------------------------------------------------------
+    ; Alias / source / fallback helpers
+    ; -------------------------------------------------------------------------
+
+    static NormalizeAliases(list, max_count := 3) {
+        out := []
+        seen := Map()
+        if !(list is Array)
+            return out
+        try max_count := Integer(max_count)
+        catch
+            max_count := 3
+        for item in list {
+            if (out.Length >= max_count)
+                break
+            al := StrUpper(Trim(String(item)))
+            if (al == "")
+                continue
+            low := StrLower(al)
+            if seen.Has(low)
+                continue
+            seen[low] := true
+            out.Push(al)
+        }
+        return out
+    }
+
+    static ParseAliasesInput(raw_text) {
+        s := StrReplace(String(raw_text), "，", ",")
+        tokens := StrSplit(s, [",", "`t", "`r", "`n", " ", Chr(0x3000)])
+        return ShortcutImportModal.NormalizeAliases(tokens, 3)
+    }
+
+    static JoinAliasesDisplay(aliases) {
+        if !(aliases is Array)
+            return ""
+        out := ""
+        for item in aliases {
+            al := Trim(String(item))
+            if (al == "")
+                continue
+            out .= (out == "" ? "" : ", ") . al
+        }
+        return out
+    }
+
+    static SourceDisplayLabel(source) {
+        s := StrLower(Trim(String(source)))
+        if (s == "user")
+            return "自定义"
+        if (s == "default")
+            return "默认"
+        return Trim(String(source))
+    }
+
+    static IsFallbackStatus(status) {
+        s := Trim(String(status))
+        if (s == "")
+            return false
+        if (s == "已满(2个)" || s == "无法转换")
+            return true
+        if (InStr(s, "热键冲突") == 1)
+            return true
+        return false
+    }
+
+    static _ReadRowField(row, key, default_val := "") {
+        if !IsObject(row)
+            return default_val
+        if (row is Map)
+            return row.Has(key) ? row[key] : default_val
+        if HasProp(row, key)
+            return row.%key%
+        if ObjHasOwnProp(row, key)
+            return row.%key%
+        return default_val
+    }
+
+    static AddFallbackCommandsTo(commands_obj, fallback_rows) {
+        if !IsObject(commands_obj) || !(commands_obj is Map)
+            return 0
+        if !(fallback_rows is Array)
+            return 0
+        added := 0
+        for row in fallback_rows {
+            header_id := Trim(String(ShortcutImportModal._ReadRowField(row, "header_id", "")))
+            if (header_id == "")
+                continue
+            low_id := StrLower(header_id)
+            already := false
+            for wb_id, cmds in commands_obj {
+                if (wb_id == "_comment" || !IsObject(cmds))
+                    continue
+                for cmd in cmds {
+                    if !IsObject(cmd) || !(cmd is Map)
+                        continue
+                    cmd_id := cmd.Has("command") ? Trim(String(cmd["command"])) : ""
+                    if (StrLower(cmd_id) == low_id) {
+                        already := true
+                        break
+                    }
+                }
+                if already
+                    break
+            }
+            if already
+                continue
+            wb := Trim(String(ShortcutImportModal._ReadRowField(row, "workbench_id", "")))
+            if (wb == "")
+                wb := "CATAfrGeneralWks"
+            title := Trim(String(ShortcutImportModal._ReadRowField(row, "title", "")))
+            if (title == "")
+                title := header_id
+            if !commands_obj.Has(wb)
+                commands_obj[wb] := []
+            commands_obj[wb].Push(Map(
+                "desc", title,
+                "command", header_id,
+                "aliases", [],
+                "hotkeys", []
+            ))
+            added += 1
+        }
+        return added
+    }
+
+    ; -------------------------------------------------------------------------
     ; Instance lifecycle
     ; -------------------------------------------------------------------------
 
@@ -170,10 +296,14 @@ class ShortcutImportModal {
         this.txt_summary := ""
         this.txt_note := ""
         this.lv_list := ""
+        this.edit_row_alias := ""
+        this.lbl_row_alias := ""
+        this.txt_row_alias_hint := ""
         this.btn_select_importable := ""
         this.btn_clear_selection := ""
         this.btn_import_selected := ""
         this.btn_close := ""
+        this._icon_handles := ""
 
         this._catalog_items := []
         this._rows := []
@@ -181,6 +311,9 @@ class ShortcutImportModal {
         this._summary_total := 0
         this._summary_user := 0
         this._summary_default := 0
+        this._selected_row_index := 0
+        this._syncing_alias := false
+        this._empty_catalog_prompted := false
     }
 
     ShowModal() {
@@ -189,6 +322,7 @@ class ShortcutImportModal {
         UIFont.Apply(dlg)
         this.dlg := dlg
         this.dlg_hwnd := dlg.Hwnd
+        this._icon_handles := UiWindowIcon.Apply(dlg)
         if IsObject(this.owner_gui)
             try this.owner_gui.Opt("+Disabled")
         if (IsObject(this.shell) && HasMethod(this.shell, "RegisterActiveModal"))
@@ -196,7 +330,7 @@ class ShortcutImportModal {
 
         try dlg.Opt("+OwnDialogs")
 
-        this.ddl_source := dlg.Add("DropDownList", "x20 y16 w180 Choose1", ["全部来源", "用户自定义 (CATSettings)", "CATIA 默认 (.CATRsc)"])
+        this.ddl_source := dlg.Add("DropDownList", "x20 y16 w180 Choose1", ["全部来源", "用户自定义", "CATIA 默认"])
         this.ddl_source.ToolTip := "按快捷键来源筛选"
         this.edit_search := dlg.Add("Edit", "x210 y16 w430 h24", "")
         this.edit_search.ToolTip := "搜索命令名 / 命令ID / 工作台 / 快捷键"
@@ -204,16 +338,21 @@ class ShortcutImportModal {
         this.btn_refresh.ToolTip := "重新读取本机 CATIA 快捷键配置"
 
         this.txt_summary := dlg.Add("Text", "x20 y48 w720 h18", "共 0 条 · 用户自定义 0 条 · 默认 0 条")
-        this.txt_note := dlg.Add("Text", "x20 y68 w720 h18 c808080", "注：FrameGeneral.CATSettings 为未公开二进制格式，若未自动识别请手动绑定。")
+        this.txt_note := dlg.Add("Text", "x20 y68 w720 h18 c808080", "注：部分自定义快捷键可能无法自动读取，未识别的请手动添加。")
 
-        this.lv_list := dlg.Add("ListView", "x20 y92 w720 h360 Checked Grid", ["命令名", "命令ID", "工作台", "CATIA 快捷键", "UCLC 热键", "来源", "状态"])
-        this.lv_list.ModifyCol(1, 130)
+        this.lv_list := dlg.Add("ListView", "x20 y92 w720 h324 Checked Grid", ["命令名", "命令ID", "工作台", "快捷键", "用户别名", "来源", "状态"])
+        this.lv_list.ModifyCol(1, 135)
         this.lv_list.ModifyCol(2, 130)
-        this.lv_list.ModifyCol(3, 100)
-        this.lv_list.ModifyCol(4, 95)
-        this.lv_list.ModifyCol(5, 85)
-        this.lv_list.ModifyCol(6, 70)
-        this.lv_list.ModifyCol(7, 100)
+        this.lv_list.ModifyCol(3, 90)
+        this.lv_list.ModifyCol(4, 90)
+        this.lv_list.ModifyCol(5, 90)
+        this.lv_list.ModifyCol(6, 55)
+        this.lv_list.ModifyCol(7, 120)
+
+        this.lbl_row_alias := dlg.Add("Text", "x20 y430 w116 h20", "选中行用户别名:")
+        this.edit_row_alias := dlg.Add("Edit", "x138 y427 w250 h24 Uppercase", "")
+        this.edit_row_alias.ToolTip := "最多 3 个，逗号分隔"
+        this.txt_row_alias_hint := dlg.Add("Text", "x396 y430 w180 h20 c808080", "最多 3 个，逗号分隔")
 
         this.btn_select_importable := dlg.Add("Button", "x20 y468 w110 h28", "全选可导入")
         this.btn_select_importable.ToolTip := "勾选所有状态为可导入或待新增命令的行"
@@ -228,6 +367,8 @@ class ShortcutImportModal {
         this.btn_clear_selection.OnEvent("Click", ObjBindMethod(this, "OnClearSelection"))
         this.btn_import_selected.OnEvent("Click", ObjBindMethod(this, "OnImportSelected"))
         this.btn_close.OnEvent("Click", ObjBindMethod(this, "OnCloseClick"))
+        this.lv_list.OnEvent("ItemSelect", ObjBindMethod(this, "OnRowSelected"))
+        this.edit_row_alias.OnEvent("Change", ObjBindMethod(this, "OnRowAliasChanged"))
 
         close_dlg(*) {
             if IsObject(this.owner_gui)
@@ -247,6 +388,9 @@ class ShortcutImportModal {
             try this.owner_gui.Opt("-Disabled")
         if (IsObject(this.shell) && HasMethod(this.shell, "ClearActiveModal"))
             try this.shell.ClearActiveModal(hwnd)
+        handles := this._icon_handles
+        this._icon_handles := ""
+        UiWindowIcon.Release(handles)
         if IsObject(this.dlg) && this.dlg_hwnd {
             try this.dlg.Destroy()
         }
@@ -347,6 +491,54 @@ class ShortcutImportModal {
         this._UpdateSummaryText()
         this._RebuildRows()
         this._RenderList()
+        this._HandleEmptyCatalogRedirect(intel)
+    }
+
+    _HandleEmptyCatalogRedirect(intel) {
+        if (this._summary_total != 0)
+            return
+        if (this._empty_catalog_prompted)
+            return
+        catalog_empty := true
+        if (IsObject(intel) && HasMethod(intel, "CatalogStatus")) {
+            st := ""
+            try st := intel.CatalogStatus()
+            catch {
+                st := ""
+            }
+            if (IsObject(st) && (this._GetField(st, "ok", false) ? true : false)) {
+                data := this._GetField(st, "data", "")
+                raw_count := this._GetField(data, "commands_count", "")
+                if (raw_count == "")
+                    raw_count := this._GetField(data, "commands_total", 0)
+                count := 0
+                try count := Integer(raw_count)
+                catch
+                    count := 0
+                catalog_empty := (count == 0)
+            }
+        }
+        if !catalog_empty
+            return
+        this._empty_catalog_prompted := true
+        ans := ""
+        try ans := this.ShowModalMsgBox("本机命令库为空，是否前往扫描？", "快捷键导入", "YesNo Icon?")
+        if (ans != "Yes")
+            return
+        this.CloseModal()
+        shell := this.shell
+        if (IsObject(shell) && HasProp(shell, "pages") && HasMethod(shell, "SwitchTab")) {
+            for idx, page in shell.pages {
+                if !IsObject(page) || !HasMethod(page, "Meta")
+                    continue
+                meta := ""
+                try meta := page.Meta()
+                if (IsObject(meta) && this._GetField(meta, "id", "") == "advanced") {
+                    try shell.SwitchTab(idx)
+                    break
+                }
+            }
+        }
     }
 
     _SetFailedState(msg) {
@@ -489,6 +681,10 @@ class ShortcutImportModal {
                 }
             }
 
+            existing_aliases := []
+            if IsObject(existing) && IsObject(existing.cmd) && existing.cmd.Has("aliases") && (existing.cmd["aliases"] is Array)
+                existing_aliases := ShortcutImportModal.NormalizeAliases(existing.cmd["aliases"], 3)
+
             rows.Push(Map(
                 "title", title,
                 "header_id", header_id,
@@ -496,7 +692,10 @@ class ShortcutImportModal {
                 "raw_accel", raw_accel,
                 "ahk_hk", ahk_hk,
                 "source", source,
-                "status", status
+                "status", status,
+                "existing_aliases", existing_aliases,
+                "user_aliases", [],
+                "aliases_edited", false
             ))
         }
         this._rows := rows
@@ -533,15 +732,68 @@ class ShortcutImportModal {
             if (wb_display != "" && IsSet(AppSettings)) {
                 try wb_display := AppSettings.GetWbName(wb_display)
             }
-            source_label := (row["source"] == "user") ? "用户自定义" : ((row["source"] == "default") ? "默认" : row["source"])
+            source_label := ShortcutImportModal.SourceDisplayLabel(row["source"])
+            alias_text := ShortcutImportModal.JoinAliasesDisplay(this._RowAliases(row))
             default_checked := (row["source"] == "user" && (row["status"] == "可导入" || row["status"] == "待新增命令"))
             if default_checked
-                lv.Add("Check", row["title"], row["header_id"], wb_display, row["raw_accel"], row["ahk_hk"], source_label, row["status"])
+                lv.Add("Check", row["title"], row["header_id"], wb_display, row["raw_accel"], alias_text, source_label, row["status"])
             else
-                lv.Add("", row["title"], row["header_id"], wb_display, row["raw_accel"], row["ahk_hk"], source_label, row["status"])
+                lv.Add("", row["title"], row["header_id"], wb_display, row["raw_accel"], alias_text, source_label, row["status"])
         }
         this._visible_rows := visible
         lv.Opt("+Redraw")
+        this._SyncRowAliasEdit()
+    }
+
+    _RowAliases(row) {
+        if !IsObject(row) || !(row is Map)
+            return []
+        if (row.Has("aliases_edited") && row["aliases_edited"])
+            return row.Has("user_aliases") ? row["user_aliases"] : []
+        if (row.Has("existing_aliases"))
+            return row["existing_aliases"]
+        if (row.Has("user_aliases"))
+            return row["user_aliases"]
+        return []
+    }
+
+    _SyncRowAliasEdit() {
+        row_idx := 0
+        if IsObject(this.lv_list)
+            try row_idx := this.lv_list.GetNext(0, "S")
+        this._selected_row_index := row_idx
+        row_data := (row_idx > 0 && row_idx <= this._visible_rows.Length) ? this._visible_rows[row_idx] : ""
+        if !IsObject(this.edit_row_alias)
+            return
+        this._syncing_alias := true
+        try {
+            this.edit_row_alias.Value := IsObject(row_data) ? ShortcutImportModal.JoinAliasesDisplay(this._RowAliases(row_data)) : ""
+        } finally {
+            this._syncing_alias := false
+        }
+    }
+
+    OnRowSelected(*) {
+        this._SyncRowAliasEdit()
+    }
+
+    OnRowAliasChanged(ctrl, *) {
+        if this._syncing_alias
+            return
+        row_idx := 0
+        if IsObject(this.lv_list)
+            try row_idx := this.lv_list.GetNext(0, "S")
+        if (row_idx <= 0)
+            row_idx := this._selected_row_index
+        if (row_idx <= 0 || row_idx > this._visible_rows.Length)
+            return
+        row := this._visible_rows[row_idx]
+        parsed := ShortcutImportModal.ParseAliasesInput(ctrl.Value)
+        row["user_aliases"] := parsed
+        row["aliases_edited"] := true
+        this._selected_row_index := row_idx
+        if IsObject(this.lv_list)
+            try this.lv_list.Modify(row_idx, "Col5", ShortcutImportModal.JoinAliasesDisplay(parsed))
     }
 
     _IsImportableStatus(status) {
@@ -595,6 +847,13 @@ class ShortcutImportModal {
         return ""
     }
 
+    _ApplyRowAliases(target_cmd, aliases, edited) {
+        if !IsObject(target_cmd) || !edited
+            return
+        clean := ShortcutImportModal.NormalizeAliases(aliases, 3)
+        target_cmd["aliases"] := clean
+    }
+
     OnImportSelected(*) {
         if !IsObject(this.lv_list)
             return
@@ -621,23 +880,37 @@ class ShortcutImportModal {
         applied := 0
         added_cmds := 0
         skipped := 0
+        fallback_rows := []
         last_wb := ""
 
         for idx, entry in this._visible_rows {
             if !checked.Has(idx)
                 continue
-            if !this._IsImportableStatus(entry["status"]) {
+            header_id := Trim(String(entry["header_id"]))
+            status := entry["status"]
+            found := this._FindExistingCommand(header_id)
+
+            if !this._IsImportableStatus(status) {
+                if IsObject(found) {
+                    skipped += 1
+                    continue
+                }
+                if (header_id != "" && ShortcutImportModal.IsFallbackStatus(status)) {
+                    fallback_rows.Push(entry)
+                    continue
+                }
                 skipped += 1
                 continue
             }
-            header_id := entry["header_id"]
+
             ahk_hk := entry["ahk_hk"]
             if (header_id == "" || ahk_hk == "") {
                 skipped += 1
                 continue
             }
             hk_norm := this._NormHotkey(ahk_hk)
-            found := this._FindExistingCommand(header_id)
+            row_aliases := this._RowAliases(entry)
+            aliases_edited := entry.Has("aliases_edited") ? (entry["aliases_edited"] ? true : false) : false
 
             if IsObject(found) {
                 target_wb := found.wb
@@ -651,6 +924,7 @@ class ShortcutImportModal {
                 }
                 hks.Push(ahk_hk)
                 target_cmd["hotkeys"] := hks
+                this._ApplyRowAliases(target_cmd, row_aliases, aliases_edited)
                 applied += 1
                 last_wb := target_wb
             } else {
@@ -662,10 +936,11 @@ class ShortcutImportModal {
                 title := Trim(String(entry["title"]))
                 if (title == "")
                     title := header_id
+                new_aliases := ShortcutImportModal.NormalizeAliases(row_aliases, 3)
                 AppSettings.commands_obj[target_wb].Push(Map(
                     "desc", title,
                     "command", header_id,
-                    "aliases", [],
+                    "aliases", new_aliases,
                     "hotkeys", [ahk_hk]
                 ))
                 applied += 1
@@ -674,7 +949,24 @@ class ShortcutImportModal {
             }
         }
 
-        if (applied == 0) {
+        fallback_added := 0
+        if (fallback_rows.Length > 0) {
+            msg := "有 " . fallback_rows.Length . " 项因快捷键冲突或无法识别无法直接导入快捷键。`n`n"
+                . "是否「忽略快捷键/别名导入」，仅将命令（工作台、标题、命令ID）添加到配置中，热键和别名留空？"
+            if (this.ShowModalMsgBox(msg, "导入快捷键", "YesNo Icon?") == "Yes") {
+                fallback_added := ShortcutImportModal.AddFallbackCommandsTo(AppSettings.commands_obj, fallback_rows)
+                if (fallback_added > 0) {
+                    for row in fallback_rows {
+                        wb := Trim(String(row["workbench_id"]))
+                        if (wb == "")
+                            wb := "CATAfrGeneralWks"
+                        last_wb := wb
+                    }
+                }
+            }
+        }
+
+        if (applied == 0 && fallback_added == 0) {
             this.ShowModalMsgBox("没有可导入的选中项（跳过 " . skipped . " 项，可能已存在、热键冲突或热键已满）。", "导入快捷键", "Iconi")
             return
         }
@@ -687,6 +979,12 @@ class ShortcutImportModal {
 
         this._RebuildRows()
         this._RenderList()
-        this.ShowModalMsgBox("已导入 " . applied . " 条快捷键（新增命令 " . added_cmds . " 条）。请点击主界面「保存全部命令修改」写入配置文件。", "导入快捷键", "Iconi")
+        summary_msg := "已导入 " . applied . " 条快捷键（新增命令 " . added_cmds . " 条）"
+        if (fallback_added > 0)
+            summary_msg .= "，已忽略快捷键/别名导入 " . fallback_added . " 条命令"
+        if (skipped > 0)
+            summary_msg .= "，跳过 " . skipped . " 项"
+        summary_msg .= "。请点击主界面「保存全部命令修改」写入配置文件。"
+        this.ShowModalMsgBox(summary_msg, "导入快捷键", "Iconi")
     }
 }

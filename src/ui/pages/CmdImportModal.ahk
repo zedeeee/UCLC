@@ -40,7 +40,7 @@ class CmdImportModal {
         this.Btn_AddWb := ""
         this.Btn_ImportCommands := ""
         this.Btn_ReadTxt := ""
-        this.Btn_ScanCore := ""
+        this._icon_handles := ""
         this.chk_filter_all := ""
         this.chk_filter_new := ""
         this.chk_filter_update := ""
@@ -70,16 +70,16 @@ class CmdImportModal {
         this._scan_timer_fn := ""
         this._scan_polling := false
         this._scan_target_wb := ""
-        this._scan_btn_default_text := ""
         this._scan_is_manual := false
     }
 
     ShowModal() {
         owner_hwnd := this.owner_hwnd
-        dlg := Gui("+Owner" owner_hwnd " -MinimizeBox -MaximizeBox", "导入命令ID")
+        dlg := Gui("+Owner" owner_hwnd " -MinimizeBox -MaximizeBox", "添加命令")
         UIFont.Apply(dlg)
         this.dlg := dlg
         this.dlg_hwnd := dlg.Hwnd
+        this._icon_handles := UiWindowIcon.Apply(dlg)
         if IsObject(this.owner_gui)
             try this.owner_gui.Opt("+Disabled")
         if (IsObject(this.shell) && HasMethod(this.shell, "RegisterActiveModal"))
@@ -107,17 +107,15 @@ class CmdImportModal {
             this.import_wb_ids.Push(parts[2])
         }
 
-        this.ddl_import_wb := dlg.Add("DropDownList", "x100 y39 w195 Choose1", wb_list3)
+        this.ddl_import_wb := dlg.Add("DropDownList", "x102 y39 w210 Choose1", wb_list3)
         this.ddl_import_wb.ToolTip := "选择导入目标工作台"
-        this.Btn_AddWb := dlg.Add("Button", "x300 y38 w24 h26", "+")
+        this.Btn_AddWb := dlg.Add("Button", "x318 y38 w26 h26", "+")
         this.Btn_AddWb.ToolTip := "添加自定义目标工作台"
-        this.Btn_ImportCommands := dlg.Add("Button", "x330 y38 w118 h26", "从预设导入命令")
-        this.Btn_ReadTxt := dlg.Add("Button", "x454 y38 w130 h26", "读取导出文件(.txt)")
+        this.Btn_ImportCommands := dlg.Add("Button", "x360 y38 w185 h26", "从预设导入命令")
+        this.Btn_ReadTxt := dlg.Add("Button", "x555 y38 w195 h26", "读取导出文件(.txt)")
         this.Btn_ReadTxt.ToolTip := "从 CATIA 导出的 Workshop Exposition 文件导入"
-        this.Btn_ScanCore := dlg.Add("Button", "x590 y38 w160 h26", "本机命令库扫描(Core)")
-        this.Btn_ScanCore.ToolTip := "从原生 uclc-core.exe 命令目录扫描并导入"
 
-        this.tab_main := dlg.Add("Tab3", "x20 y90 w740 h410", ["同步状态视图", "捕获 CATIA 命令"])
+        this.tab_main := dlg.Add("Tab3", "x20 y90 w740 h410", ["批量同步视图", "捕获 CATIA 命令"])
         this.tab_main.UseTab(1)
         dlg.Add("Text", "x30 y122 w45 h36 +0x200", "筛选:")
 
@@ -186,7 +184,6 @@ class CmdImportModal {
         this.Btn_AddWb.OnEvent("Click", ObjBindMethod(this, "OnAddTargetWorkbench"))
         this.Btn_ImportCommands.OnEvent("Click", ObjBindMethod(this, "OnImportCommands"))
         this.Btn_ReadTxt.OnEvent("Click", ObjBindMethod(this, "OnReadExportedTxt"))
-        this.Btn_ScanCore.OnEvent("Click", ObjBindMethod(this, "OnScanCoreCatalog"))
 
         this.chk_filter_all.OnEvent("Click", ObjBindMethod(this, "on_filter_all"))
         this.chk_filter_new.OnEvent("Click", ObjBindMethod(this, "on_filter_new"))
@@ -229,6 +226,9 @@ class CmdImportModal {
             try this.owner_gui.Opt("-Disabled")
         if (IsObject(this.shell) && HasMethod(this.shell, "ClearActiveModal"))
             try this.shell.ClearActiveModal(hwnd)
+        handles := this._icon_handles
+        this._icon_handles := ""
+        UiWindowIcon.Release(handles)
         if IsObject(this.dlg) && this.dlg_hwnd {
             try this.dlg.Destroy()
         }
@@ -244,7 +244,7 @@ class CmdImportModal {
 
     _EnableSourceControls(enabled) {
         opt := enabled ? "-Disabled" : "+Disabled"
-        controls := [this.ddl_import_wb, this.Btn_AddWb, this.Btn_ImportCommands, this.Btn_ReadTxt, this.Btn_ScanCore, this.Btn_ApplyAll]
+        controls := [this.ddl_import_wb, this.Btn_AddWb, this.Btn_ImportCommands, this.Btn_ReadTxt, this.Btn_ApplyAll]
         for ctrl in controls {
             if IsObject(ctrl) {
                 try ctrl.Opt(opt)
@@ -1067,12 +1067,6 @@ class CmdImportModal {
         this._scan_target_wb := target_wb
         this._scan_is_manual := is_manual ? true : false
         this._scan_polling := true
-        if IsObject(this.Btn_ScanCore) {
-            if (this._scan_btn_default_text == "")
-                try this._scan_btn_default_text := this.Btn_ScanCore.Text
-            try this.Btn_ScanCore.Enabled := false
-            try this.Btn_ScanCore.Text := "扫描中..."
-        }
         this._SetScanStatus("本机命令库：正在扫描...")
         if (this._scan_timer_fn != "") {
             try SetTimer(this._scan_timer_fn, 0)
@@ -1088,11 +1082,6 @@ class CmdImportModal {
             this._scan_timer_fn := ""
         }
         this._scan_polling := false
-        if IsObject(this.Btn_ScanCore) {
-            try this.Btn_ScanCore.Enabled := true
-            if (this._scan_btn_default_text != "")
-                try this.Btn_ScanCore.Text := this._scan_btn_default_text
-        }
     }
 
     _PollCatalogScan() {
@@ -1171,16 +1160,9 @@ class CmdImportModal {
             if (pct > 100)
                 pct := 100
         }
-        if IsObject(this.Btn_ScanCore) {
-            if (pct >= 0) {
-                try this.Btn_ScanCore.Text := "扫描中 " . String(pct) . "%"
-            } else {
-                try this.Btn_ScanCore.Text := "扫描中..."
-            }
-        }
         status_text := "本机命令库：" . phase_label
         if (pct >= 0)
-            status_text .= " (" . String(files_scanned) . "/" . String(files_total) . ")"
+            status_text .= " (" . String(files_scanned) . "/" . String(files_total) . " · " . String(pct) . "%)"
         this._SetScanStatus(status_text)
     }
 

@@ -196,18 +196,17 @@ class SettingsPageRegistry {
 }
 
 class SettingsShellGui extends Gui {
-    _icon_sm := 0
-    _icon_lg := 0
+    _icon_handles := ""
 
     __New(tab_titles, version_str := "") {
         super.__New("-Resize -MaximizeBox", "UCLC 配置管理")
-        this._ApplyWindowIcon()
+        this._icon_handles := UiWindowIcon.Apply(this)
         UIFont.Apply(this)
 
         titles := tab_titles
         if (!IsObject(titles) || titles.Length == 0)
             titles := ["空"]
-        this.tabs := this.Add("Tab3", "x10 y10 w530 h460", titles)
+        this.tabs := this.Add("Tab3", "x10 y10 w530 h405", titles)
         this.SB := this.Add("StatusBar")
 
         ver_str := String(version_str)
@@ -217,43 +216,10 @@ class SettingsShellGui extends Gui {
         this.SB.SetText(ver_str, 2)
     }
 
-    _ApplyWindowIcon() {
-        icon_path := A_ScriptDir . "\icon\UCLC.ico"
-        if !FileExist(icon_path)
-            return
-        sm_cx := DllCall("GetSystemMetrics", "Int", 49, "Int")
-        sm_cy := DllCall("GetSystemMetrics", "Int", 50, "Int")
-        lg_cx := DllCall("GetSystemMetrics", "Int", 11, "Int")
-        lg_cy := DllCall("GetSystemMetrics", "Int", 12, "Int")
-        if (sm_cx <= 0 || sm_cy <= 0) {
-            sm_cx := 16
-            sm_cy := 16
-        }
-        if (lg_cx <= 0 || lg_cy <= 0) {
-            lg_cx := 32
-            lg_cy := 32
-        }
-        h_sm := DllCall("LoadImageW", "Ptr", 0, "Str", icon_path, "UInt", 1, "Int", sm_cx, "Int", sm_cy, "UInt", 0x0010, "Ptr")
-        h_lg := DllCall("LoadImageW", "Ptr", 0, "Str", icon_path, "UInt", 1, "Int", lg_cx, "Int", lg_cy, "UInt", 0x0010, "Ptr")
-        if (h_sm) {
-            this._icon_sm := h_sm
-            try DllCall("SendMessageW", "Ptr", this.Hwnd, "UInt", 0x0080, "Ptr", 0, "Ptr", h_sm)
-        }
-        if (h_lg) {
-            this._icon_lg := h_lg
-            try DllCall("SendMessageW", "Ptr", this.Hwnd, "UInt", 0x0080, "Ptr", 1, "Ptr", h_lg)
-        }
-    }
-
     ReleaseIcons() {
-        if (this._icon_sm) {
-            try DllCall("DestroyIcon", "Ptr", this._icon_sm)
-            this._icon_sm := 0
-        }
-        if (this._icon_lg) {
-            try DllCall("DestroyIcon", "Ptr", this._icon_lg)
-            this._icon_lg := 0
-        }
+        handles := this._icon_handles
+        this._icon_handles := ""
+        UiWindowIcon.Release(handles)
     }
 
     __Delete() {
@@ -505,7 +471,7 @@ class SettingsShell {
             OnMessage(0x0200, this._on_mouse_move_bound)
             this._hooks_bound := true
         }
-        this.gui.Show("w550 h495")
+        this.gui.Show("w550 h440")
         try WinActivate(this.gui.Hwnd)
         page := this.GetActivePage()
         if (IsObject(page) && HasMethod(page, "OnActivate"))

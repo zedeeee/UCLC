@@ -18,6 +18,7 @@
 #include <windows.h>
 
 #include "yyjson.h"
+#include "sqlite3.h"
 
 namespace {
 
@@ -94,6 +95,73 @@ void WriteBytes(const std::filesystem::path& path, std::string_view data) {
     if (!data.empty()) {
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
     }
+}
+
+void ExecRawSql(const std::string& db_path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open_v2(db_path.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK);
+    char* error_message = nullptr;
+    const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error_message);
+    if (error_message != nullptr) {
+        const std::string message = error_message;
+        sqlite3_free(error_message);
+        sqlite3_close(db);
+        INFO(message);
+        REQUIRE(rc == SQLITE_OK);
+        return;
+    }
+    sqlite3_close(db);
+    REQUIRE(rc == SQLITE_OK);
+}
+
+long long QueryRawInt(const std::string& db_path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(db_path.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return -1;
+    }
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        sqlite3_close(db);
+        return -1;
+    }
+    long long value = -1;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        value = sqlite3_column_int64(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return value;
+}
+
+std::string QueryRawText(const std::string& db_path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(db_path.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+        if (db != nullptr) {
+            sqlite3_close(db);
+        }
+        return {};
+    }
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        sqlite3_close(db);
+        return {};
+    }
+    std::string value;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char* text = sqlite3_column_text(stmt, 0);
+        if (text != nullptr) {
+            value.assign(
+                reinterpret_cast<const char*>(text),
+                static_cast<std::size_t>(sqlite3_column_bytes(stmt, 0))
+            );
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return value;
 }
 
 void AppendU16Le(std::vector<std::uint8_t>& out, std::uint16_t value) {
@@ -2275,5 +2343,174 @@ TEST_CASE("command_catalog: Close during and after async scan does not deadlock"
         const AsyncScanStartResult scoped_start = scoped.StartAsyncScan(opts);
         REQUIRE(scoped_start.started);
     }
+}
+
+TEST_CASE("command_catalog: icon/source dirs dedupe, icon_path resolution, reconstructed source_file") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const SyntheticTree tree = BuildSyntheticTree(temp.path);
+    const std::filesystem::path install = temp.path / L"install" / L"win_b64";
+    const std::filesystem::path msg_en = install / L"resources" / L"msgcatalog" / L"English";
+    const std::filesystem::path icon_normal = install / L"resources" / L"graphic" / L"icons" / L"normal";
+    const std::filesystem::path icon_large = install / L"resources" / L"graphic" / L"icons" / L"large";
+    std::error_code ec;
+    std::filesystem::create_directories(icon_normal, ec);
+    std::filesystem::create_directories(icon_large, ec);
+    WriteBytes(icon_large / L"I_Pad.gif", "GIF89a");
+    WriteBytes(icon_normal / L"I_Pad.bmp", "BM");
+    WriteBytes(icon_normal / L"I_Pocket.png", "PNG");
+    WriteBytes(msg_en / L"More.CATRsc", "CATPocketHdr.Icon.Normal = \"I_Pocket\";\n");
+
+    CommandCatalog catalog(tree.db_path_utf8);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+    CHECK(error.empty());
+
+    ScanOptions opts;
+    opts.install_roots = {tree.install_root_utf8};
+    opts.settings_dirs = {tree.settings_dir_utf8};
+    opts.full_rebuild = true;
+    opts.scan_dlls = true;
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.warnings.empty());
+    CHECK(stats.commands_total == 7u);
+
+    // icons: normal subdir + .bmp preferred over gif elsewhere.
+    const auto pad = catalog.GetByHeaderId("CATPadHdr");
+    REQUIRE(pad.has_value());
+    CHECK(pad->icon_name == "I_Pad");
+    CHECK(pad->icon_path.find("resources/graphic/icons/normal/I_Pad.bmp") != std::string::npos);
+    CHECK(pad->icon_path.find('\\') == std::string::npos);
+
+    const auto pocket = catalog.GetByHeaderId("CATPocketHdr");
+    REQUIRE(pocket.has_value());
+    CHECK(pocket->icon_path.find("resources/graphic/icons/normal/I_Pocket.png") != std::string::npos);
+
+    // source_file is reconstructed identically across APIs.
+    CHECK(pad->source_file.find("resources") != std::string::npos);
+    CHECK(pad->source_file.find("PartDesign.CATNls") != std::string::npos);
+    CHECK(pad->source_file.ends_with("PartDesign.CATNls"));
+
+    const auto list_items = catalog.List("", 100, 0);
+    bool found_list_pad = false;
+    for (const CommandRecord& rec : list_items) {
+        if (rec.header_id == "CATPadHdr") {
+            found_list_pad = true;
+            CHECK(rec.source_file == pad->source_file);
+            CHECK(rec.icon_path == pad->icon_path);
+        }
+    }
+    CHECK(found_list_pad);
+
+    const auto hits = catalog.Search("CATPadHdr");
+    REQUIRE_FALSE(hits.empty());
+    CHECK(hits[0].cmd.header_id == "CATPadHdr");
+    CHECK(hits[0].cmd.source_file == pad->source_file);
+    CHECK(hits[0].cmd.icon_path == pad->icon_path);
+
+    // On-disk schema: commands.source_file is always empty.
+    CHECK(QueryRawInt(
+              tree.db_path_utf8,
+              "SELECT COUNT(*) FROM commands WHERE source_file <> '';"
+          ) == 0);
+    CHECK(QueryRawInt(
+              tree.db_path_utf8,
+              "SELECT COUNT(*) FROM commands WHERE source_file_name = '';"
+          ) == 0);
+
+    // Deduplication: multiple commands share the same source_dir / icon_dir rows.
+    CHECK(QueryRawInt(
+              tree.db_path_utf8,
+              "SELECT COUNT(*) FROM commands WHERE header_id IN ('CATPadHdr','CATPocketHdr','CATFilletHdr')"
+              " AND source_dir_id = (SELECT source_dir_id FROM commands WHERE header_id = 'CATPadHdr');"
+          ) == 3);
+    CHECK(QueryRawInt(tree.db_path_utf8, "SELECT COUNT(*) FROM source_dirs WHERE dir_path <> '';") ==
+          QueryRawInt(
+              tree.db_path_utf8,
+              "SELECT COUNT(DISTINCT source_dir_id) FROM commands WHERE source_dir_id <> 0;"
+          ));
+    CHECK(QueryRawInt(tree.db_path_utf8, "SELECT COUNT(*) FROM icon_dirs WHERE dir_path <> '';") == 1);
+    CHECK(QueryRawInt(
+              tree.db_path_utf8,
+              "SELECT COUNT(DISTINCT icon_dir_id) FROM commands WHERE icon_file <> '';"
+          ) == 1);
+    CHECK(QueryRawInt(
+              tree.db_path_utf8,
+              "SELECT COUNT(*) FROM commands WHERE header_id IN ('CATPadHdr','CATPocketHdr') AND icon_file <> '';"
+          ) == 2);
+}
+
+TEST_CASE("command_catalog: opening an old v1 schema database migrates cleanly") {
+    using namespace uclc::catia;
+
+    TempDir temp;
+    const std::filesystem::path db_dir = temp.path / L"db";
+    std::error_code ec;
+    std::filesystem::create_directories(db_dir, ec);
+    const std::string db_path = WideToUtf8Test((db_dir / L"catalog.sqlite").wstring());
+
+    ExecRawSql(
+        db_path,
+        "CREATE TABLE catalog_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE catalog_files(path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);"
+        "CREATE TABLE commands(header_id TEXT PRIMARY KEY, title_en TEXT NOT NULL DEFAULT '',"
+        " title_zh TEXT NOT NULL DEFAULT '', short_help_en TEXT NOT NULL DEFAULT '',"
+        " short_help_zh TEXT NOT NULL DEFAULT '', icon_name TEXT NOT NULL DEFAULT '',"
+        " workbench_id TEXT NOT NULL DEFAULT '', accelerator TEXT NOT NULL DEFAULT '',"
+        " source_layer TEXT NOT NULL DEFAULT '', source_file TEXT NOT NULL DEFAULT '',"
+        " confidence REAL NOT NULL DEFAULT 0.0);"
+        "CREATE TABLE command_aliases(header_id TEXT NOT NULL, alias TEXT NOT NULL,"
+        " PRIMARY KEY(header_id, alias));"
+        "CREATE TABLE user_shortcuts(header_id TEXT NOT NULL, accelerator TEXT NOT NULL,"
+        " source_file TEXT NOT NULL DEFAULT '', PRIMARY KEY(header_id, accelerator, source_file));"
+        "CREATE VIRTUAL TABLE commands_fts USING fts5("
+        " header_id, title_en, title_zh, short_help_en, short_help_zh, aliases, workbench_id,"
+        " tokenize='trigram');"
+        "INSERT INTO catalog_meta(key, value) VALUES('schema_version', '1');"
+        "INSERT INTO catalog_meta(key, value) VALUES('scan_signature', 'v1');"
+        "INSERT INTO catalog_files(path, mtime_ns, size) VALUES('C:/old/a.CATNls', 1, 2);"
+        "INSERT INTO commands(header_id, title_en, source_file)"
+        " VALUES('CATOldHdr', 'Old', 'C:/old/a.CATNls');"
+    );
+
+    CommandCatalog catalog(db_path);
+    std::string error;
+    REQUIRE(catalog.Open(&error));
+    CHECK(error.empty());
+
+    const CatalogStatus status = catalog.GetStatus();
+    CHECK(status.open);
+    CHECK(status.commands_count == 0u);
+    CHECK_FALSE(catalog.GetByHeaderId("CATOldHdr").has_value());
+
+    CHECK(QueryRawText(db_path, "SELECT value FROM catalog_meta WHERE key = 'schema_version';") == "2");
+    CHECK(QueryRawText(db_path, "SELECT value FROM catalog_meta WHERE key = 'scan_signature';").empty());
+    CHECK(QueryRawInt(db_path, "SELECT COUNT(*) FROM catalog_files;") == 0);
+    CHECK(QueryRawInt(db_path, "SELECT COUNT(*) FROM icon_dirs WHERE id = 0 AND dir_path = '';") == 1);
+    CHECK(QueryRawInt(db_path, "SELECT COUNT(*) FROM source_dirs WHERE id = 0 AND dir_path = '';") == 1);
+    CHECK(QueryRawInt(
+              db_path,
+              "SELECT COUNT(*) FROM pragma_table_info('commands') WHERE name IN "
+              "('icon_dir_id','icon_file','source_dir_id','source_file_name');"
+          ) == 4);
+
+    // Re-running an empty scan after migration also succeeds.
+    ScanOptions opts;
+    opts.auto_discover = false;
+    opts.full_rebuild = true;
+    ScanStats stats;
+    REQUIRE(catalog.Scan(opts, &stats, &error));
+    CHECK(error.empty());
+    CHECK(stats.commands_total == 0u);
+
+    // Re-open after migration is stable.
+    catalog.Close();
+    CommandCatalog reopened(db_path);
+    std::string reopen_error;
+    REQUIRE(reopened.Open(&reopen_error));
+    CHECK(reopen_error.empty());
 }
 

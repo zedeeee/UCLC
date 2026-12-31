@@ -621,6 +621,17 @@ bool CommandCaptureEngine::IngestSignal(const CaptureSignal& sig) {
         return true;
     }
     case SignalKind::Click: {
+        if (pending_.active && same_pid(pending_.pid) && ts < pending_.deadline_ms &&
+            (pending_.has_dialog || pending_.has_toolbar)) {
+            pending_.has_click = true;
+            if (pending_.pid == 0u && sig.pid != 0u) {
+                pending_.pid = sig.pid;
+            }
+            if (pending_.workbench_id.empty() && !sig.workbench_id.empty()) {
+                pending_.workbench_id = sig.workbench_id;
+            }
+            return true;
+        }
         if (pending_.active) {
             ++pending_cancelled_;
             ResetPendingLocked();

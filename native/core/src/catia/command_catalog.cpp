@@ -45,9 +45,21 @@ constexpr double kConfidenceCatRsc = 0.85;
 constexpr double kConfidenceDic = 0.6;
 constexpr double kConfidenceDll = 0.4;
 
+constexpr const char* kSchemaVersion = "2";
+
 constexpr const char* kCommandSelectCols =
     "c.header_id, c.title_en, c.title_zh, c.short_help_en, c.short_help_zh, "
-    "c.icon_name, c.workbench_id, c.accelerator, c.source_layer, c.source_file, c.confidence";
+    "c.icon_name, c.workbench_id, c.accelerator, c.source_layer, "
+    "CASE WHEN c.source_file_name <> '' THEN COALESCE(sd.dir_path, '') || c.source_file_name "
+    "ELSE c.source_file END, "
+    "c.confidence, "
+    "CASE WHEN c.icon_file <> '' THEN "
+    "CASE WHEN COALESCE(idir.dir_path, '') <> '' THEN idir.dir_path || '/' || c.icon_file "
+    "ELSE c.icon_file END ELSE '' END";
+
+constexpr const char* kCommandJoins =
+    " LEFT JOIN source_dirs sd ON sd.id = c.source_dir_id"
+    " LEFT JOIN icon_dirs idir ON idir.id = c.icon_dir_id";
 
 constexpr const char* kSchemaSql =
     "CREATE TABLE IF NOT EXISTS catalog_meta ("
@@ -59,6 +71,14 @@ constexpr const char* kSchemaSql =
     "  mtime_ns INTEGER NOT NULL,"
     "  size INTEGER NOT NULL"
     ");"
+    "CREATE TABLE IF NOT EXISTS icon_dirs ("
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  dir_path TEXT NOT NULL UNIQUE"
+    ");"
+    "CREATE TABLE IF NOT EXISTS source_dirs ("
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  dir_path TEXT NOT NULL UNIQUE"
+    ");"
     "CREATE TABLE IF NOT EXISTS commands ("
     "  header_id TEXT PRIMARY KEY,"
     "  title_en TEXT NOT NULL DEFAULT '',"
@@ -66,10 +86,14 @@ constexpr const char* kSchemaSql =
     "  short_help_en TEXT NOT NULL DEFAULT '',"
     "  short_help_zh TEXT NOT NULL DEFAULT '',"
     "  icon_name TEXT NOT NULL DEFAULT '',"
+    "  icon_dir_id INTEGER NOT NULL DEFAULT 0,"
+    "  icon_file TEXT NOT NULL DEFAULT '',"
     "  workbench_id TEXT NOT NULL DEFAULT '',"
     "  accelerator TEXT NOT NULL DEFAULT '',"
     "  source_layer TEXT NOT NULL DEFAULT '',"
     "  source_file TEXT NOT NULL DEFAULT '',"
+    "  source_dir_id INTEGER NOT NULL DEFAULT 0,"
+    "  source_file_name TEXT NOT NULL DEFAULT '',"
     "  confidence REAL NOT NULL DEFAULT 0.0"
     ");"
     "CREATE TABLE IF NOT EXISTS command_aliases ("
@@ -86,12 +110,17 @@ constexpr const char* kSchemaSql =
     ");"
     "CREATE VIRTUAL TABLE IF NOT EXISTS commands_fts USING fts5("
     "  header_id, title_en, title_zh, short_help_en, short_help_zh, aliases, workbench_id, tokenize='trigram'"
-    ");";
+    ");"
+    "INSERT OR IGNORE INTO icon_dirs(id, dir_path) VALUES(0, '');"
+    "INSERT OR IGNORE INTO source_dirs(id, dir_path) VALUES(0, '');"
+    "INSERT INTO catalog_meta(key, value) VALUES('schema_version', '2')"
+    " ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
 
 constexpr const char* kInsertCommandSql =
     "INSERT INTO commands(header_id, title_en, title_zh, short_help_en, short_help_zh, icon_name, "
-    "  workbench_id, accelerator, source_layer, source_file, confidence)"
-    " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "  workbench_id, accelerator, source_layer, source_file, confidence, icon_dir_id, icon_file, "
+    "  source_dir_id, source_file_name)"
+    " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     " ON CONFLICT(header_id) DO UPDATE SET"
     " title_en = CASE WHEN excluded.title_en <> '' THEN excluded.title_en ELSE commands.title_en END,"
     " title_zh = CASE WHEN excluded.title_zh <> '' THEN excluded.title_zh ELSE commands.title_zh END,"
@@ -102,7 +131,11 @@ constexpr const char* kInsertCommandSql =
     " accelerator = CASE WHEN excluded.accelerator <> '' THEN excluded.accelerator ELSE commands.accelerator END,"
     " confidence = MAX(commands.confidence, excluded.confidence),"
     " source_layer = CASE WHEN excluded.confidence >= commands.confidence THEN excluded.source_layer ELSE commands.source_layer END,"
-    " source_file = CASE WHEN excluded.confidence >= commands.confidence THEN excluded.source_file ELSE commands.source_file END;";
+    " source_file = CASE WHEN excluded.confidence >= commands.confidence THEN excluded.source_file ELSE commands.source_file END,"
+    " icon_file = CASE WHEN excluded.icon_file <> '' AND excluded.confidence >= commands.confidence THEN excluded.icon_file ELSE commands.icon_file END,"
+    " icon_dir_id = CASE WHEN excluded.icon_file <> '' AND excluded.confidence >= commands.confidence THEN excluded.icon_dir_id ELSE commands.icon_dir_id END,"
+    " source_file_name = CASE WHEN excluded.source_file_name <> '' AND excluded.confidence >= commands.confidence THEN excluded.source_file_name ELSE commands.source_file_name END,"
+    " source_dir_id = CASE WHEN excluded.source_file_name <> '' AND excluded.confidence >= commands.confidence THEN excluded.source_dir_id ELSE commands.source_dir_id END;";
 
 constexpr const char* kInsertAliasSql =
     "INSERT OR IGNORE INTO command_aliases(header_id, alias) VALUES(?, ?);";
@@ -496,6 +529,7 @@ CommandRecord ReadCommandRow(sqlite3_stmt* stmt) {
     rec.source_layer = ColText(stmt, 8);
     rec.source_file = ColText(stmt, 9);
     rec.confidence = sqlite3_column_double(stmt, 10);
+    rec.icon_path = ColText(stmt, 11);
     return rec;
 }
 
@@ -539,6 +573,45 @@ std::string QueryMeta(sqlite3* db, std::string_view key) {
         return {};
     }
     return ColText(stmt.get(), 0);
+}
+
+bool TableExists(sqlite3* db, const char* table_name) {
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1;")) {
+        return false;
+    }
+    BindText(stmt.get(), 1, table_name);
+    return sqlite3_step(stmt.get()) == SQLITE_ROW;
+}
+
+bool TableHasColumn(sqlite3* db, const char* table_name, const char* column_name) {
+    const std::string sql = std::string("PRAGMA table_info(") + table_name + ");";
+    SqliteStmt stmt;
+    if (!stmt.Prepare(db, sql.c_str())) {
+        return false;
+    }
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        if (ColText(stmt.get(), 1) == column_name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CatalogSchemaNeedsMigration(sqlite3* db) {
+    if (!TableExists(db, "catalog_meta")) {
+        return false;
+    }
+    if (!TableExists(db, "icon_dirs") || !TableExists(db, "source_dirs")) {
+        return true;
+    }
+    if (!TableHasColumn(db, "commands", "icon_dir_id") ||
+        !TableHasColumn(db, "commands", "icon_file") ||
+        !TableHasColumn(db, "commands", "source_dir_id") ||
+        !TableHasColumn(db, "commands", "source_file_name")) {
+        return true;
+    }
+    return QueryMeta(db, "schema_version") != kSchemaVersion;
 }
 
 bool WriteMeta(sqlite3_stmt* stmt, std::string_view key, std::string_view value) {
@@ -634,6 +707,44 @@ std::vector<std::string> SplitPathComponents(const std::string& path) {
 std::string FileNameFromPath(const std::string& path) {
     const std::size_t slash = path.find_last_of("/\\");
     return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+void SplitSourcePath(const std::string& path, std::string& out_dir, std::string& out_name) {
+    const std::size_t slash = path.find_last_of("/\\");
+    if (slash == std::string::npos) {
+        out_dir.clear();
+        out_name = path;
+    } else {
+        out_dir = path.substr(0, slash + 1u);
+        out_name = path.substr(slash + 1u);
+    }
+}
+
+bool PathHasComponent(std::string_view path, std::string_view target_lower) {
+    std::size_t pos = 0;
+    while (pos < path.size()) {
+        const std::size_t sep = path.find_first_of("/\\", pos);
+        const std::size_t end = sep == std::string_view::npos ? path.size() : sep;
+        if (end > pos && IEqualsAscii(path.substr(pos, end - pos), target_lower)) {
+            return true;
+        }
+        if (sep == std::string_view::npos) {
+            break;
+        }
+        pos = sep + 1u;
+    }
+    return false;
+}
+
+std::string IconLookupKey(std::string_view raw) {
+    const std::string_view trimmed = TrimAsciiWs(raw);
+    const std::size_t slash = trimmed.find_last_of("/\\");
+    std::string_view name = slash == std::string_view::npos ? trimmed : trimmed.substr(slash + 1u);
+    const std::size_t dot = name.find_last_of('.');
+    if (dot != std::string_view::npos && dot > 0u) {
+        name = name.substr(0u, dot);
+    }
+    return ToLowerAscii(name);
 }
 
 bool IsChineseDirPath(const std::string& utf8_path) {
@@ -962,6 +1073,7 @@ yyjson_mut_val* BuildCommandJson(yyjson_mut_doc* doc, const CommandRecord& cmd) 
     AddJsonStr(doc, obj, "short_help_en", cmd.short_help_en);
     AddJsonStr(doc, obj, "short_help_zh", cmd.short_help_zh);
     AddJsonStr(doc, obj, "icon_name", cmd.icon_name);
+    AddJsonStr(doc, obj, "icon_path", cmd.icon_path);
     AddJsonStr(doc, obj, "workbench_id", cmd.workbench_id);
     AddJsonStr(doc, obj, "accelerator", cmd.accelerator);
     AddJsonStr(doc, obj, "source_layer", cmd.source_layer);
@@ -2241,6 +2353,21 @@ bool CommandCatalog::Open(std::string* out_error) {
         }
     }
 
+    if (CatalogSchemaNeedsMigration(db_)) {
+        // Best-effort cleanup of an older catalog layout; the next scan rebuilds it.
+        static const char* const kMigrateDropSql =
+            "DROP TABLE IF EXISTS commands_fts;"
+            "DROP TABLE IF EXISTS command_aliases;"
+            "DROP TABLE IF EXISTS user_shortcuts;"
+            "DROP TABLE IF EXISTS commands;"
+            "DROP TABLE IF EXISTS catalog_files;"
+            "DROP TABLE IF EXISTS icon_dirs;"
+            "DROP TABLE IF EXISTS source_dirs;"
+            "DELETE FROM catalog_meta WHERE key = 'scan_signature';";
+        std::string migration_error;
+        ExecSql(db_, kMigrateDropSql, &migration_error);
+    }
+
     std::string schema_error;
     if (!ExecSql(db_, kSchemaSql, &schema_error)) {
         sqlite3_close(db_);
@@ -2517,6 +2644,63 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
     std::set<std::string> seen_roots;
     std::set<std::string> seen_walked_dirs;
 
+    struct IconEntry {
+        std::string dir_path;
+        std::string file_name;
+        int score = 0;
+        std::string full_lower;
+    };
+    std::map<std::string, IconEntry> icon_index;
+
+    auto index_icon_file = [&](const std::string& file_utf8) {
+        if (IsCatiaDocumentationPath(file_utf8)) {
+            return;
+        }
+        const std::string file_name = FileNameFromPath(file_utf8);
+        const std::string lower_name = ToLowerAscii(file_name);
+        int ext_score = 0;
+        std::size_t ext_len = 0;
+        if (EndsWith(lower_name, ".bmp")) {
+            ext_score = 3;
+            ext_len = 4u;
+        } else if (EndsWith(lower_name, ".gif")) {
+            ext_score = 2;
+            ext_len = 4u;
+        } else if (EndsWith(lower_name, ".png")) {
+            ext_score = 2;
+            ext_len = 4u;
+        } else {
+            return;
+        }
+        if (!PathHasComponent(file_utf8, "graphic") || !PathHasComponent(file_utf8, "icons")) {
+            return;
+        }
+        if (file_name.size() <= ext_len) {
+            return;
+        }
+        std::string dir_path;
+        std::string base_name;
+        SplitSourcePath(file_utf8, dir_path, base_name);
+        while (!dir_path.empty() && (dir_path.back() == '/' || dir_path.back() == '\\')) {
+            dir_path.pop_back();
+        }
+        std::replace(dir_path.begin(), dir_path.end(), '\\', '/');
+        const std::string key = ToLowerAscii(file_name.substr(0u, file_name.size() - ext_len));
+        const bool in_normal = PathHasComponent(dir_path, "normal");
+        const int score = (in_normal ? 100 : 0) + ext_score;
+        const std::string full_lower = ToLowerAscii(file_utf8);
+        const auto it = icon_index.find(key);
+        if (it == icon_index.end() || score > it->second.score ||
+            (score == it->second.score && full_lower < it->second.full_lower)) {
+            IconEntry entry;
+            entry.dir_path = std::move(dir_path);
+            entry.file_name = file_name;
+            entry.score = score;
+            entry.full_lower = full_lower;
+            icon_index[key] = std::move(entry);
+        }
+    };
+
     auto process_file = [&](const std::string& path_utf8) {
         const std::string file_name = FileNameFromPath(path_utf8);
         const std::string lower_name = ToLowerAscii(file_name);
@@ -2742,6 +2926,7 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
                     if (file_utf8.empty()) {
                         continue;
                     }
+                    index_icon_file(file_utf8);
                     ULARGE_INTEGER ft_val{};
                     ft_val.LowPart = fd.ftLastWriteTime.dwLowDateTime;
                     ft_val.HighPart = fd.ftLastWriteTime.dwHighDateTime;
@@ -2779,6 +2964,12 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
             }
         } else {
             walk_dir(root_path);
+        }
+
+        const std::filesystem::path graphic_dir = root_path / L"resources" / L"graphic";
+        std::error_code graphic_ec;
+        if (std::filesystem::is_directory(graphic_dir, graphic_ec) && !graphic_ec) {
+            walk_dir(graphic_dir);
         }
     };
 
@@ -2881,18 +3072,112 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
     {
         if (!ExecSql(
                 db_,
-                "DELETE FROM commands; DELETE FROM command_aliases; DELETE FROM user_shortcuts; DELETE FROM commands_fts;",
+                "DELETE FROM commands; DELETE FROM command_aliases; DELETE FROM user_shortcuts; DELETE FROM commands_fts;"
+                " DELETE FROM icon_dirs; DELETE FROM source_dirs;"
+                " INSERT OR IGNORE INTO icon_dirs(id, dir_path) VALUES(0, '');"
+                " INSERT OR IGNORE INTO source_dirs(id, dir_path) VALUES(0, '');",
                 &tx_error)) {
             tx_ok = false;
         }
 
         SqliteStmt command_stmt;
+        SqliteStmt icon_dir_insert_stmt;
+        SqliteStmt icon_dir_select_stmt;
+        SqliteStmt source_dir_insert_stmt;
+        SqliteStmt source_dir_select_stmt;
         if (tx_ok && !command_stmt.Prepare(db_, kInsertCommandSql, &tx_error)) {
             tx_ok = false;
         }
+        if (tx_ok &&
+            (!icon_dir_insert_stmt.Prepare(db_, "INSERT OR IGNORE INTO icon_dirs(dir_path) VALUES(?);", &tx_error) ||
+             !icon_dir_select_stmt.Prepare(db_, "SELECT id FROM icon_dirs WHERE dir_path = ? LIMIT 1;", &tx_error) ||
+             !source_dir_insert_stmt.Prepare(db_, "INSERT OR IGNORE INTO source_dirs(dir_path) VALUES(?);", &tx_error) ||
+             !source_dir_select_stmt.Prepare(db_, "SELECT id FROM source_dirs WHERE dir_path = ? LIMIT 1;", &tx_error))) {
+            tx_ok = false;
+        }
+
+        std::map<std::string, sqlite3_int64> icon_dir_ids;
+        std::map<std::string, sqlite3_int64> source_dir_ids;
+        icon_dir_ids.emplace("", 0);
+        source_dir_ids.emplace("", 0);
+
+        auto get_or_create_dir_id = [&](SqliteStmt& insert_stmt,
+                                        SqliteStmt& select_stmt,
+                                        std::map<std::string, sqlite3_int64>& cache,
+                                        const std::string& dir_path) -> sqlite3_int64 {
+            if (dir_path.empty()) {
+                return 0;
+            }
+            const auto cached = cache.find(dir_path);
+            if (cached != cache.end()) {
+                return cached->second;
+            }
+            sqlite3_stmt* ins = insert_stmt.get();
+            sqlite3_reset(ins);
+            sqlite3_clear_bindings(ins);
+            BindText(ins, 1, dir_path);
+            if (sqlite3_step(ins) != SQLITE_DONE) {
+                return -1;
+            }
+            sqlite3_stmt* sel = select_stmt.get();
+            sqlite3_reset(sel);
+            sqlite3_clear_bindings(sel);
+            BindText(sel, 1, dir_path);
+            sqlite3_int64 id = -1;
+            if (sqlite3_step(sel) == SQLITE_ROW) {
+                id = sqlite3_column_int64(sel, 0);
+            }
+            sqlite3_reset(sel);
+            if (id >= 0) {
+                cache.emplace(dir_path, id);
+            }
+            return id;
+        };
+
         if (tx_ok) {
             for (const auto& kv : agg) {
                 const AggregatedCommand& item = kv.second;
+
+                std::string source_dir;
+                std::string source_file_name;
+                SplitSourcePath(item.rec.source_file, source_dir, source_file_name);
+                sqlite3_int64 source_dir_id = 0;
+                if (!source_file_name.empty()) {
+                    source_dir_id = get_or_create_dir_id(
+                        source_dir_insert_stmt,
+                        source_dir_select_stmt,
+                        source_dir_ids,
+                        source_dir
+                    );
+                    if (source_dir_id < 0) {
+                        tx_error = sqlite3_errmsg(db_);
+                        tx_ok = false;
+                        break;
+                    }
+                }
+
+                sqlite3_int64 icon_dir_id = 0;
+                std::string icon_file;
+                const std::string icon_key = IconLookupKey(item.rec.icon_name);
+                if (!icon_key.empty()) {
+                    const auto icon_it = icon_index.find(icon_key);
+                    if (icon_it != icon_index.end()) {
+                        const sqlite3_int64 dir_id = get_or_create_dir_id(
+                            icon_dir_insert_stmt,
+                            icon_dir_select_stmt,
+                            icon_dir_ids,
+                            icon_it->second.dir_path
+                        );
+                        if (dir_id < 0) {
+                            tx_error = sqlite3_errmsg(db_);
+                            tx_ok = false;
+                            break;
+                        }
+                        icon_dir_id = dir_id;
+                        icon_file = icon_it->second.file_name;
+                    }
+                }
+
                 sqlite3_stmt* stmt = command_stmt.get();
                 sqlite3_reset(stmt);
                 sqlite3_clear_bindings(stmt);
@@ -2905,8 +3190,12 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
                 BindText(stmt, 7, item.rec.workbench_id);
                 BindText(stmt, 8, item.rec.accelerator);
                 BindText(stmt, 9, item.rec.source_layer);
-                BindText(stmt, 10, item.rec.source_file);
+                BindText(stmt, 10, "");
                 sqlite3_bind_double(stmt, 11, item.rec.confidence);
+                sqlite3_bind_int64(stmt, 12, icon_dir_id);
+                BindText(stmt, 13, icon_file);
+                sqlite3_bind_int64(stmt, 14, source_dir_id);
+                BindText(stmt, 15, source_file_name);
                 if (sqlite3_step(stmt) != SQLITE_DONE) {
                     tx_error = sqlite3_errmsg(db_);
                     tx_ok = false;
@@ -3025,6 +3314,13 @@ bool CommandCatalog::Scan(const ScanOptions& opts, ScanStats* out_stats, std::st
         return false;
     }
 
+    {
+        std::string vacuum_error;
+        if (!ExecSql(db_, "VACUUM;", &vacuum_error)) {
+            stats.warnings.push_back("VACUUM failed: " + vacuum_error);
+        }
+    }
+
     ReportScanPhase("done");
     const auto end_time = std::chrono::steady_clock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
@@ -3043,7 +3339,7 @@ std::optional<CommandRecord> CommandCatalog::GetByHeaderId(std::string_view head
     }
     const std::string sql =
         std::string("SELECT ") + kCommandSelectCols +
-        " FROM commands c WHERE c.header_id = ? COLLATE NOCASE LIMIT 1;";
+        " FROM commands c" + kCommandJoins + " WHERE c.header_id = ? COLLATE NOCASE LIMIT 1;";
     SqliteStmt stmt;
     if (!stmt.Prepare(db_, sql.c_str())) {
         return std::nullopt;
@@ -3122,7 +3418,8 @@ std::vector<SearchHit> CommandCatalog::Search(
     const std::string cols(kCommandSelectCols);
 
     exec_query(
-        "SELECT " + cols + " FROM commands c WHERE c.header_id = ? COLLATE NOCASE LIMIT ?",
+        "SELECT " + cols + " FROM commands c" + kCommandJoins +
+            " WHERE c.header_id = ? COLLATE NOCASE LIMIT ?",
         {trimmed},
         5,
         false,
@@ -3131,7 +3428,8 @@ std::vector<SearchHit> CommandCatalog::Search(
 
     exec_query(
         "SELECT " + cols +
-            " FROM commands c WHERE c.title_zh = ? COLLATE NOCASE OR c.title_en = ? COLLATE NOCASE"
+            " FROM commands c" + kCommandJoins +
+            " WHERE c.title_zh = ? COLLATE NOCASE OR c.title_en = ? COLLATE NOCASE"
             " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias = ? COLLATE NOCASE)"
             " LIMIT ?",
         {trimmed, trimmed, trimmed},
@@ -3143,7 +3441,8 @@ std::vector<SearchHit> CommandCatalog::Search(
     const std::string prefix_pattern = EscapeLike(trimmed) + "%";
     exec_query(
         "SELECT " + cols +
-            " FROM commands c WHERE c.header_id LIKE ? ESCAPE '\\'"
+            " FROM commands c" + kCommandJoins +
+            " WHERE c.header_id LIKE ? ESCAPE '\\'"
             " OR c.title_zh LIKE ? ESCAPE '\\'"
             " OR c.title_en LIKE ? ESCAPE '\\'"
             " OR EXISTS (SELECT 1 FROM command_aliases a WHERE a.header_id = c.header_id AND a.alias LIKE ? ESCAPE '\\')"
@@ -3158,7 +3457,8 @@ std::vector<SearchHit> CommandCatalog::Search(
         const std::string fts_term = QuoteFts5Term(trimmed);
         exec_query(
             "SELECT " + cols +
-                " FROM commands_fts JOIN commands c ON c.header_id = commands_fts.header_id"
+                " FROM commands_fts JOIN commands c ON c.header_id = commands_fts.header_id" +
+                kCommandJoins +
                 " WHERE commands_fts MATCH ? ORDER BY bm25(commands_fts) LIMIT ?",
             {fts_term},
             fetch_limit,
@@ -3169,7 +3469,8 @@ std::vector<SearchHit> CommandCatalog::Search(
         const std::string like_pattern = "%" + EscapeLike(trimmed) + "%";
         exec_query(
             "SELECT " + cols +
-                " FROM commands c WHERE c.header_id LIKE ? ESCAPE '\\'"
+                " FROM commands c" + kCommandJoins +
+                " WHERE c.header_id LIKE ? ESCAPE '\\'"
                 " OR c.title_zh LIKE ? ESCAPE '\\'"
                 " OR c.title_en LIKE ? ESCAPE '\\'"
                 " OR c.short_help_zh LIKE ? ESCAPE '\\'"
@@ -3289,7 +3590,7 @@ std::vector<CommandRecord> CommandCatalog::List(
 
     const std::string sql =
         std::string("SELECT ") + kCommandSelectCols +
-        " FROM commands c" +
+        " FROM commands c" + kCommandJoins +
         (filter_workbench ? " WHERE c.workbench_id = ?" : "") +
         " ORDER BY c.header_id ASC LIMIT ? OFFSET ?;";
     SqliteStmt stmt;
@@ -3349,11 +3650,14 @@ std::vector<CatalogShortcutRecord> CommandCatalog::ListShortcuts(
 
     {
         SqliteStmt stmt;
-        if (stmt.Prepare(
-                db_,
-                "SELECT header_id, accelerator, source_file, title_zh, title_en, workbench_id"
-                " FROM commands WHERE TRIM(accelerator) <> '';"
-            )) {
+        const std::string shortcut_sql =
+            std::string("SELECT c.header_id, c.accelerator, ") +
+            "CASE WHEN c.source_file_name <> '' THEN COALESCE(sd.dir_path, '') || c.source_file_name "
+            "ELSE c.source_file END, "
+            "c.title_zh, c.title_en, c.workbench_id"
+            " FROM commands c" + kCommandJoins +
+            " WHERE TRIM(c.accelerator) <> '';";
+        if (stmt.Prepare(db_, shortcut_sql.c_str())) {
             while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
                 CatalogShortcutRecord rec;
                 rec.header_id = ColText(stmt.get(), 0);

@@ -77,11 +77,11 @@ class CommandsPage extends ISettingsPage {
         this.tv_commands := gui_obj.Add("TreeView", "x20 y45 w190 h330")
         this.tv_alias := this.tv_commands
 
-        this.btn_import_cmd := gui_obj.Add("Button", "x20 y380 w92 h28", "导入命令ID")
-        this.btn_import_cmd.ToolTip := "从本地文件或本机命令库批量导入新的命令"
+        this.btn_import_cmd := gui_obj.Add("Button", "x20 y380 w88 h28", "添加命令")
+        this.btn_import_cmd.ToolTip := "添加新命令（从预设、导出文件或本机命令库）"
         this.Btn_OpenCmdLib := this.btn_import_cmd
-        this.btn_import_shortcut := gui_obj.Add("Button", "x118 y380 w92 h28", "导入快捷键")
-        this.btn_import_shortcut.ToolTip := "从本机 CATIA 配置或默认快捷键批量导入热键"
+        this.btn_import_shortcut := gui_obj.Add("Button", "x114 y380 w96 h28", "从CATIA读取")
+        this.btn_import_shortcut.ToolTip := "从本机 CATIA 读取快捷键并批量导入热键与用户别名"
 
         gui_obj.Add("Text", "x235 y43 w60 h20", "工作台:")
         this.ddl_wb := gui_obj.Add("DropDownList", "x295 y40 w195 Choose1", ["全部工作台"])

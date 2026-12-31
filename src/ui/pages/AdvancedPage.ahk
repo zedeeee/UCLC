@@ -12,6 +12,8 @@ class AdvancedPage extends ISettingsPage {
     chk_debug := ""
     txt_core_status := ""
     txt_catalog_status := ""
+    prog_catalog_scan := ""
+    txt_scan_pct := ""
     btn_catalog_scan := ""
     btn_core_refresh := ""
     _scan_timer_fn := ""
@@ -26,23 +28,25 @@ class AdvancedPage extends ISettingsPage {
         this.gui := gui_obj
         this.shell := shell
 
-        gui_obj.Add("GroupBox", "x25 y50 w500 h105", "CATIA 窗口管理")
-        gui_obj.Add("Text", "x40 y78 w470 h20 c666666", "管理 UCLC 已识别的 CATIA 窗口特征，或手动标记绘图窗口与弹窗。")
-        this.btn_manage_knowledge := gui_obj.Add("Button", "x40 y112 w220 h30", "管理已标记的窗口")
+        gui_obj.Add("GroupBox", "x25 y46 w500 h92", "CATIA 窗口管理")
+        gui_obj.Add("Text", "x40 y70 w470 h20 c666666", "管理 UCLC 已识别的 CATIA 窗口特征，或手动标记绘图窗口与弹窗。")
+        this.btn_manage_knowledge := gui_obj.Add("Button", "x40 y98 w220 h28", "管理已标记的窗口")
         this.btn_manage_knowledge.ToolTip := "查看或删除已标记的 CATIA 窗口特征锚点"
-        this.btn_manual_mark := gui_obj.Add("Button", "x280 y112 w220 h30", "手动标记窗口")
+        this.btn_manual_mark := gui_obj.Add("Button", "x280 y98 w220 h28", "手动标记窗口")
         this.btn_manual_mark.ToolTip := "选择窗口类型后点击对应的 CATIA 窗口进行标记"
 
-        gui_obj.Add("GroupBox", "x25 y168 w500 h75", "调试与诊断")
-        this.chk_debug := gui_obj.Add("Checkbox", "x40 y198 h20", "启用调试模式 (Debug)")
+        gui_obj.Add("GroupBox", "x25 y148 w500 h66", "调试与诊断")
+        this.chk_debug := gui_obj.Add("Checkbox", "x40 y175 h20", "启用调试模式 (Debug)")
         this.chk_debug.ToolTip := "警告：仅在排查软件 Bug 时开启，日常使用请务必关闭以防产生大量冗余日志文件"
 
-        gui_obj.Add("GroupBox", "x25 y256 w500 h120", "uclc-core 原生内核与本机命令库")
-        this.txt_core_status := gui_obj.Add("Text", "x40 y282 w470 h20", "内核状态：检测中...")
-        this.txt_catalog_status := gui_obj.Add("Text", "x40 y306 w470 h20", "本机命令库：检测中...")
-        this.btn_catalog_scan := gui_obj.Add("Button", "x40 y338 w230 h30", "立即扫描本机 CATIA 命令库")
+        gui_obj.Add("GroupBox", "x25 y224 w500 h162", "uclc-core 原生内核与本机命令库")
+        this.txt_core_status := gui_obj.Add("Text", "x40 y248 w470 h18", "内核状态：检测中...")
+        this.txt_catalog_status := gui_obj.Add("Text", "x40 y270 w470 h18", "本机命令库：检测中...")
+        this.prog_catalog_scan := gui_obj.Add("Progress", "x40 y294 w415 h16 Range0-100 c0078D7 BackgroundE6E6E6 Hidden", 0)
+        this.txt_scan_pct := gui_obj.Add("Text", "x460 y292 w50 h18 Right Hidden", "0%")
+        this.btn_catalog_scan := gui_obj.Add("Button", "x40 y324 w230 h30", "立即扫描本机 CATIA 命令库")
         this.btn_catalog_scan.ToolTip := "通过 uclc-core 扫描本机 CATIA 命令库并更新本地缓存"
-        this.btn_core_refresh := gui_obj.Add("Button", "x285 y338 w120 h30", "刷新状态")
+        this.btn_core_refresh := gui_obj.Add("Button", "x285 y324 w120 h30", "刷新状态")
         this.btn_core_refresh.ToolTip := "重新检测 uclc-core 内核与本机命令库状态"
     }
 
@@ -223,8 +227,7 @@ class AdvancedPage extends ISettingsPage {
             try this.btn_catalog_scan.Enabled := false
             try this.btn_catalog_scan.Text := "扫描中..."
         }
-        if IsObject(this.txt_catalog_status)
-            try this.txt_catalog_status.Text := this._FormatScanProgress(initial_data)
+        this._UpdateScanProgressUI(initial_data)
         if (this._scan_timer_fn != "") {
             try SetTimer(this._scan_timer_fn, 0)
         }
@@ -241,6 +244,63 @@ class AdvancedPage extends ISettingsPage {
         if IsObject(this.btn_catalog_scan) {
             try this.btn_catalog_scan.Text := this._scan_default_btn_text
             try this.btn_catalog_scan.Enabled := true
+        }
+        this._HideScanProgress()
+    }
+
+    _ComputeScanPct(data) {
+        phase := StrLower(Trim(String(this._ReadField(data, "phase", ""))))
+        if (phase == "committing")
+            return 99
+        if (phase == "discovering")
+            return 5
+        if (phase == "enumerating")
+            return 10
+        files_scanned := 0
+        try files_scanned := Integer(this._ReadField(data, "files_scanned", 0))
+        files_total := 0
+        try files_total := Integer(this._ReadField(data, "files_total", 0))
+        if (files_total > 0) {
+            pct := Round(files_scanned * 100 / files_total)
+            if (pct < 0)
+                pct := 0
+            if (pct > 100)
+                pct := 100
+            return pct
+        }
+        return 0
+    }
+
+    _UpdateScanProgressUI(data) {
+        pct := this._ComputeScanPct(data)
+        if IsObject(this.prog_catalog_scan) {
+            try {
+                this.prog_catalog_scan.Value := pct
+                this.prog_catalog_scan.Opt("-Hidden")
+            }
+        }
+        if IsObject(this.txt_scan_pct) {
+            try {
+                this.txt_scan_pct.Text := String(pct) . "%"
+                this.txt_scan_pct.Opt("-Hidden")
+            }
+        }
+        if IsObject(this.txt_catalog_status)
+            try this.txt_catalog_status.Text := this._FormatScanProgress(data)
+    }
+
+    _HideScanProgress() {
+        if IsObject(this.prog_catalog_scan) {
+            try {
+                this.prog_catalog_scan.Value := 0
+                this.prog_catalog_scan.Opt("+Hidden")
+            }
+        }
+        if IsObject(this.txt_scan_pct) {
+            try {
+                this.txt_scan_pct.Text := "0%"
+                this.txt_scan_pct.Opt("+Hidden")
+            }
         }
     }
 
@@ -277,8 +337,7 @@ class AdvancedPage extends ISettingsPage {
         data := this._ReadField(res, "data", "")
         state := StrLower(Trim(String(this._ReadField(data, "state", ""))))
         if (state == "running") {
-            if IsObject(this.txt_catalog_status)
-                try this.txt_catalog_status.Text := this._FormatScanProgress(data)
+            this._UpdateScanProgressUI(data)
             if IsObject(this.btn_catalog_scan)
                 try this.btn_catalog_scan.Text := "扫描中..."
             return
@@ -298,11 +357,11 @@ class AdvancedPage extends ISettingsPage {
             this.RefreshCoreStatus()
             return
         }
-        if IsObject(this.txt_catalog_status)
-            try this.txt_catalog_status.Text := this._FormatScanProgress(data)
+        this._UpdateScanProgressUI(data)
     }
 
     _FinishCatalogScanSuccess(data) {
+        this._HideScanProgress()
         result := this._ExtractScanResult(data)
         total := this._ReadField(result, "commands_total", 0)
         this.RefreshCoreStatus()
@@ -317,6 +376,7 @@ class AdvancedPage extends ISettingsPage {
     }
 
     _FinishCatalogScanError(data) {
+        this._HideScanProgress()
         err_msg := String(this._ReadField(data, "error", ""))
         if (err_msg == "")
             err_msg := "未知错误"
@@ -359,11 +419,7 @@ class AdvancedPage extends ISettingsPage {
         if (elapsed_ms < 0)
             elapsed_ms := 0
         elapsed_s := Format("{:.1f}", elapsed_ms / 1000.0)
-        if (phase == "scanning" && files_total > 0)
-            return "本机命令库：" . phase_label . " (" . String(files_scanned) . "/" . String(files_total) . ") · " . elapsed_s . "s"
-        if (files_scanned > 0)
-            return "本机命令库：" . phase_label . " (" . String(files_scanned) . ") · " . elapsed_s . "s"
-        return "本机命令库：" . phase_label . " · " . elapsed_s . "s"
+        return "本机命令库：" . phase_label . " (" . String(files_scanned) . "/" . String(files_total) . ") · " . elapsed_s . "s"
     }
 
     _PromptManualCatalogSource() {

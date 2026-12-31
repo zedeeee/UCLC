@@ -3421,18 +3421,76 @@ class PhysicalHotkeyRouter {
 
 class CATIAInstance {
     static instances := Map()
+    static _last_prune_tick := 0
+    static PRUNE_INTERVAL_MS := 30000
     pid := 0
+    ctime := 0
     hdr_cache := Map()
 
-    __New(pid) {
+    __New(pid, ctime := 0) {
         this.pid := pid
+        this.ctime := ctime
         this.hdr_cache := Map()
+    }
+
+    static _get_process_creation_time(pid) {
+        if (pid <= 0)
+            return 0
+        if (IsSet(CATIAConnector) && HasMethod(CATIAConnector, "get_process_creation_time")) {
+            try {
+                return CATIAConnector.get_process_creation_time(pid)
+            }
+        }
+        hProc := DllCall("OpenProcess", "UInt", 0x1000, "Int", 0, "UInt", pid, "Ptr")
+        if !hProc
+            return 0
+        try {
+            ftCreate := Buffer(8, 0)
+            ftExit := Buffer(8, 0)
+            ftKernel := Buffer(8, 0)
+            ftUser := Buffer(8, 0)
+            ok := DllCall("GetProcessTimes", "Ptr", hProc,
+                "Ptr", ftCreate.Ptr, "Ptr", ftExit.Ptr, "Ptr", ftKernel.Ptr, "Ptr", ftUser.Ptr, "Int")
+            if (!ok || NumGet(ftExit, 0, "UInt64") != 0)
+                return 0
+            return NumGet(ftCreate, 0, "UInt64")
+        } finally {
+            DllCall("CloseHandle", "Ptr", hProc)
+        }
+    }
+
+    static prune_dead(force := false) {
+        now := A_TickCount
+        if (!force && (now - this._last_prune_tick) < this.PRUNE_INTERVAL_MS)
+            return
+        this._last_prune_tick := now
+        dead := []
+        for p, inst in this.instances {
+            if !ProcessExist(p) {
+                dead.Push(p)
+                continue
+            }
+            if (inst.ctime > 0) {
+                cur_ct := this._get_process_creation_time(p)
+                if (cur_ct > 0 && cur_ct != inst.ctime)
+                    dead.Push(p)
+            }
+        }
+        for p in dead
+            this.instances.Delete(p)
     }
 
     static get_instance(hwnd) {
         pid := WinGetPID(hwnd)
+        this.prune_dead(false)
+        ctime := this._get_process_creation_time(pid)
+        if this.instances.Has(pid) {
+            inst := this.instances[pid]
+            if (ctime > 0 && (inst.ctime == 0 || inst.ctime != ctime))
+                this.instances.Delete(pid)
+        }
         if !this.instances.Has(pid)
-            this.instances[pid] := CATIAInstance(pid)
+            this.instances[pid] := CATIAInstance(pid, ctime)
         return this.instances[pid]
     }
 

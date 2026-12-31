@@ -113,10 +113,18 @@ class CatiaPropsDialog extends Gui {
             return
         this._destroyed := true
         try {
-            OnMessage(0x0014, this._cb_erase, 0)
-            OnMessage(0x0138, this._cb_ctlcolor_static, 0)
-            OnMessage(0x0135, this._cb_ctlcolor_btn, 0)
-            OnMessage(0x0133, this._cb_ctlcolor_edit, 0)
+            if IsObject(this._cb_erase)
+                OnMessage(0x0014, this._cb_erase, 0)
+            if IsObject(this._cb_ctlcolor_static)
+                OnMessage(0x0138, this._cb_ctlcolor_static, 0)
+            if IsObject(this._cb_ctlcolor_btn)
+                OnMessage(0x0135, this._cb_ctlcolor_btn, 0)
+            if IsObject(this._cb_ctlcolor_edit)
+                OnMessage(0x0133, this._cb_ctlcolor_edit, 0)
+            if IsObject(this._cb_close)
+                this.OnEvent("Close", this._cb_close, 0)
+            if IsObject(this._cb_escape)
+                this.OnEvent("Escape", this._cb_escape, 0)
         } catch {
         }
         try this._ReleaseBackground()
@@ -130,6 +138,15 @@ class CatiaPropsDialog extends Gui {
         }
         try this._RestoreOwner(activate_owner)
         try super.Destroy()
+        ; 断开 this -> _cb_* -> this 引用环，避免引用计数无法归零导致泄漏
+        this._cb_erase := ""
+        this._cb_ctlcolor_static := ""
+        this._cb_ctlcolor_btn := ""
+        this._cb_ctlcolor_edit := ""
+        this._cb_close := ""
+        this._cb_escape := ""
+        this._label_colors := Map()
+        this._white_bg_controls := Map()
         if IsObject(CatiaPropsDialog._instance) {
             if (CatiaPropsDialog._instance == this)
                 CatiaPropsDialog._instance := ""

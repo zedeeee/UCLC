@@ -37,7 +37,6 @@ class CommandsPage extends ISettingsPage {
         this.btn_del_hk := []
         this.tv_commands := ""
         this.tv_alias := ""
-        this.tv_imagelist := 0
         this.ddl_wb := ""
         this.ddl_workbench := ""
         this.txt_search_label := ""
@@ -76,13 +75,6 @@ class CommandsPage extends ISettingsPage {
 
         this.tv_commands := gui_obj.Add("TreeView", "x20 y45 w190 h330")
         this.tv_alias := this.tv_commands
-        try {
-            this.tv_imagelist := DllCall("ImageList_Create", "int", 16, "int", 16, "uint", 0x20, "int", 1, "int", 1, "ptr")
-            if this.tv_imagelist
-                this.tv_commands.SetImageList(this.tv_imagelist, 0)
-        } catch {
-            this.tv_imagelist := 0
-        }
 
         this.btn_import_cmd := gui_obj.Add("Button", "x20 y380 w190 h28", "导入命令ID")
         this.btn_import_cmd.ToolTip := "从本地文件或本机命令库批量导入新的命令"
